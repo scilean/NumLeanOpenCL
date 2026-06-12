@@ -16,6 +16,7 @@ const columns = [
   "idx",
   "kind",
   "label",
+  "stream",
   "work_items",
   "bytes",
   "queued_us",
@@ -30,7 +31,7 @@ const columns = [
   "host_duration_us",
 ];
 
-const numericColumns = new Set(columns.filter((c) => c !== "label" && c !== "kind"));
+const numericColumns = new Set(columns.filter((c) => c !== "label" && c !== "kind" && c !== "stream"));
 let rows = [];
 let sortState = { column: "idx", direction: "asc" };
 let zoomDomain = null;
@@ -45,14 +46,14 @@ OpenCL profile enabled: 1
 OpenCL profile record calls: 31
 OpenCL profile null enqueue events: 0
 OpenCL profile events: 6
-idx,kind,label,work_items,bytes,queued_us,submit_us,start_us,end_us,queue_to_submit_us,submit_to_start_us,duration_us,host_start_us,host_end_us,host_duration_us
-0,device,profile/start,0,0,0.000,426.594,3729.251,3729.928,426.594,3302.657,0.677,0.000,0.000,0.000
-1,host,compile/blas1,0,0,12000.000,12000.000,12000.000,52000.000,0.000,0.000,40000.000,12000.000,52000.000,40000.000
-2,device,write/ofArray,0,262144,20021.845,20023.001,20258.875,20392.677,1.156,235.874,133.802,0.000,0.000,0.000
-3,device,kernel/scal,65536,0,40082.074,40091.334,40257.896,40263.312,9.260,166.562,5.416,0.000,0.000,0.000
-4,host,compile/mapUnsafe,0,0,41000.000,41000.000,41000.000,47000.000,0.000,0.000,6000.000,41000.000,47000.000,6000.000
-5,device,kernel/mapUnsafe,65536,0,48066.876,48071.855,48256.699,48279.251,4.979,184.844,22.552,0.000,0.000,0.000
-6,device,read/toArray,0,262144,51595.047,51595.396,51656.487,51852.844,0.349,61.091,196.357,0.000,0.000,0.000`;
+idx,kind,label,stream,work_items,bytes,queued_us,submit_us,start_us,end_us,queue_to_submit_us,submit_to_start_us,duration_us,host_start_us,host_end_us,host_duration_us
+0,device,profile/start,stream/0,0,0,0.000,426.594,3729.251,3729.928,426.594,3302.657,0.677,0.000,0.000,0.000
+1,host,compile/blas1,host,0,0,12000.000,12000.000,12000.000,52000.000,0.000,0.000,40000.000,12000.000,52000.000,40000.000
+2,device,write/ofArray,stream/1,0,262144,20021.845,20023.001,20258.875,20392.677,1.156,235.874,133.802,0.000,0.000,0.000
+3,device,kernel/scal,stream/1,65536,0,40082.074,40091.334,40257.896,40263.312,9.260,166.562,5.416,0.000,0.000,0.000
+4,host,compile/mapUnsafe,host,0,0,41000.000,41000.000,41000.000,47000.000,0.000,0.000,6000.000,41000.000,47000.000,6000.000
+5,device,kernel/mapUnsafe,stream/2,65536,0,48066.876,48071.855,48256.699,48279.251,4.979,184.844,22.552,0.000,0.000,0.000
+6,device,read/toArray,stream/2,0,262144,51595.047,51595.396,51656.487,51852.844,0.349,61.091,196.357,0.000,0.000,0.000`;
 
 function parseCsvLine(line) {
   const parts = [];
@@ -93,6 +94,7 @@ function parseProfile(text) {
       row[column] = numericColumns.has(column) ? Number(values[index]) : values[index];
     });
     if (!row.kind) row.kind = "device";
+    if (!row.stream) row.stream = row.kind === "host" ? "host" : "stream/0";
     for (const column of columns) {
       if (numericColumns.has(column) && !Number.isFinite(row[column])) row[column] = 0;
       if (!numericColumns.has(column) && row[column] == null) row[column] = "";
@@ -173,11 +175,11 @@ function renderTimeline() {
     const queueW = Math.max(0.05, submit - q);
     const waitW = Math.max(0.05, start - submit);
     const runW = Math.max(0.05, end - start);
-    const title = `${row.label}\nqueued ${row.queued_us}us\nsubmit ${row.submit_us}us\nstart ${row.start_us}us\nend ${row.end_us}us\nduration ${row.duration_us}us`;
+    const title = `${row.label}\nstream ${row.stream}\nqueued ${row.queued_us}us\nsubmit ${row.submit_us}us\nstart ${row.start_us}us\nend ${row.end_us}us\nduration ${row.duration_us}us`;
     const transferClass = isTransfer(row) ? "transfer" : "";
     return `
       <div class="timeline-row" title="${escapeHtml(title)}">
-        <div class="event-label">${row.idx}. [${escapeHtml(row.kind)}] ${escapeHtml(row.label)}</div>
+        <div class="event-label">${row.idx}. [${escapeHtml(row.kind)}:${escapeHtml(row.stream)}] ${escapeHtml(row.label)}</div>
         <div class="track">
           ${row.kind === "host"
             ? `<span class="seg host" style="left:${q}%;width:${Math.max(0.05, end - q)}%"></span>`

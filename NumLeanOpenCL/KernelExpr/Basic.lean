@@ -301,8 +301,16 @@ def mapExpr (xs : OpenCLFloat32Array) (expr : Float32KernelExpr) : OpenCLFloat32
   unsafe xs.mapUnsafe expr.toOpenCL
 
 @[inline]
+def mapExprM (xs : OpenCLFloat32Array) (expr : Float32KernelExpr) : OpenCLM OpenCLFloat32Array :=
+  unsafe xs.mapUnsafeM expr.toOpenCL
+
+@[inline]
 def mapInContextExpr (xs : OpenCLFloat32Array) (ctx : Array OpenCLFloat32Array) (expr : Float32KernelExpr) : OpenCLFloat32Array :=
   unsafe xs.mapInContextUnsafe ctx expr.toOpenCL
+
+@[inline]
+def mapInContextExprM (xs : OpenCLFloat32Array) (ctx : Array OpenCLFloat32Array) (expr : Float32KernelExpr) : OpenCLM OpenCLFloat32Array :=
+  unsafe xs.mapInContextUnsafeM ctx expr.toOpenCL
 
 end OpenCLFloat32Array
 

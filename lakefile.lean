@@ -42,6 +42,8 @@ lean_lib NumLeanOpenCL.Data.Float32Array.Basic where
 
 lean_exe opencl_profile where root := `Profile
 
+lean_exe opencl_profile_streams where root := `ProfileStreams
+
 @[test_driver] lean_exe numleanopencl_tests where
   root := `Tests.Main
   supportInterpreter := true

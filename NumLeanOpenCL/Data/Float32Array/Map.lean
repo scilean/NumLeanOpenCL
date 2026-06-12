@@ -21,6 +21,13 @@ def mapFinIdx (xs : OpenCLFloat32Array) (f : (i : Nat) → Float32 → i < xs.si
   let kernelCode := Float32KernelExpr.toOpenCL kernel
   unsafe mapInContextUnsafe xs ctx.toArray kernelCode
 
+def mapFinIdxM (xs : OpenCLFloat32Array) (f : (i : Nat) → Float32 → i < xs.size → Float32)
+    {kernel : KernelExpr Float32 .real} {ctx : List OpenCLFloat32Array}
+    (_hkernel : ∀ x i h, HasKernelExpr x i ctx (f i x h) kernel := by apply_rulesets [compile_kernel_expr]) :
+    OpenCLM OpenCLFloat32Array :=
+  let kernelCode := Float32KernelExpr.toOpenCL kernel
+  unsafe mapInContextUnsafeM xs ctx.toArray kernelCode
+
 
 -- this is the reference implementation and should be the definition of mapFinIdx
 -- todo: once implemented_by is fixed we can prove this theorem by rfl

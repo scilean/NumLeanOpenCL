@@ -7,6 +7,11 @@
 
 NumLeanOpenCLContext g_numleanopencl_ctx = {0};
 
+static lean_external_class* g_context_class = NULL;
+static NumLeanOpenCLContext** g_stream_registry = NULL;
+static size_t g_stream_registry_count = 0;
+static size_t g_stream_registry_capacity = 0;
+
 static int g_profile_enabled = 0;
 static NumLeanOpenCLProfileEvent* g_profile_events = NULL;
 static size_t g_profile_count = 0;
@@ -59,6 +64,104 @@ static const char* cl_error_name(cl_int err) {
 static lean_obj_res io_error(const char* msg) {
     lean_object* s = lean_mk_string(msg);
     return lean_io_result_mk_error(lean_mk_io_user_error(s));
+}
+
+static lean_object* mk_context_token(size_t handle) {
+    lean_object* obj = lean_alloc_ctor(0, 2, 0);
+    lean_ctor_set(obj, 0, lean_unsigned_to_nat(handle));
+    lean_ctor_set(obj, 1, lean_unsigned_to_nat(0));
+    return obj;
+}
+
+static size_t register_stream_context(NumLeanOpenCLContext* ctx) {
+    if (g_stream_registry_count == g_stream_registry_capacity) {
+        size_t new_capacity = g_stream_registry_capacity == 0 ? 8 : g_stream_registry_capacity * 2;
+        NumLeanOpenCLContext** new_registry =
+            (NumLeanOpenCLContext**)realloc(g_stream_registry, new_capacity * sizeof(NumLeanOpenCLContext*));
+        if (!new_registry) lean_internal_panic_out_of_memory();
+        g_stream_registry = new_registry;
+        g_stream_registry_capacity = new_capacity;
+    }
+    size_t handle = g_stream_registry_count + 1;
+    g_stream_registry[g_stream_registry_count++] = ctx;
+    ctx->stream_id = handle;
+    return handle;
+}
+
+NumLeanOpenCLContext* numlean_opencl_context_from_handle(size_t handle) {
+    if (handle == 0) return &g_numleanopencl_ctx;
+    size_t idx = handle - 1;
+    if (idx >= g_stream_registry_count || !g_stream_registry[idx]) {
+        lean_internal_panic("invalid OpenCL stream handle");
+    }
+    return g_stream_registry[idx];
+}
+
+static NumLeanOpenCLContext* context_from_token(b_lean_obj_arg ctx_obj) {
+    size_t handle = lean_usize_of_nat(lean_ctor_get((lean_object*)ctx_obj, 0));
+    return numlean_opencl_context_from_handle(handle);
+}
+
+static void context_handle_finalize(void* ptr) {
+    free(ptr);
+}
+
+static void context_handle_foreach(void* ptr, b_lean_obj_arg fn) {
+    (void)ptr;
+    (void)fn;
+}
+
+static void ensure_context_class(void) {
+    if (!g_context_class) {
+        g_context_class = lean_register_external_class(context_handle_finalize, context_handle_foreach);
+    }
+}
+
+lean_obj_res numlean_opencl_context_default(b_lean_obj_arg unit) {
+    (void)unit;
+    if (!g_numleanopencl_ctx.initialized) {
+        lean_object* r = numlean_opencl_init();
+        if (lean_io_result_is_error(r)) {
+            lean_dec(r);
+            lean_internal_panic("OpenCL initialization failed for default context");
+        }
+        lean_dec(r);
+    }
+
+    return mk_context_token(0);
+}
+
+lean_obj_res numlean_opencl_context_new_stream(b_lean_obj_arg ctx_obj) {
+    NumLeanOpenCLContext* parent = context_from_token(ctx_obj);
+    if (!parent->initialized) {
+        return io_error("cannot create an OpenCL stream from an uninitialized context");
+    }
+
+    NumLeanOpenCLContext* child = (NumLeanOpenCLContext*)calloc(1, sizeof(NumLeanOpenCLContext));
+    if (!child) lean_internal_panic_out_of_memory();
+
+    child->platform = parent->platform;
+    child->device = parent->device;
+    child->context = parent->context;
+    clRetainContext(child->context);
+    snprintf(child->platform_name, sizeof(child->platform_name), "%s", parent->platform_name);
+    snprintf(child->device_name, sizeof(child->device_name), "%s", parent->device_name);
+    snprintf(child->driver_version, sizeof(child->driver_version), "%s", parent->driver_version);
+
+    const cl_queue_properties queue_props[] = {
+        CL_QUEUE_PROPERTIES, CL_QUEUE_PROFILING_ENABLE,
+        0
+    };
+    cl_int err;
+    child->queue = clCreateCommandQueueWithProperties(child->context, child->device, queue_props, &err);
+    if (err != CL_SUCCESS) {
+        clReleaseContext(child->context);
+        free(child);
+        return io_error("clCreateCommandQueueWithProperties failed for OpenCL stream");
+    }
+
+    child->initialized = 1;
+    return lean_io_result_mk_ok(mk_context_token(register_stream_context(child)));
 }
 
 static int choose_device(cl_platform_id* platform_out, cl_device_id* device_out, char* err_buf, size_t err_buf_size) {
@@ -155,11 +258,12 @@ lean_obj_res numlean_opencl_init(void) {
                     sizeof(g_numleanopencl_ctx.driver_version),
                     g_numleanopencl_ctx.driver_version, NULL);
 
+    g_numleanopencl_ctx.stream_id = 0;
     g_numleanopencl_ctx.initialized = 1;
     return lean_io_result_mk_ok(lean_box(0));
 }
 
-void numlean_opencl_profile_record(const char* label, size_t work_items, size_t bytes, cl_event event) {
+void numlean_opencl_profile_record(const char* label, const char* stream, size_t work_items, size_t bytes, cl_event event) {
     g_profile_record_calls++;
     if (!g_profile_enabled) {
         if (event) clReleaseEvent(event);
@@ -179,6 +283,7 @@ void numlean_opencl_profile_record(const char* label, size_t work_items, size_t 
     NumLeanOpenCLProfileEvent* dst = profile_alloc_event();
     dst->is_host = 0;
     snprintf(dst->label, sizeof(dst->label), "%s", label);
+    snprintf(dst->stream, sizeof(dst->stream), "%s", stream ? stream : "stream/0");
     dst->work_items = work_items;
     dst->bytes = bytes;
     dst->event = event;
@@ -192,6 +297,7 @@ void numlean_opencl_profile_record_host(const char* label, double start_us, doub
     NumLeanOpenCLProfileEvent* dst = profile_alloc_event();
     dst->is_host = 1;
     snprintf(dst->label, sizeof(dst->label), "%s", label);
+    snprintf(dst->stream, sizeof(dst->stream), "%s", "host");
     dst->work_items = 0;
     dst->bytes = 0;
     dst->event = NULL;
@@ -232,7 +338,7 @@ lean_obj_res numlean_opencl_profile_mark(b_lean_obj_arg label) {
     if (err != CL_SUCCESS) {
         return io_error("clEnqueueMarkerWithWaitList failed for OpenCL profile mark");
     }
-    numlean_opencl_profile_record(lean_string_cstr(label), 0, 0, event);
+    numlean_opencl_profile_record(lean_string_cstr(label), "stream/0", 0, 0, event);
     return lean_io_result_mk_ok(lean_box(0));
 }
 
@@ -247,7 +353,7 @@ lean_obj_res numlean_opencl_profile_dump(void) {
         "OpenCL profile record calls: %zu\n"
         "OpenCL profile null enqueue events: %zu\n"
         "OpenCL profile events: %zu\n"
-        "idx,kind,label,work_items,bytes,queued_us,submit_us,start_us,end_us,queue_to_submit_us,submit_to_start_us,duration_us,host_start_us,host_end_us,host_duration_us\n",
+        "idx,kind,label,stream,work_items,bytes,queued_us,submit_us,start_us,end_us,queue_to_submit_us,submit_to_start_us,duration_us,host_start_us,host_end_us,host_duration_us\n",
         g_profile_enabled, g_profile_record_calls, g_profile_null_events, g_profile_count);
 
     for (size_t i = 0; i < g_profile_count; i++) {
@@ -255,8 +361,8 @@ lean_obj_res numlean_opencl_profile_dump(void) {
         if (ev->is_host) {
             double duration_us = ev->host_end_us - ev->host_start_us;
             int written = snprintf(out + pos, cap - pos,
-                "%zu,host,%s,%zu,%zu,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f\n",
-                i, ev->label, ev->work_items, ev->bytes,
+                "%zu,host,%s,%s,%zu,%zu,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f\n",
+                i, ev->label, ev->stream, ev->work_items, ev->bytes,
                 ev->host_start_us, ev->host_start_us, ev->host_start_us, ev->host_end_us,
                 0.0, 0.0, duration_us,
                 ev->host_start_us, ev->host_end_us, duration_us);
@@ -297,8 +403,8 @@ lean_obj_res numlean_opencl_profile_dump(void) {
         double duration_us = (double)(end - start) / 1000.0;
 
         int written = snprintf(out + pos, cap - pos,
-            "%zu,device,%s,%zu,%zu,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f\n",
-            i, ev->label, ev->work_items, ev->bytes,
+            "%zu,device,%s,%s,%zu,%zu,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f\n",
+            i, ev->label, ev->stream, ev->work_items, ev->bytes,
             queued_us, submit_us, start_us, end_us,
             queue_to_submit_us, submit_to_start_us, duration_us,
             0.0, 0.0, 0.0);

@@ -1,7 +1,25 @@
 namespace NumLean
 
+/-- Abstract OpenCL command stream token. Runtime resources are owned by the C backend. -/
+structure OpenCLStream where
+  private handle : Nat := 0
+  private marker : Nat := 0
+deriving Inhabited
+
+/-- OpenCL computations explicitly thread the command stream token. -/
+abbrev OpenCLM := StateM OpenCLStream
+
+namespace OpenCLStream
+
+/-!
+The process-wide default stream is initialized below after `initOpenCLContext` is
+declared.
+-/
+
+end OpenCLStream
+
 /--
-Initialise the process-wide OpenCL context and command queue.
+Initialise the process-wide OpenCL context and default command queue.
 
 The C implementation currently selects the first available GPU device and falls
 back to a CPU device if no GPU is available. It is safe to call this multiple
@@ -9,6 +27,26 @@ times; only the first call performs OpenCL initialization.
 -/
 @[extern "numlean_opencl_init"]
 opaque initOpenCLContext : IO Unit
+
+namespace OpenCLStream
+
+/-- The process-wide default OpenCL command stream token. -/
+initialize default : OpenCLStream ← do
+  NumLean.initOpenCLContext
+  pure { handle := 0, marker := 0 }
+
+/-- Create a new command stream sharing the same OpenCL context/device. -/
+@[extern "numlean_opencl_context_new_stream"]
+def new (base : OpenCLStream := default) : IO OpenCLStream := pure base
+
+end OpenCLStream
+
+namespace OpenCLM
+
+def runDefault (x : OpenCLM α) : α :=
+  (x.run OpenCLStream.default).1
+
+end OpenCLM
 
 /--
 Enable collection of OpenCL profiling records.

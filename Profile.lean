@@ -28,7 +28,7 @@ partial def chainAxpy (iters : Nat) (x y : OpenCLFloat32Array) : OpenCLFloat32Ar
 def main (args : List String) : IO Unit := do
   let n := args[0]?.bind String.toNat? |>.getD 65536
   let salt := args[1]?.bind String.toNat? |>.getD 0
-  NumLean.initOpenCLContext
+  let _ ← NumLean.initOpenCLContext
 
   let baseHost := mkHostInput n salt
   let auxHost := mkHostInput n (salt + 7)

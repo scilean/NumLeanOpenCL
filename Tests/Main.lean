@@ -179,10 +179,55 @@ def testExecutionModel : IO Unit := do
   assertArrayBits "mapInContextUnsafe cow alias unchanged" contextAlias #[one, two]
   assertArrayBits "mapInContextUnsafe mapped" contextMapped #[four, six]
 
+def testOpenCLMResult : OpenCLM (Array Float32 × Float32 × Array Float32) := do
+  let x ← OpenCLFloat32Array.ofArrayM #[one, two]
+  let y ← OpenCLFloat32Array.ofArrayM #[ten, twenty]
+  let z ← OpenCLFloat32Array.addM x y
+  let zData ← z.toArrayM
+  let s ← z.sumM
+  let sData ← s.getM
+  let mapped ← z.mapExprM (.x + .lit one)
+  let mappedData ← mapped.toArrayM
+  pure (zData, sData, mappedData)
+
+def testOpenCLM : IO Unit := do
+  let (result, _) := testOpenCLMResult.run OpenCLStream.default
+  let (zData, sData, mappedData) := result
+  unless zData.size == 2 do
+    fail s!"OpenCLM add size got {zData.size}, expected 2"
+  assertF32Bits "OpenCLM add[0]" zData[0]! (11 : Float32)
+  assertF32Bits "OpenCLM add[1]" zData[1]! (22 : Float32)
+  assertF32Bits "OpenCLM sum" sData (33 : Float32)
+  assertF32Bits "OpenCLM mapExpr[0]" mappedData[0]! (12 : Float32)
+  assertF32Bits "OpenCLM mapExpr[1]" mappedData[1]! (23 : Float32)
+
+def testCrossStreamSync : IO Unit := do
+  let base := OpenCLStream.default
+  let streamA ← OpenCLStream.new base
+  let streamB ← OpenCLStream.new base
+  let streamC ← OpenCLStream.new base
+
+  let (x, _) := (do
+    let x ← OpenCLFloat32Array.ofArrayM #[one, two]
+    OpenCLFloat32Array.scalM two x).run streamA
+  let (y, _) := (do
+    let y ← OpenCLFloat32Array.ofArrayM #[ten, twenty]
+    OpenCLFloat32Array.scalM two y).run streamB
+  let (result, _) := (do
+    let z ← OpenCLFloat32Array.addM x y
+    z.toArrayM).run streamC
+
+  unless result.size == 2 do
+    fail s!"cross-stream add size got {result.size}, expected 2"
+  assertF32Bits "cross-stream add[0]" result[0]! (22 : Float32)
+  assertF32Bits "cross-stream add[1]" result[1]! (44 : Float32)
+
 def main : IO Unit := do
-  NumLean.initOpenCLContext
+  let _ ← NumLean.initOpenCLContext
   testBlas1
   testKernelDSL
   testMapFinIdx
   testExecutionModel
+  testOpenCLM
+  testCrossStreamSync
   IO.println "NumLeanOpenCL runtime tests passed"

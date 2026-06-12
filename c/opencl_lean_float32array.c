@@ -20,14 +20,97 @@ static cl_kernel g_rot_kernel = NULL;
 static cl_kernel g_dot_kernel = NULL;
 static cl_kernel g_asum_kernel = NULL;
 static cl_kernel g_nrm2_kernel = NULL;
+static cl_program g_spin_program = NULL;
+static cl_kernel g_spin_kernel = NULL;
+static NumLeanOpenCLContext* g_active_ctx = NULL;
+static cl_context g_kernel_cache_context = NULL;
 
 static NumLeanOpenCLFloat32Array* clone_external_array(NumLeanOpenCLFloat32Array* src);
+static lean_object* mk_pair(lean_object* fst, lean_object* snd);
+
+static NumLeanOpenCLContext* current_context(void) {
+    return g_active_ctx ? g_active_ctx : &g_numleanopencl_ctx;
+}
+
+static NumLeanOpenCLContext* context_from_lean(b_lean_obj_arg ctx_obj) {
+    size_t handle = lean_usize_of_nat(lean_ctor_get((lean_object*)ctx_obj, 0));
+    return numlean_opencl_context_from_handle(handle);
+}
+
+static const char* current_stream_label(void) {
+    static char label[32];
+    snprintf(label, sizeof(label), "stream/%zu", current_context()->stream_id);
+    return label;
+}
+
+static lean_object* with_active_context(lean_obj_arg ctx_obj, lean_object* (*fn)(void*), void* data) {
+    NumLeanOpenCLContext* previous = g_active_ctx;
+    g_active_ctx = context_from_lean(ctx_obj);
+    lean_object* result = fn(data);
+    g_active_ctx = previous;
+    return mk_pair(result, ctx_obj);
+}
+
+#define RETURN_WITH_ACTIVE_CONTEXT(ctx_obj, expr) do { \
+    NumLeanOpenCLContext* previous_ctx__ = g_active_ctx; \
+    g_active_ctx = context_from_lean(ctx_obj); \
+    lean_object* result__ = (expr); \
+    g_active_ctx = previous_ctx__; \
+    return mk_pair(result__, ctx_obj); \
+} while (0)
+
+static void release_kernel_cache(void) {
+    if (g_add_kernel) clReleaseKernel(g_add_kernel);
+    if (g_add_program) clReleaseProgram(g_add_program);
+    if (g_beq_kernel) clReleaseKernel(g_beq_kernel);
+    if (g_beq_program) clReleaseProgram(g_beq_program);
+    if (g_sum_kernel) clReleaseKernel(g_sum_kernel);
+    if (g_sum_program) clReleaseProgram(g_sum_program);
+    if (g_scal_kernel) clReleaseKernel(g_scal_kernel);
+    if (g_axpy_kernel) clReleaseKernel(g_axpy_kernel);
+    if (g_swap_kernel) clReleaseKernel(g_swap_kernel);
+    if (g_rot_kernel) clReleaseKernel(g_rot_kernel);
+    if (g_dot_kernel) clReleaseKernel(g_dot_kernel);
+    if (g_asum_kernel) clReleaseKernel(g_asum_kernel);
+    if (g_nrm2_kernel) clReleaseKernel(g_nrm2_kernel);
+    if (g_spin_kernel) clReleaseKernel(g_spin_kernel);
+    if (g_spin_program) clReleaseProgram(g_spin_program);
+    if (g_blas1_program) clReleaseProgram(g_blas1_program);
+
+    g_add_kernel = NULL;
+    g_add_program = NULL;
+    g_beq_kernel = NULL;
+    g_beq_program = NULL;
+    g_sum_kernel = NULL;
+    g_sum_program = NULL;
+    g_blas1_program = NULL;
+    g_scal_kernel = NULL;
+    g_axpy_kernel = NULL;
+    g_swap_kernel = NULL;
+    g_rot_kernel = NULL;
+    g_dot_kernel = NULL;
+    g_asum_kernel = NULL;
+    g_nrm2_kernel = NULL;
+    g_spin_kernel = NULL;
+    g_spin_program = NULL;
+    g_kernel_cache_context = NULL;
+}
+
+static void ensure_kernel_cache_for_current_context(void) {
+    NumLeanOpenCLContext* ctx = current_context();
+    if (g_kernel_cache_context == ctx->context) return;
+    release_kernel_cache();
+    g_kernel_cache_context = ctx->context;
+}
 
 static void float32array_finalize(void* ptr) {
     NumLeanOpenCLFloat32Array* xs = (NumLeanOpenCLFloat32Array*)ptr;
     if (xs) {
         if (xs->buffer) {
             clReleaseMemObject(xs->buffer);
+        }
+        if (xs->ready_event) {
+            clReleaseEvent(xs->ready_event);
         }
         free(xs);
     }
@@ -64,14 +147,17 @@ static NumLeanOpenCLFloat32Array* alloc_record(size_t size, size_t capacity) {
     NumLeanOpenCLFloat32Array* xs = (NumLeanOpenCLFloat32Array*)malloc(sizeof(NumLeanOpenCLFloat32Array));
     if (!xs) lean_internal_panic_out_of_memory();
 
+    NumLeanOpenCLContext* ctx = current_context();
+    xs->owner = ctx;
     xs->buffer = NULL;
+    xs->ready_event = NULL;
     xs->size = size;
     xs->capacity = capacity;
 
     if (capacity > 0) {
         cl_int err;
         xs->buffer = clCreateBuffer(
-            g_numleanopencl_ctx.context,
+            ctx->context,
             CL_MEM_READ_WRITE,
             capacity * sizeof(float),
             NULL,
@@ -83,6 +169,61 @@ static NumLeanOpenCLFloat32Array* alloc_record(size_t size, size_t capacity) {
     }
 
     return xs;
+}
+
+static void panic_different_owner(const char* label) {
+    char msg[192];
+    snprintf(msg, sizeof(msg), "OpenCL Float32Array '%s' belongs to an incompatible OpenCL context/stream", label);
+    lean_internal_panic(msg);
+}
+
+static void set_ready_event(NumLeanOpenCLFloat32Array* xs, cl_event event) {
+    if (!xs || !event) return;
+    if (xs->ready_event) clReleaseEvent(xs->ready_event);
+    clRetainEvent(event);
+    xs->ready_event = event;
+}
+
+static cl_uint collect_wait_events(NumLeanOpenCLFloat32Array** arrays, size_t count, cl_event* waits, size_t capacity) {
+    cl_uint nwaits = 0;
+    for (size_t i = 0; i < count && nwaits < capacity; i++) {
+        if (arrays[i] && arrays[i]->ready_event) {
+            waits[nwaits++] = arrays[i]->ready_event;
+        }
+    }
+    return nwaits;
+}
+
+static void synchronize_owner_if_needed(NumLeanOpenCLContext* owner, const char* label) {
+    NumLeanOpenCLContext* current = current_context();
+    if (!owner || owner == current) return;
+
+#if NUMLEAN_OPENCL_SYNC_CROSS_STREAM_OPS
+    if (owner->context == current->context) {
+        return;
+    }
+#endif
+
+    panic_different_owner(label);
+}
+
+static void validate_array_owner(NumLeanOpenCLFloat32Array* xs, const char* label) {
+    if (!xs) panic_different_owner(label);
+    synchronize_owner_if_needed(xs->owner, label);
+}
+
+static void validate_same_owner(NumLeanOpenCLFloat32Array* a, const char* a_label, NumLeanOpenCLFloat32Array* b, const char* b_label) {
+    validate_array_owner(a, a_label);
+    validate_array_owner(b, b_label);
+    if (a->owner == b->owner) return;
+
+#if NUMLEAN_OPENCL_SYNC_CROSS_STREAM_OPS
+    if (a->owner && b->owner && a->owner->context == b->owner->context) {
+        return;
+    }
+#endif
+
+    lean_internal_panic("OpenCL Float32Array operands belong to incompatible OpenCL contexts/streams");
 }
 
 static lean_object* box_record(NumLeanOpenCLFloat32Array* xs) {
@@ -125,6 +266,7 @@ static char* read_kernel_file(const char* path, size_t* len_out) {
 
 static cl_kernel get_add_kernel(void) {
     ensure_opencl_initialized();
+    ensure_kernel_cache_for_current_context();
 
     if (g_add_kernel) return g_add_kernel;
 
@@ -134,17 +276,17 @@ static cl_kernel get_add_kernel(void) {
 
     cl_int err;
     g_add_program = clCreateProgramWithSource(
-        g_numleanopencl_ctx.context, 1, sources, &src_len, &err);
+        current_context()->context, 1, sources, &src_len, &err);
     free(src);
     if (err != CL_SUCCESS) lean_internal_panic("clCreateProgramWithSource failed for Float32Array.add");
 
-    err = clBuildProgram(g_add_program, 1, &g_numleanopencl_ctx.device, "-cl-std=CL1.2", NULL, NULL);
+    err = clBuildProgram(g_add_program, 1, &current_context()->device, "-cl-std=CL1.2", NULL, NULL);
     if (err != CL_SUCCESS) {
         size_t log_len = 0;
-        clGetProgramBuildInfo(g_add_program, g_numleanopencl_ctx.device, CL_PROGRAM_BUILD_LOG, 0, NULL, &log_len);
+        clGetProgramBuildInfo(g_add_program, current_context()->device, CL_PROGRAM_BUILD_LOG, 0, NULL, &log_len);
         char* log = (char*)malloc(log_len + 1);
         if (!log) lean_internal_panic_out_of_memory();
-        clGetProgramBuildInfo(g_add_program, g_numleanopencl_ctx.device, CL_PROGRAM_BUILD_LOG, log_len, log, NULL);
+        clGetProgramBuildInfo(g_add_program, current_context()->device, CL_PROGRAM_BUILD_LOG, log_len, log, NULL);
         log[log_len] = 0;
         lean_internal_panic(log);
     }
@@ -156,6 +298,7 @@ static cl_kernel get_add_kernel(void) {
 
 static cl_kernel get_beq_kernel(void) {
     ensure_opencl_initialized();
+    ensure_kernel_cache_for_current_context();
 
     if (g_beq_kernel) return g_beq_kernel;
 
@@ -165,17 +308,17 @@ static cl_kernel get_beq_kernel(void) {
 
     cl_int err;
     g_beq_program = clCreateProgramWithSource(
-        g_numleanopencl_ctx.context, 1, sources, &src_len, &err);
+        current_context()->context, 1, sources, &src_len, &err);
     free(src);
     if (err != CL_SUCCESS) lean_internal_panic("clCreateProgramWithSource failed for Float32Array.beq");
 
-    err = clBuildProgram(g_beq_program, 1, &g_numleanopencl_ctx.device, "-cl-std=CL1.2", NULL, NULL);
+    err = clBuildProgram(g_beq_program, 1, &current_context()->device, "-cl-std=CL1.2", NULL, NULL);
     if (err != CL_SUCCESS) {
         size_t log_len = 0;
-        clGetProgramBuildInfo(g_beq_program, g_numleanopencl_ctx.device, CL_PROGRAM_BUILD_LOG, 0, NULL, &log_len);
+        clGetProgramBuildInfo(g_beq_program, current_context()->device, CL_PROGRAM_BUILD_LOG, 0, NULL, &log_len);
         char* log = (char*)malloc(log_len + 1);
         if (!log) lean_internal_panic_out_of_memory();
-        clGetProgramBuildInfo(g_beq_program, g_numleanopencl_ctx.device, CL_PROGRAM_BUILD_LOG, log_len, log, NULL);
+        clGetProgramBuildInfo(g_beq_program, current_context()->device, CL_PROGRAM_BUILD_LOG, log_len, log, NULL);
         log[log_len] = 0;
         lean_internal_panic(log);
     }
@@ -187,6 +330,7 @@ static cl_kernel get_beq_kernel(void) {
 
 static cl_kernel get_sum_kernel(void) {
     ensure_opencl_initialized();
+    ensure_kernel_cache_for_current_context();
 
     if (g_sum_kernel) return g_sum_kernel;
 
@@ -196,17 +340,17 @@ static cl_kernel get_sum_kernel(void) {
 
     cl_int err;
     g_sum_program = clCreateProgramWithSource(
-        g_numleanopencl_ctx.context, 1, sources, &src_len, &err);
+        current_context()->context, 1, sources, &src_len, &err);
     free(src);
     if (err != CL_SUCCESS) lean_internal_panic("clCreateProgramWithSource failed for Float32ArrayOpenCL.sum");
 
-    err = clBuildProgram(g_sum_program, 1, &g_numleanopencl_ctx.device, "-cl-std=CL1.2", NULL, NULL);
+    err = clBuildProgram(g_sum_program, 1, &current_context()->device, "-cl-std=CL1.2", NULL, NULL);
     if (err != CL_SUCCESS) {
         size_t log_len = 0;
-        clGetProgramBuildInfo(g_sum_program, g_numleanopencl_ctx.device, CL_PROGRAM_BUILD_LOG, 0, NULL, &log_len);
+        clGetProgramBuildInfo(g_sum_program, current_context()->device, CL_PROGRAM_BUILD_LOG, 0, NULL, &log_len);
         char* log = (char*)malloc(log_len + 1);
         if (!log) lean_internal_panic_out_of_memory();
-        clGetProgramBuildInfo(g_sum_program, g_numleanopencl_ctx.device, CL_PROGRAM_BUILD_LOG, log_len, log, NULL);
+        clGetProgramBuildInfo(g_sum_program, current_context()->device, CL_PROGRAM_BUILD_LOG, log_len, log, NULL);
         log[log_len] = 0;
         lean_internal_panic(log);
     }
@@ -218,6 +362,7 @@ static cl_kernel get_sum_kernel(void) {
 
 static cl_kernel get_blas1_kernel(const char* kernel_name, cl_kernel* cache) {
     ensure_opencl_initialized();
+    ensure_kernel_cache_for_current_context();
 
     if (*cache) return *cache;
 
@@ -229,17 +374,17 @@ static cl_kernel get_blas1_kernel(const char* kernel_name, cl_kernel* cache) {
 
         cl_int err;
         g_blas1_program = clCreateProgramWithSource(
-            g_numleanopencl_ctx.context, 1, sources, &src_len, &err);
+            current_context()->context, 1, sources, &src_len, &err);
         free(src);
         if (err != CL_SUCCESS) lean_internal_panic("clCreateProgramWithSource failed for BLAS1 kernels");
 
-        err = clBuildProgram(g_blas1_program, 1, &g_numleanopencl_ctx.device, "-cl-std=CL1.2", NULL, NULL);
+        err = clBuildProgram(g_blas1_program, 1, &current_context()->device, "-cl-std=CL1.2", NULL, NULL);
         if (err != CL_SUCCESS) {
             size_t log_len = 0;
-            clGetProgramBuildInfo(g_blas1_program, g_numleanopencl_ctx.device, CL_PROGRAM_BUILD_LOG, 0, NULL, &log_len);
+            clGetProgramBuildInfo(g_blas1_program, current_context()->device, CL_PROGRAM_BUILD_LOG, 0, NULL, &log_len);
             char* log = (char*)malloc(log_len + 1);
             if (!log) lean_internal_panic_out_of_memory();
-            clGetProgramBuildInfo(g_blas1_program, g_numleanopencl_ctx.device, CL_PROGRAM_BUILD_LOG, log_len, log, NULL);
+            clGetProgramBuildInfo(g_blas1_program, current_context()->device, CL_PROGRAM_BUILD_LOG, log_len, log, NULL);
             log[log_len] = 0;
             lean_internal_panic(log);
         }
@@ -250,6 +395,43 @@ static cl_kernel get_blas1_kernel(const char* kernel_name, cl_kernel* cache) {
     *cache = clCreateKernel(g_blas1_program, kernel_name, &err);
     if (err != CL_SUCCESS) lean_internal_panic("clCreateKernel failed for BLAS1 kernel");
     return *cache;
+}
+
+static cl_kernel get_spin_kernel(void) {
+    ensure_opencl_initialized();
+    ensure_kernel_cache_for_current_context();
+    if (g_spin_kernel) return g_spin_kernel;
+
+    const char* src =
+        "__kernel void numlean_opencl_spin(__global float* xs, ulong n, ulong iters) {\n"
+        "    size_t gid = get_global_id(0);\n"
+        "    if (gid < n) {\n"
+        "        float v = xs[gid];\n"
+        "        for (ulong i = 0; i < iters; i++) {\n"
+        "            v = fma(v, 1.000000119f, 0.000000101f);\n"
+        "            v = native_sin(v) + native_cos(v * 0.999999881f);\n"
+        "        }\n"
+        "        xs[gid] = v;\n"
+        "    }\n"
+        "}\n";
+    size_t src_len = strlen(src);
+    const char* sources[] = { src };
+    cl_int err;
+    g_spin_program = clCreateProgramWithSource(current_context()->context, 1, sources, &src_len, &err);
+    if (err != CL_SUCCESS) lean_internal_panic("clCreateProgramWithSource failed for spin kernel");
+    err = clBuildProgram(g_spin_program, 1, &current_context()->device, "-cl-std=CL1.2", NULL, NULL);
+    if (err != CL_SUCCESS) {
+        size_t log_len = 0;
+        clGetProgramBuildInfo(g_spin_program, current_context()->device, CL_PROGRAM_BUILD_LOG, 0, NULL, &log_len);
+        char* log = (char*)malloc(log_len + 1);
+        if (!log) lean_internal_panic_out_of_memory();
+        clGetProgramBuildInfo(g_spin_program, current_context()->device, CL_PROGRAM_BUILD_LOG, log_len, log, NULL);
+        log[log_len] = 0;
+        lean_internal_panic(log);
+    }
+    g_spin_kernel = clCreateKernel(g_spin_program, "numlean_opencl_spin", &err);
+    if (err != CL_SUCCESS) lean_internal_panic("clCreateKernel failed for spin kernel");
+    return g_spin_kernel;
 }
 
 static cl_kernel compile_map_unsafe_kernel(const char* expr, cl_program* program_out) {
@@ -274,17 +456,17 @@ static cl_kernel compile_map_unsafe_kernel(const char* expr, cl_program* program
     size_t lengths[] = { strlen(src) };
     cl_int err;
     cl_program program = clCreateProgramWithSource(
-        g_numleanopencl_ctx.context, 1, sources, lengths, &err);
+        current_context()->context, 1, sources, lengths, &err);
     free(src);
     if (err != CL_SUCCESS) lean_internal_panic("clCreateProgramWithSource failed for mapUnsafe");
 
-    err = clBuildProgram(program, 1, &g_numleanopencl_ctx.device, "-cl-std=CL1.2", NULL, NULL);
+    err = clBuildProgram(program, 1, &current_context()->device, "-cl-std=CL1.2", NULL, NULL);
     if (err != CL_SUCCESS) {
         size_t log_len = 0;
-        clGetProgramBuildInfo(program, g_numleanopencl_ctx.device, CL_PROGRAM_BUILD_LOG, 0, NULL, &log_len);
+        clGetProgramBuildInfo(program, current_context()->device, CL_PROGRAM_BUILD_LOG, 0, NULL, &log_len);
         char* log = (char*)malloc(log_len + 1);
         if (!log) lean_internal_panic_out_of_memory();
-        clGetProgramBuildInfo(program, g_numleanopencl_ctx.device, CL_PROGRAM_BUILD_LOG, log_len, log, NULL);
+        clGetProgramBuildInfo(program, current_context()->device, CL_PROGRAM_BUILD_LOG, log_len, log, NULL);
         log[log_len] = 0;
         lean_internal_panic(log);
     }
@@ -330,17 +512,17 @@ static cl_kernel compile_map_in_context_unsafe_kernel(const char* expr, size_t c
     size_t lengths[] = { strlen(src) };
     cl_int err;
     cl_program program = clCreateProgramWithSource(
-        g_numleanopencl_ctx.context, 1, sources, lengths, &err);
+        current_context()->context, 1, sources, lengths, &err);
     free(src);
     if (err != CL_SUCCESS) lean_internal_panic("clCreateProgramWithSource failed for mapInContextUnsafe");
 
-    err = clBuildProgram(program, 1, &g_numleanopencl_ctx.device, "-cl-std=CL1.2", NULL, NULL);
+    err = clBuildProgram(program, 1, &current_context()->device, "-cl-std=CL1.2", NULL, NULL);
     if (err != CL_SUCCESS) {
         size_t log_len = 0;
-        clGetProgramBuildInfo(program, g_numleanopencl_ctx.device, CL_PROGRAM_BUILD_LOG, 0, NULL, &log_len);
+        clGetProgramBuildInfo(program, current_context()->device, CL_PROGRAM_BUILD_LOG, 0, NULL, &log_len);
         char* log = (char*)malloc(log_len + 1);
         if (!log) lean_internal_panic_out_of_memory();
-        clGetProgramBuildInfo(program, g_numleanopencl_ctx.device, CL_PROGRAM_BUILD_LOG, log_len, log, NULL);
+        clGetProgramBuildInfo(program, current_context()->device, CL_PROGRAM_BUILD_LOG, log_len, log, NULL);
         log[log_len] = 0;
         lean_internal_panic(log);
     }
@@ -365,6 +547,7 @@ static size_t min_size(size_t a, size_t b) {
 
 static NumLeanOpenCLFloat32Array* exclusive_or_clone_array(lean_obj_arg* obj_io) {
     NumLeanOpenCLFloat32Array* xs = (NumLeanOpenCLFloat32Array*)lean_get_external_data(*obj_io);
+    validate_array_owner(xs, "mutated operand");
     if (!lean_is_exclusive(*obj_io)) {
         NumLeanOpenCLFloat32Array* cloned = clone_external_array(xs);
         lean_dec(*obj_io);
@@ -398,6 +581,7 @@ static lean_object* scalar_array_from_kernel_unary(lean_obj_arg obj, cl_kernel k
     }
 
     NumLeanOpenCLFloat32Array* xs = (NumLeanOpenCLFloat32Array*)lean_get_external_data(obj);
+    validate_array_owner(xs, "unary reduction operand");
     NumLeanOpenCLFloat32Array* out = alloc_record(1, 1);
 
     cl_ulong n_arg = (cl_ulong)xs->size;
@@ -410,7 +594,7 @@ static lean_object* scalar_array_from_kernel_unary(lean_obj_arg obj, cl_kernel k
     if (err != CL_SUCCESS) lean_internal_panic("clSetKernelArg failed for BLAS1 unary reduction arg 1");
     err = clSetKernelArg(kernel, 2, sizeof(cl_ulong), &n_arg);
     if (err != CL_SUCCESS) lean_internal_panic("clSetKernelArg failed for BLAS1 unary reduction arg 2");
-    err = clEnqueueNDRangeKernel(g_numleanopencl_ctx.queue, kernel, 1, NULL, &global, &local, 0, NULL, NULL);
+    err = clEnqueueNDRangeKernel(current_context()->queue, kernel, 1, NULL, &global, &local, 0, NULL, NULL);
     lean_dec(obj);
     if (err != CL_SUCCESS) {
         float32array_finalize(out);
@@ -420,10 +604,11 @@ static lean_object* scalar_array_from_kernel_unary(lean_obj_arg obj, cl_kernel k
 }
 
 static NumLeanOpenCLFloat32Array* clone_external_array(NumLeanOpenCLFloat32Array* src) {
+    validate_array_owner(src, "clone source");
     NumLeanOpenCLFloat32Array* dst = alloc_record(src->size, src->capacity);
     if (src->size > 0) {
         cl_int err = clEnqueueCopyBuffer(
-            g_numleanopencl_ctx.queue,
+            current_context()->queue,
             src->buffer,
             dst->buffer,
             0,
@@ -462,7 +647,7 @@ lean_obj_res numlean_opencl_float32array_mk(lean_obj_arg data) {
 
         cl_event event = NULL;
         cl_int err = clEnqueueWriteBuffer(
-            g_numleanopencl_ctx.queue,
+            current_context()->queue,
             xs->buffer,
             CL_TRUE,
             0,
@@ -478,7 +663,8 @@ lean_obj_res numlean_opencl_float32array_mk(lean_obj_arg data) {
             lean_dec(data);
             lean_internal_panic("clEnqueueWriteBuffer failed for OpenCL Float32Array.mk");
         }
-        numlean_opencl_profile_record("write/ofArray", 0, n * sizeof(float), event);
+        set_ready_event(xs, event);
+        numlean_opencl_profile_record("write/ofArray", current_stream_label(), 0, n * sizeof(float), event);
     }
 
     lean_dec(data);
@@ -493,6 +679,7 @@ lean_obj_res numlean_opencl_float32array_data(b_lean_obj_arg obj) {
     }
 
     NumLeanOpenCLFloat32Array* xs = (NumLeanOpenCLFloat32Array*)lean_get_external_data(obj);
+    validate_array_owner(xs, "read operand");
     lean_object* data = lean_alloc_array(xs->size, xs->size);
 
     if (xs->size == 0) {
@@ -503,15 +690,18 @@ lean_obj_res numlean_opencl_float32array_data(b_lean_obj_arg obj) {
     if (!tmp) lean_internal_panic_out_of_memory();
 
     cl_event event = NULL;
+    NumLeanOpenCLFloat32Array* waits_src[] = { xs };
+    cl_event waits[1];
+    cl_uint nwaits = collect_wait_events(waits_src, 1, waits, 1);
     cl_int err = clEnqueueReadBuffer(
-        g_numleanopencl_ctx.queue,
+        current_context()->queue,
         xs->buffer,
         CL_TRUE,
         0,
         xs->size * sizeof(float),
         tmp,
-        0,
-        NULL,
+        nwaits,
+        nwaits ? waits : NULL,
         &event);
     if (err != CL_SUCCESS) {
         if (event) clReleaseEvent(event);
@@ -519,7 +709,7 @@ lean_obj_res numlean_opencl_float32array_data(b_lean_obj_arg obj) {
         lean_dec(data);
         lean_internal_panic("clEnqueueReadBuffer failed for OpenCL Float32Array.data");
     }
-    numlean_opencl_profile_record("read/toArray", 0, xs->size * sizeof(float), event);
+    numlean_opencl_profile_record("read/toArray", current_stream_label(), 0, xs->size * sizeof(float), event);
 
     for (size_t i = 0; i < xs->size; i++) {
         lean_array_cptr(data)[i] = lean_box_float32(tmp[i]);
@@ -555,6 +745,7 @@ lean_obj_res numlean_opencl_float32arrayopencl_slice(b_lean_obj_arg obj, b_lean_
     }
 
     NumLeanOpenCLFloat32Array* xs = (NumLeanOpenCLFloat32Array*)lean_get_external_data(obj);
+    validate_array_owner(xs, "slice operand");
     if (start > xs->size) start = xs->size;
     if (stop > xs->size) stop = xs->size;
     if (stop < start) stop = start;
@@ -564,7 +755,7 @@ lean_obj_res numlean_opencl_float32arrayopencl_slice(b_lean_obj_arg obj, b_lean_
     if (out_size > 0) {
         cl_event event = NULL;
         cl_int err = clEnqueueCopyBuffer(
-            g_numleanopencl_ctx.queue,
+            current_context()->queue,
             xs->buffer,
             out->buffer,
             start * sizeof(float),
@@ -578,7 +769,7 @@ lean_obj_res numlean_opencl_float32arrayopencl_slice(b_lean_obj_arg obj, b_lean_
             float32array_finalize(out);
             lean_internal_panic("clEnqueueCopyBuffer failed for OpenCL Float32Array.slice");
         }
-        numlean_opencl_profile_record("copy/slice", out_size, out_size * sizeof(float), event);
+        numlean_opencl_profile_record("copy/slice", current_stream_label(), out_size, out_size * sizeof(float), event);
     }
     return box_record(out);
 }
@@ -593,6 +784,7 @@ lean_obj_res numlean_opencl_float32array_push(lean_obj_arg obj, float x) {
     }
 
     NumLeanOpenCLFloat32Array* old = (NumLeanOpenCLFloat32Array*)lean_get_external_data(obj);
+    validate_array_owner(old, "push operand");
     size_t new_size = old->size + 1;
     size_t new_capacity = old->capacity;
     if (new_capacity < new_size) {
@@ -604,7 +796,7 @@ lean_obj_res numlean_opencl_float32array_push(lean_obj_arg obj, float x) {
 
     if (old->size > 0) {
         cl_int err = clEnqueueCopyBuffer(
-            g_numleanopencl_ctx.queue,
+            current_context()->queue,
             old->buffer,
             xs->buffer,
             0,
@@ -621,7 +813,7 @@ lean_obj_res numlean_opencl_float32array_push(lean_obj_arg obj, float x) {
     }
 
     cl_int err = clEnqueueWriteBuffer(
-        g_numleanopencl_ctx.queue,
+        current_context()->queue,
         xs->buffer,
         CL_TRUE,
         old->size * sizeof(float),
@@ -647,6 +839,7 @@ lean_obj_res numlean_opencl_float32array_size(b_lean_obj_arg obj) {
     }
 
     NumLeanOpenCLFloat32Array* xs = (NumLeanOpenCLFloat32Array*)lean_get_external_data(obj);
+    validate_array_owner(xs, "size operand");
     return lean_usize_to_nat(xs->size);
 }
 
@@ -657,6 +850,7 @@ size_t numlean_opencl_float32array_usize(b_lean_obj_arg obj) {
     }
 
     NumLeanOpenCLFloat32Array* xs = (NumLeanOpenCLFloat32Array*)lean_get_external_data(obj);
+    validate_array_owner(xs, "usize operand");
     return xs->size;
 }
 
@@ -669,9 +863,10 @@ float numlean_opencl_float32array_get(b_lean_obj_arg obj, b_lean_obj_arg i_obj) 
     }
 
     NumLeanOpenCLFloat32Array* xs = (NumLeanOpenCLFloat32Array*)lean_get_external_data(obj);
+    validate_array_owner(xs, "get operand");
     float value = 0.0f;
     cl_int err = clEnqueueReadBuffer(
-        g_numleanopencl_ctx.queue,
+        current_context()->queue,
         xs->buffer,
         CL_TRUE,
         i * sizeof(float),
@@ -719,6 +914,7 @@ uint8_t numlean_opencl_float32array_beq(lean_obj_arg a_obj, lean_obj_arg b_obj) 
 
     NumLeanOpenCLFloat32Array* a = (NumLeanOpenCLFloat32Array*)lean_get_external_data(a_obj);
     NumLeanOpenCLFloat32Array* b = (NumLeanOpenCLFloat32Array*)lean_get_external_data(b_obj);
+    validate_same_owner(a, "beq left", b, "beq right");
     if (a->size != b->size) {
         lean_dec(a_obj);
         lean_dec(b_obj);
@@ -734,7 +930,7 @@ uint8_t numlean_opencl_float32array_beq(lean_obj_arg a_obj, lean_obj_arg b_obj) 
     cl_uint initial = 1;
     cl_int err;
     cl_mem out = clCreateBuffer(
-        g_numleanopencl_ctx.context,
+        current_context()->context,
         CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR,
         sizeof(cl_uint),
         &initial,
@@ -756,7 +952,7 @@ uint8_t numlean_opencl_float32array_beq(lean_obj_arg a_obj, lean_obj_arg b_obj) 
     if (err != CL_SUCCESS) lean_internal_panic("clSetKernelArg failed for Float32Array.beq arg 3");
 
     err = clEnqueueNDRangeKernel(
-        g_numleanopencl_ctx.queue,
+        current_context()->queue,
         kernel,
         1,
         NULL,
@@ -769,7 +965,7 @@ uint8_t numlean_opencl_float32array_beq(lean_obj_arg a_obj, lean_obj_arg b_obj) 
 
     cl_uint result = 0;
     err = clEnqueueReadBuffer(
-        g_numleanopencl_ctx.queue,
+        current_context()->queue,
         out,
         CL_TRUE,
         0,
@@ -809,6 +1005,7 @@ lean_obj_res numlean_opencl_float32array_add(lean_obj_arg a_obj, lean_obj_arg b_
 
     NumLeanOpenCLFloat32Array* b = (NumLeanOpenCLFloat32Array*)lean_get_external_data(b_obj);
     NumLeanOpenCLFloat32Array* a = (NumLeanOpenCLFloat32Array*)lean_get_external_data(a_obj);
+    validate_same_owner(a, "add left", b, "add right");
     size_t stop = a->size < b->size ? a->size : b->size;
 
     if (!lean_is_exclusive(a_obj)) {
@@ -833,7 +1030,7 @@ lean_obj_res numlean_opencl_float32array_add(lean_obj_arg a_obj, lean_obj_arg b_
         if (err != CL_SUCCESS) lean_internal_panic("clSetKernelArg failed for Float32Array.add arg 2");
 
         err = clEnqueueNDRangeKernel(
-            g_numleanopencl_ctx.queue,
+            current_context()->queue,
             kernel,
             1,
             NULL,
@@ -927,12 +1124,13 @@ lean_obj_res numlean_opencl_float32arrayopencl_sum(lean_obj_arg obj) {
     }
 
     NumLeanOpenCLFloat32Array* xs = (NumLeanOpenCLFloat32Array*)lean_get_external_data(obj);
+    validate_array_owner(xs, "sum operand");
     NumLeanOpenCLFloat32Array* out = alloc_record(1, 1);
 
     if (xs->size == 0) {
         float zero = 0.0f;
         cl_int err = clEnqueueWriteBuffer(
-            g_numleanopencl_ctx.queue,
+            current_context()->queue,
             out->buffer,
             CL_FALSE,
             0,
@@ -963,7 +1161,7 @@ lean_obj_res numlean_opencl_float32arrayopencl_sum(lean_obj_arg obj) {
     if (err != CL_SUCCESS) lean_internal_panic("clSetKernelArg failed for Float32ArrayOpenCL.sum arg 2");
 
     err = clEnqueueNDRangeKernel(
-        g_numleanopencl_ctx.queue,
+        current_context()->queue,
         kernel,
         1,
         NULL,
@@ -1028,9 +1226,13 @@ lean_obj_res numlean_opencl_float32arrayopencl_scal(float alpha, lean_obj_arg ob
         err = clSetKernelArg(kernel, 2, sizeof(cl_ulong), &n_arg);
         if (err != CL_SUCCESS) lean_internal_panic("clSetKernelArg failed for scal arg 2");
         cl_event event = NULL;
-        err = clEnqueueNDRangeKernel(g_numleanopencl_ctx.queue, kernel, 1, NULL, &global, &local, 0, NULL, &event);
+        NumLeanOpenCLFloat32Array* waits_src[] = { xs };
+        cl_event waits[1];
+        cl_uint nwaits = collect_wait_events(waits_src, 1, waits, 1);
+        err = clEnqueueNDRangeKernel(current_context()->queue, kernel, 1, NULL, &global, &local, nwaits, nwaits ? waits : NULL, &event);
         if (err != CL_SUCCESS) lean_internal_panic("clEnqueueNDRangeKernel failed for scal");
-        numlean_opencl_profile_record("kernel/scal", xs->size, 0, event);
+        set_ready_event(xs, event);
+        numlean_opencl_profile_record("kernel/scal", current_stream_label(), xs->size, 0, event);
     }
     return obj;
 }
@@ -1059,14 +1261,14 @@ lean_obj_res numlean_opencl_float32arrayopencl_map_unsafe(lean_obj_arg obj, b_le
         err = clSetKernelArg(kernel, 1, sizeof(cl_ulong), &n_arg);
         if (err != CL_SUCCESS) lean_internal_panic("clSetKernelArg failed for mapUnsafe arg 1");
         cl_event event = NULL;
-        err = clEnqueueNDRangeKernel(g_numleanopencl_ctx.queue, kernel, 1, NULL, &global, &local, 0, NULL, &event);
+        err = clEnqueueNDRangeKernel(current_context()->queue, kernel, 1, NULL, &global, &local, 0, NULL, &event);
         clReleaseKernel(kernel);
         clReleaseProgram(program);
         if (err != CL_SUCCESS) {
             if (event) clReleaseEvent(event);
             lean_internal_panic("clEnqueueNDRangeKernel failed for mapUnsafe");
         }
-        numlean_opencl_profile_record("kernel/mapUnsafe", xs->size, 0, event);
+        numlean_opencl_profile_record("kernel/mapUnsafe", current_stream_label(), xs->size, 0, event);
     }
 
     return obj;
@@ -1117,6 +1319,7 @@ lean_obj_res numlean_opencl_float32arrayopencl_map_in_context_unsafe(lean_obj_ar
         unsigned arg = 2;
         for (size_t i = 0; i < ctx_count; i++) {
             NumLeanOpenCLFloat32Array* ctx = (NumLeanOpenCLFloat32Array*)lean_get_external_data(ctx_objects[i]);
+            validate_same_owner(xs, "mapInContext target", ctx, "mapInContext context operand");
             cl_ulong ctx_size = (cl_ulong)ctx->size;
             err = clSetKernelArg(kernel, arg++, sizeof(cl_mem), &ctx->buffer);
             if (err != CL_SUCCESS) lean_internal_panic("clSetKernelArg failed for mapInContextUnsafe context buffer");
@@ -1125,14 +1328,14 @@ lean_obj_res numlean_opencl_float32arrayopencl_map_in_context_unsafe(lean_obj_ar
         }
 
         cl_event event = NULL;
-        err = clEnqueueNDRangeKernel(g_numleanopencl_ctx.queue, kernel, 1, NULL, &global, &local, 0, NULL, &event);
+        err = clEnqueueNDRangeKernel(current_context()->queue, kernel, 1, NULL, &global, &local, 0, NULL, &event);
         clReleaseKernel(kernel);
         clReleaseProgram(program);
         if (err != CL_SUCCESS) {
             if (event) clReleaseEvent(event);
             lean_internal_panic("clEnqueueNDRangeKernel failed for mapInContextUnsafe");
         }
-        numlean_opencl_profile_record("kernel/mapInContextUnsafe", xs->size, 0, event);
+        numlean_opencl_profile_record("kernel/mapInContextUnsafe", current_stream_label(), xs->size, 0, event);
     }
 
     for (size_t i = 0; i < ctx_count; i++) {
@@ -1161,6 +1364,7 @@ lean_obj_res numlean_opencl_float32arrayopencl_axpy(float alpha, lean_obj_arg x_
 
     NumLeanOpenCLFloat32Array* x = (NumLeanOpenCLFloat32Array*)lean_get_external_data(x_obj);
     NumLeanOpenCLFloat32Array* y = exclusive_or_clone_array(&y_obj);
+    validate_same_owner(x, "axpy x", y, "axpy y");
     size_t stop = min_size(x->size, y->size);
     if (stop > 0) {
         cl_kernel kernel = get_blas1_kernel("numlean_opencl_blas1_axpy", &g_axpy_kernel);
@@ -1177,9 +1381,13 @@ lean_obj_res numlean_opencl_float32arrayopencl_axpy(float alpha, lean_obj_arg x_
         err = clSetKernelArg(kernel, 3, sizeof(cl_ulong), &n_arg);
         if (err != CL_SUCCESS) lean_internal_panic("clSetKernelArg failed for axpy arg 3");
         cl_event event = NULL;
-        err = clEnqueueNDRangeKernel(g_numleanopencl_ctx.queue, kernel, 1, NULL, &global, &local, 0, NULL, &event);
+        NumLeanOpenCLFloat32Array* waits_src[] = { x, y };
+        cl_event waits[2];
+        cl_uint nwaits = collect_wait_events(waits_src, 2, waits, 2);
+        err = clEnqueueNDRangeKernel(current_context()->queue, kernel, 1, NULL, &global, &local, nwaits, nwaits ? waits : NULL, &event);
         if (err != CL_SUCCESS) lean_internal_panic("clEnqueueNDRangeKernel failed for axpy");
-        numlean_opencl_profile_record("kernel/axpy", stop, 0, event);
+        set_ready_event(y, event);
+        numlean_opencl_profile_record("kernel/axpy", current_stream_label(), stop, 0, event);
     }
     lean_dec(x_obj);
     return y_obj;
@@ -1204,6 +1412,7 @@ lean_obj_res numlean_opencl_float32arrayopencl_swap(lean_obj_arg x_obj, lean_obj
 
     NumLeanOpenCLFloat32Array* x = exclusive_or_clone_array(&x_obj);
     NumLeanOpenCLFloat32Array* y = exclusive_or_clone_array(&y_obj);
+    validate_same_owner(x, "swap x", y, "swap y");
     size_t stop = min_size(x->size, y->size);
     if (stop > 0) {
         cl_kernel kernel = get_blas1_kernel("numlean_opencl_blas1_swap", &g_swap_kernel);
@@ -1217,7 +1426,7 @@ lean_obj_res numlean_opencl_float32arrayopencl_swap(lean_obj_arg x_obj, lean_obj
         if (err != CL_SUCCESS) lean_internal_panic("clSetKernelArg failed for swap arg 1");
         err = clSetKernelArg(kernel, 2, sizeof(cl_ulong), &n_arg);
         if (err != CL_SUCCESS) lean_internal_panic("clSetKernelArg failed for swap arg 2");
-        err = clEnqueueNDRangeKernel(g_numleanopencl_ctx.queue, kernel, 1, NULL, &global, &local, 0, NULL, NULL);
+        err = clEnqueueNDRangeKernel(current_context()->queue, kernel, 1, NULL, &global, &local, 0, NULL, NULL);
         if (err != CL_SUCCESS) lean_internal_panic("clEnqueueNDRangeKernel failed for swap");
     }
     return mk_pair(x_obj, y_obj);
@@ -1242,6 +1451,7 @@ lean_obj_res numlean_opencl_float32arrayopencl_rot(float c, float s, lean_obj_ar
 
     NumLeanOpenCLFloat32Array* x = exclusive_or_clone_array(&x_obj);
     NumLeanOpenCLFloat32Array* y = exclusive_or_clone_array(&y_obj);
+    validate_same_owner(x, "rot x", y, "rot y");
     size_t stop = min_size(x->size, y->size);
     if (stop > 0) {
         cl_kernel kernel = get_blas1_kernel("numlean_opencl_blas1_rot", &g_rot_kernel);
@@ -1259,7 +1469,7 @@ lean_obj_res numlean_opencl_float32arrayopencl_rot(float c, float s, lean_obj_ar
         if (err != CL_SUCCESS) lean_internal_panic("clSetKernelArg failed for rot arg 3");
         err = clSetKernelArg(kernel, 4, sizeof(cl_ulong), &n_arg);
         if (err != CL_SUCCESS) lean_internal_panic("clSetKernelArg failed for rot arg 4");
-        err = clEnqueueNDRangeKernel(g_numleanopencl_ctx.queue, kernel, 1, NULL, &global, &local, 0, NULL, NULL);
+        err = clEnqueueNDRangeKernel(current_context()->queue, kernel, 1, NULL, &global, &local, 0, NULL, NULL);
         if (err != CL_SUCCESS) lean_internal_panic("clEnqueueNDRangeKernel failed for rot");
     }
     return mk_pair(x_obj, y_obj);
@@ -1284,6 +1494,7 @@ lean_obj_res numlean_opencl_float32arrayopencl_dot(lean_obj_arg x_obj, lean_obj_
 
     NumLeanOpenCLFloat32Array* x = (NumLeanOpenCLFloat32Array*)lean_get_external_data(x_obj);
     NumLeanOpenCLFloat32Array* y = (NumLeanOpenCLFloat32Array*)lean_get_external_data(y_obj);
+    validate_same_owner(x, "dot x", y, "dot y");
     NumLeanOpenCLFloat32Array* out = alloc_record(1, 1);
     cl_kernel kernel = get_blas1_kernel("numlean_opencl_blas1_dot", &g_dot_kernel);
     cl_ulong n_arg = (cl_ulong)min_size(x->size, y->size);
@@ -1298,7 +1509,7 @@ lean_obj_res numlean_opencl_float32arrayopencl_dot(lean_obj_arg x_obj, lean_obj_
     if (err != CL_SUCCESS) lean_internal_panic("clSetKernelArg failed for dot arg 2");
     err = clSetKernelArg(kernel, 3, sizeof(cl_ulong), &n_arg);
     if (err != CL_SUCCESS) lean_internal_panic("clSetKernelArg failed for dot arg 3");
-    err = clEnqueueNDRangeKernel(g_numleanopencl_ctx.queue, kernel, 1, NULL, &global, &local, 0, NULL, NULL);
+    err = clEnqueueNDRangeKernel(current_context()->queue, kernel, 1, NULL, &global, &local, 0, NULL, NULL);
     lean_dec(x_obj);
     lean_dec(y_obj);
     if (err != CL_SUCCESS) {
@@ -1318,4 +1529,130 @@ lean_obj_res numlean_opencl_float32arrayopencl_nrm2(lean_obj_arg obj) {
     ensure_opencl_initialized();
     cl_kernel kernel = get_blas1_kernel("numlean_opencl_blas1_nrm2", &g_nrm2_kernel);
     return scalar_array_from_kernel_unary(obj, kernel);
+}
+
+lean_obj_res numlean_opencl_float32arrayopencl_mk_m(lean_obj_arg data, lean_obj_arg ctx) {
+    RETURN_WITH_ACTIVE_CONTEXT(ctx, numlean_opencl_float32arrayopencl_mk(data));
+}
+
+lean_obj_res numlean_opencl_float32arrayopencl_of_array_m(lean_obj_arg data, lean_obj_arg ctx) {
+    RETURN_WITH_ACTIVE_CONTEXT(ctx, numlean_opencl_float32arrayopencl_of_array(data));
+}
+
+lean_obj_res numlean_opencl_float32arrayopencl_to_array_m(b_lean_obj_arg xs, lean_obj_arg ctx) {
+    RETURN_WITH_ACTIVE_CONTEXT(ctx, numlean_opencl_float32arrayopencl_to_array(xs));
+}
+
+lean_obj_res numlean_opencl_float32arrayopencl_slice_m(b_lean_obj_arg xs, b_lean_obj_arg start, b_lean_obj_arg stop, lean_obj_arg ctx) {
+    RETURN_WITH_ACTIVE_CONTEXT(ctx, numlean_opencl_float32arrayopencl_slice(xs, start, stop));
+}
+
+lean_obj_res numlean_opencl_float32arrayopencl_empty_with_capacity_m(b_lean_obj_arg capacity, lean_obj_arg ctx) {
+    RETURN_WITH_ACTIVE_CONTEXT(ctx, numlean_opencl_float32arrayopencl_empty_with_capacity(capacity));
+}
+
+lean_obj_res numlean_opencl_float32arrayopencl_push_m(lean_obj_arg xs, float x, lean_obj_arg ctx) {
+    RETURN_WITH_ACTIVE_CONTEXT(ctx, numlean_opencl_float32arrayopencl_push(xs, x));
+}
+
+lean_obj_res numlean_opencl_float32arrayopencl_get_m(b_lean_obj_arg xs, b_lean_obj_arg i, lean_obj_arg ctx) {
+    RETURN_WITH_ACTIVE_CONTEXT(ctx, lean_box_float32(numlean_opencl_float32arrayopencl_get(xs, i)));
+}
+
+lean_obj_res numlean_opencl_float32arrayopencl_get_bang_m(b_lean_obj_arg xs, b_lean_obj_arg i, lean_obj_arg ctx) {
+    RETURN_WITH_ACTIVE_CONTEXT(ctx, lean_box_float32(numlean_opencl_float32arrayopencl_get_bang(xs, i)));
+}
+
+lean_obj_res numlean_opencl_float32arrayopencl_beq_m(lean_obj_arg a, lean_obj_arg b, lean_obj_arg ctx) {
+    RETURN_WITH_ACTIVE_CONTEXT(ctx, lean_box(numlean_opencl_float32arrayopencl_beq(a, b)));
+}
+
+lean_obj_res numlean_opencl_float32arrayopencl_add_m(lean_obj_arg a, lean_obj_arg b, lean_obj_arg ctx) {
+    RETURN_WITH_ACTIVE_CONTEXT(ctx, numlean_opencl_float32arrayopencl_add(a, b));
+}
+
+lean_obj_res numlean_opencl_float32arrayopencl_sum_m(lean_obj_arg xs, lean_obj_arg ctx) {
+    RETURN_WITH_ACTIVE_CONTEXT(ctx, numlean_opencl_float32arrayopencl_sum(xs));
+}
+
+lean_obj_res numlean_opencl_float32arrayopencl_copy_m(lean_obj_arg x, lean_obj_arg ctx) {
+    RETURN_WITH_ACTIVE_CONTEXT(ctx, numlean_opencl_float32arrayopencl_copy(x));
+}
+
+lean_obj_res numlean_opencl_float32arrayopencl_scal_m(float alpha, lean_obj_arg x, lean_obj_arg ctx) {
+    RETURN_WITH_ACTIVE_CONTEXT(ctx, numlean_opencl_float32arrayopencl_scal(alpha, x));
+}
+
+lean_obj_res numlean_opencl_float32arrayopencl_map_unsafe_m(lean_obj_arg x, b_lean_obj_arg expr, lean_obj_arg ctx) {
+    RETURN_WITH_ACTIVE_CONTEXT(ctx, numlean_opencl_float32arrayopencl_map_unsafe(x, expr));
+}
+
+lean_obj_res numlean_opencl_float32arrayopencl_map_in_context_unsafe_m(lean_obj_arg x, b_lean_obj_arg arrays, b_lean_obj_arg expr, lean_obj_arg ctx) {
+    RETURN_WITH_ACTIVE_CONTEXT(ctx, numlean_opencl_float32arrayopencl_map_in_context_unsafe(x, arrays, expr));
+}
+
+lean_obj_res numlean_opencl_float32arrayopencl_axpy_m(float alpha, lean_obj_arg x, lean_obj_arg y, lean_obj_arg ctx) {
+    RETURN_WITH_ACTIVE_CONTEXT(ctx, numlean_opencl_float32arrayopencl_axpy(alpha, x, y));
+}
+
+lean_obj_res numlean_opencl_float32arrayopencl_swap_m(lean_obj_arg x, lean_obj_arg y, lean_obj_arg ctx) {
+    RETURN_WITH_ACTIVE_CONTEXT(ctx, numlean_opencl_float32arrayopencl_swap(x, y));
+}
+
+lean_obj_res numlean_opencl_float32arrayopencl_rot_m(float c, float s, lean_obj_arg x, lean_obj_arg y, lean_obj_arg ctx) {
+    RETURN_WITH_ACTIVE_CONTEXT(ctx, numlean_opencl_float32arrayopencl_rot(c, s, x, y));
+}
+
+lean_obj_res numlean_opencl_float32arrayopencl_dot_m(lean_obj_arg x, lean_obj_arg y, lean_obj_arg ctx) {
+    RETURN_WITH_ACTIVE_CONTEXT(ctx, numlean_opencl_float32arrayopencl_dot(x, y));
+}
+
+lean_obj_res numlean_opencl_float32arrayopencl_asum_m(lean_obj_arg x, lean_obj_arg ctx) {
+    RETURN_WITH_ACTIVE_CONTEXT(ctx, numlean_opencl_float32arrayopencl_asum(x));
+}
+
+lean_obj_res numlean_opencl_float32arrayopencl_nrm2_m(lean_obj_arg x, lean_obj_arg ctx) {
+    RETURN_WITH_ACTIVE_CONTEXT(ctx, numlean_opencl_float32arrayopencl_nrm2(x));
+}
+
+lean_obj_res numlean_opencl_float32opencl_of_float32_m(float x, lean_obj_arg ctx) {
+    RETURN_WITH_ACTIVE_CONTEXT(ctx, numlean_opencl_float32opencl_of_float32(x));
+}
+
+static lean_object* numlean_opencl_float32arrayopencl_spin(lean_obj_arg iters_obj, lean_obj_arg obj) {
+    ensure_opencl_initialized();
+    if (!lean_is_external(obj)) {
+        lean_object* data = numlean_opencl_float32array_data(obj);
+        lean_dec(obj);
+        obj = numlean_opencl_float32array_mk(data);
+    }
+
+    NumLeanOpenCLFloat32Array* xs = exclusive_or_clone_array(&obj);
+    if (xs->size > 0) {
+        cl_kernel kernel = get_spin_kernel();
+        cl_ulong n_arg = (cl_ulong)xs->size;
+        cl_ulong iters_arg = (cl_ulong)lean_usize_of_nat(iters_obj);
+        size_t local = 256;
+        size_t global = ((xs->size + local - 1) / local) * local;
+        cl_int err;
+        err = clSetKernelArg(kernel, 0, sizeof(cl_mem), &xs->buffer);
+        if (err != CL_SUCCESS) lean_internal_panic("clSetKernelArg failed for spin arg 0");
+        err = clSetKernelArg(kernel, 1, sizeof(cl_ulong), &n_arg);
+        if (err != CL_SUCCESS) lean_internal_panic("clSetKernelArg failed for spin arg 1");
+        err = clSetKernelArg(kernel, 2, sizeof(cl_ulong), &iters_arg);
+        if (err != CL_SUCCESS) lean_internal_panic("clSetKernelArg failed for spin arg 2");
+        cl_event event = NULL;
+        NumLeanOpenCLFloat32Array* waits_src[] = { xs };
+        cl_event waits[1];
+        cl_uint nwaits = collect_wait_events(waits_src, 1, waits, 1);
+        err = clEnqueueNDRangeKernel(current_context()->queue, kernel, 1, NULL, &global, &local, nwaits, nwaits ? waits : NULL, &event);
+        if (err != CL_SUCCESS) lean_internal_panic("clEnqueueNDRangeKernel failed for spin");
+        set_ready_event(xs, event);
+        numlean_opencl_profile_record("kernel/spin", current_stream_label(), xs->size, 0, event);
+    }
+    return obj;
+}
+
+lean_obj_res numlean_opencl_float32arrayopencl_spin_m(b_lean_obj_arg iters, lean_obj_arg x, lean_obj_arg ctx) {
+    RETURN_WITH_ACTIVE_CONTEXT(ctx, numlean_opencl_float32arrayopencl_spin((lean_object*)iters, x));
 }

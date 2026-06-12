@@ -1,7 +1,7 @@
 import NumLeanOpenCL
 
 def main : IO Unit := do
-  NumLean.initOpenCLContext
+  let _ ← NumLean.initOpenCLContext
   let xs := NumLean.OpenCLFloat32Array.ofArray #[(1 : Float32), (2 : Float32)]
   let ys := NumLean.OpenCLFloat32Array.ofArray #[(3 : Float32)]
   let zs := xs + ys
