@@ -105,6 +105,43 @@ def nanovdbGridTypeFromRaw (raw : NanoVDBU32) : NanoVDBGridType :=
   | 26 => .uint8
   | n => .other n
 
+/-- Byte size for a semantic grid type, if stored directly in leaf value slots. -/
+def nanovdbGridTypeValueByteSize (gridType : NanoVDBGridType) : Option Nat :=
+  match gridType with
+  | .float => some 4
+  | .double => some 8
+  | .int16 => some 2
+  | .int32 => some 4
+  | .int64 => some 8
+  | .vec3f => some 12
+  | .vec3d => some 24
+  | .half => some 2
+  | .uint32 => some 4
+  | .rgba8 => some 4
+  | .fp16 => some 2
+  | .vec4f => some 16
+  | .vec4d => some 32
+  | .vec3u8 => some 3
+  | .vec3u16 => some 6
+  | .uint8 => some 1
+  | _ => none
+
+/-- Coordinate-level leaf value byte offset for a semantic grid type. -/
+def nanovdbLeafValueByteOffsetForType (coord : NanoVDBCoord) (gridType : NanoVDBGridType) : Option Nat :=
+  do
+    let valueSize <- nanovdbGridTypeValueByteSize gridType
+    nanovdbLeafValueByteOffset coord valueSize
+
+/-- Convenience helper using raw `(i,j,k)` coordinates. -/
+def nanovdbLeafValueByteOffsetAtType (i j k : Int) (gridType : NanoVDBGridType) : Option Nat :=
+  nanovdbLeafValueByteOffsetForType ⟨i, j, k⟩ gridType
+
+/-- Return both byte offset and element size for downstream decoding helpers. -/
+def nanovdbLeafValueByteOffsetAndSize (coord : NanoVDBCoord) (gridType : NanoVDBGridType) : Option (Nat × Nat) := do
+  let valueSize <- nanovdbGridTypeValueByteSize gridType
+  let valueOffset <- nanovdbLeafValueByteOffset coord valueSize
+  pure (valueOffset, valueSize)
+
 inductive NanoVDBGridClass where
   | unknown
   | levelSet

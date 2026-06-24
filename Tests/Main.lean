@@ -218,6 +218,20 @@ def testNanoVDB : IO Unit := do
   assertNatEq "internal offset mixed" (nanovdbNodeCoordToOffset ⟨5, 10, 20⟩ 5 4) 1
   assertOptionNatEq "value byte offset" (nanovdbValueByteOffset 3 4) (some 12)
   assertOptionNatEq "value byte offset zero" (nanovdbValueByteOffset 3 0) none
+  assertOptionNatEq "leaf byte size float raw" (nanovdbGridTypeByteSize 1) (some 4)
+  assertOptionNatEq "leaf byte size unsupported raw" (nanovdbGridTypeByteSize 8) none
+  assertOptionNatEq "leaf value byte offset raw" (nanovdbLeafValueByteOffsetAtRaw 1 2 3 26) (some (nanovdbLeafCoordToOffset ⟨1, 2, 3⟩ * 1))
+  assertOptionNatEq "leaf value byte offset raw unsupported" (nanovdbLeafValueByteOffsetAtRaw 1 2 3 8) none
+  assertOptionNatEq "value size from semantic" (nanovdbGridTypeValueByteSize .vec4d) (some 32)
+  assertOptionNatEq "value size semantic unsupported" (nanovdbGridTypeValueByteSize .mask) none
+  assertOptionNatEq "leaf value byte offset semantic" (nanovdbLeafValueByteOffsetAtType 1 2 3 .half) (some (nanovdbLeafCoordToOffset ⟨1, 2, 3⟩ * 2))
+  assertOptionNatEq "leaf value byte offset semantic unsupported" (nanovdbLeafValueByteOffsetForType ⟨1, 2, 3⟩ .boolean) none
+  match nanovdbLeafValueByteOffsetAndSize ⟨-1, -1, -1⟩ .vec3u16 with
+  | some (offset, valueSize) =>
+      assertOptionNatEq "leaf value tuple semantic size" (some valueSize) (some 6)
+      assertOptionNatEq "leaf value tuple semantic offset" (some offset) (some (nanovdbLeafCoordToOffset ⟨-1, -1, -1⟩ * 6))
+  | none =>
+      fail "leaf value tuple semantic unsupported"
 
 def testCrossStreamSync : IO Unit := do
   let base := OpenCLStream.default

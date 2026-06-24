@@ -103,7 +103,11 @@ structure NanoVDBVersion where
 
 /-- Decode packed version from `mData` (`major<<21 | minor<<10 | patch`). -/
 def nanovdbVersionMajor (v : NanoVDBVersion) : Nat := (v.mData.toNat / (2 ^ 21)) % (2 ^ 11)
+
+/-- Decode the minor version field from `mData` (`11`-bit payload). -/
 def nanovdbVersionMinor (v : NanoVDBVersion) : Nat := (v.mData.toNat / (2 ^ 10)) % (2 ^ 11)
+
+/-- Decode the patch version field from `mData` (`10`-bit payload). -/
 def nanovdbVersionPatch (v : NanoVDBVersion) : Nat := v.mData.toNat % (2 ^ 10)
 
 /-- ABI compatibility only checks the major component in NanoVDB. -/
@@ -144,12 +148,21 @@ structure NanoVDBCoord where
   y : Int
   z : Int
 
+/-- Normalize an axis coordinate into the `[0, 2^bitWidth)` range.
+
+Negative axes are wrapped the same as bit masking would in NanoVDB indexing.
+-/
 def nanovdbAxisToIndex (axis : Int) (bitWidth : Nat) : Nat :=
   let axisRange : Nat := 2 ^ bitWidth
   let axisRangeI : Int := axisRange
   let masked : Int := axis % axisRangeI
   if masked < 0 then (masked + axisRangeI).toNat else masked.toNat
 
+/-- Convert a node-local coordinate into a linear child-node index.
+
+`nodeLog2` is the node extent exponent and `childLog2` is the child extent
+exponent.
+-/
 def nanovdbNodeCoordToOffset (coord : NanoVDBCoord) (nodeLog2 childLog2 : Nat) : Nat :=
   let xIdx : Nat := nanovdbAxisToIndex coord.x nodeLog2
   let yIdx : Nat := nanovdbAxisToIndex coord.y nodeLog2
@@ -162,14 +175,60 @@ def nanovdbNodeCoordToOffset (coord : NanoVDBCoord) (nodeLog2 childLog2 : Nat) :
   let nodeStrideX : Nat := 1 <<< (2 * nodeLog2)
   xChild * nodeStrideX + yChild * nodeStrideY + zChild
 
+/-- Convert a leaf-local coordinate into a voxel index (`8×8×8` leaf grid).
+-/
 def nanovdbLeafCoordToOffset (coord : NanoVDBCoord) : Nat :=
   nanovdbNodeCoordToOffset coord 3 0
 
+/-- Compute a byte offset from an element index and fixed element size.
+
+Returns `none` when `valueSize` is zero.
+-/
 def nanovdbValueByteOffset (valueIndex : Nat) (valueSize : Nat) : Option Nat :=
   if valueSize = 0 then none else some (valueIndex * valueSize)
 
+/-- Compute a leaf-local byte offset for a coordinate and element size.
+-/
 def nanovdbLeafValueByteOffset (coord : NanoVDBCoord) (valueSize : Nat) : Option Nat :=
   nanovdbValueByteOffset (nanovdbLeafCoordToOffset coord) valueSize
+
+/-- Byte size for fixed-width NanoVDB value types stored directly in voxel slots.
+
+`none` means the value is encoded indirectly (index/boolean/mask types) or with
+non-byte-aligned variable size (quantized types).
+-/
+def nanovdbGridTypeByteSize (rawType : NanoVDBU32) : Option Nat :=
+  match rawType.toNat with
+  | 1 => some 4   -- Float
+  | 2 => some 8   -- Double
+  | 3 => some 2   -- Int16
+  | 4 => some 4   -- Int32
+  | 5 => some 8   -- Int64
+  | 6 => some 12  -- Vec3f
+  | 7 => some 24  -- Vec3d
+  | 9 => some 2   -- Half
+  | 10 => some 4  -- UInt32
+  | 12 => some 4  -- RGBA8
+  | 15 => some 2  -- Fp16
+  | 17 => some 16 -- Vec4f
+  | 18 => some 32 -- Vec4d
+  | 24 => some 3  -- Vec3u8
+  | 25 => some 6  -- Vec3u16
+  | 26 => some 1  -- UInt8
+  | _ => none
+
+/-- Resolve a leaf value byte offset from a raw `GridType` enum value.
+
+Returns `none` if the type is not a fixed-width on-node value.
+-/
+def nanovdbLeafValueByteOffsetForRawType (coord : NanoVDBCoord) (rawType : NanoVDBU32) : Option Nat :=
+  do
+    let valueSize <- nanovdbGridTypeByteSize rawType
+    nanovdbLeafValueByteOffset coord valueSize
+
+/-- Convenience version of `nanovdbLeafValueByteOffsetForRawType` from raw `(i,j,k)` coordinates. -/
+def nanovdbLeafValueByteOffsetAtRaw (i j k : Int) (rawType : NanoVDBU32) : Option Nat :=
+  nanovdbLeafValueByteOffsetForRawType ⟨i, j, k⟩ rawType
 
 /--
 Blind metadata entries are fixed at 288 bytes each, with a 256-byte name
@@ -227,7 +286,7 @@ structure NanoVDBTreeData where
   mTileCount  : Vector NanoVDBU32 3
   mVoxelCount : NanoVDBU64
 
-/--
+/-
 Offset helper functions for `TreeData` fields (byte offsets from the start of
 `TreeData`):
 
@@ -235,31 +294,58 @@ Offset helper functions for `TreeData` fields (byte offsets from the start of
 * `nodeCount(level)` for 0..2 (leaf, lower, upper): `32 + 4 * level`
 * `tileCount(level)` for 0..2 (lower, upper, root): `44 + 4 * level`
 -/
+/-- Byte offset in `TreeData` for `mNodeOffset[level]`. -/
 def nanovdbTreeDataNodeOffsetOffset (level : Nat) : Nat := 8 * level
+
+/-- Byte offset in `TreeData` for `mNodeCount[level]`. -/
 def nanovdbTreeDataNodeCountOffset (level : Nat) : Nat := 32 + 4 * level
+
+/-- Byte offset in `TreeData` for `mTileCount[level]`. -/
 def nanovdbTreeDataTileCountOffset (level : Nat) : Nat := 44 + 4 * level
 
-/-- Accessors for the fixed-width TreeData arrays by explicit level index. -/
+
+/- Accessors for the fixed-width `TreeData` arrays by explicit level index. -/
+
+/-- Leaf node offset (`mNodeOffset[0]`) from `TreeData`, returned as `Int64`. -/
 def nanovdbTreeDataLeafNodeOffset (treeData : NanoVDBTreeData) : Int64 := treeData.mNodeOffset.get ⟨0, by decide⟩
+
+/-- Lower-node offset (`mNodeOffset[1]`) from `TreeData`, returned as `Int64`. -/
 def nanovdbTreeDataLowerNodeOffset (treeData : NanoVDBTreeData) : Int64 := treeData.mNodeOffset.get ⟨1, by decide⟩
+
+/-- Upper-node offset (`mNodeOffset[2]`) from `TreeData`, returned as `Int64`. -/
 def nanovdbTreeDataUpperNodeOffset (treeData : NanoVDBTreeData) : Int64 := treeData.mNodeOffset.get ⟨2, by decide⟩
+
+/-- Root-node offset (`mNodeOffset[3]`) from `TreeData`, returned as `Int64`. -/
 def nanovdbTreeDataRootOffset (treeData : NanoVDBTreeData) : Int64 := treeData.mNodeOffset.get ⟨3, by decide⟩
 
+/-- Leaf-node count loaded from `mNodeCount[0]`. -/
 def nanovdbTreeDataLeafNodeCount (treeData : NanoVDBTreeData) : Nat :=
   (treeData.mNodeCount.get (⟨0, by decide⟩ : Fin 3)).toNat
+
+/-- Lower-node count loaded from `mNodeCount[1]`. -/
 def nanovdbTreeDataLowerNodeCount (treeData : NanoVDBTreeData) : Nat :=
   (treeData.mNodeCount.get (⟨1, by decide⟩ : Fin 3)).toNat
+
+/-- Upper-node count loaded from `mNodeCount[2]`. -/
 def nanovdbTreeDataUpperNodeCount (treeData : NanoVDBTreeData) : Nat :=
   (treeData.mNodeCount.get (⟨2, by decide⟩ : Fin 3)).toNat
 
+/-- Lower tile count loaded from `mTileCount[0]`. -/
 def nanovdbTreeDataLowerTileCount (treeData : NanoVDBTreeData) : Nat :=
   (treeData.mTileCount.get (⟨0, by decide⟩ : Fin 3)).toNat
+
+/-- Upper tile count loaded from `mTileCount[1]`. -/
 def nanovdbTreeDataUpperTileCount (treeData : NanoVDBTreeData) : Nat :=
   (treeData.mTileCount.get (⟨1, by decide⟩ : Fin 3)).toNat
+
+/-- Root tile count loaded from `mTileCount[2]`. -/
 def nanovdbTreeDataRootTileCount (treeData : NanoVDBTreeData) : Nat :=
   (treeData.mTileCount.get (⟨2, by decide⟩ : Fin 3)).toNat
 
-/-- Map a tree offset from `TreeData` bytes to a grid-local byte offset if non-negative. -/
+/-- Map a tree offset from `TreeData` bytes to a grid-local byte offset if non-negative.
+
+Converts via `Int` and returns `none` on negative values.
+-/
 def nanovdbOffsetAsNat (value : NanoVDBI64) : Option Nat :=
   let valueI : Int := value.toInt
   if _h : 0 ≤ valueI then
@@ -279,9 +365,15 @@ def nanovdbUpperInternalDim : Nat := 5
 def nanovdbLowerInternalDim : Nat := 4
 def nanovdbLeafDim : Nat := 3
 
-/-- Canonical constants for node counts at each level. -/
+/- Canonical constants for node counts at each level. -/
+
+/-- Total voxels covered by one upper internal node (`32^3`). -/
 def nanovdbUpperNodeVoxelCount : Nat := 32 ^ 3
+
+/-- Total voxels covered by one lower internal node (`16^3`). -/
 def nanovdbLowerNodeVoxelCount : Nat := 16 ^ 3
+
+/-- Total voxels covered by one leaf node (`8^3`). -/
 def nanovdbLeafVoxelCount : Nat := 8 ^ 3
 
 /--
@@ -298,14 +390,21 @@ namespace NanoVDBSerializedLayout
 
 /-- Base offsets (byte offsets from the start of the serialized grid buffer). -/
 def gridDataOffset (_ : NanoVDBSerializedLayout) : Nat := 0
+
+/-- Byte offset where `TreeData` starts (immediately after fixed-size `GridData`). -/
 def treeDataOffset (_ : NanoVDBSerializedLayout) : Nat := nanovdbGridDataSize
 
 /-- The `TreeData` section is always fixed-length and directly follows `GridData`. -/
 def isTreeDataContiguous (_ : NanoVDBSerializedLayout) : Bool := true
 
+/-- Resolve a `TreeData` node offset as an optional absolute grid byte offset.
+
+Returns `none` for negative offsets.
+-/
 def nodeOffset (layout : NanoVDBSerializedLayout) (level : Fin 4) : Option Nat :=
   (nanovdbOffsetAsNat (layout.treeData.mNodeOffset.get level)).map fun o => treeDataOffset layout + o
 
+/-- Resolve the root node offset (`level = 3`) as an optional absolute offset. -/
 def rootOffset (layout : NanoVDBSerializedLayout) : Option Nat :=
   nodeOffset layout (⟨3, by decide⟩ : Fin 4)
 
@@ -313,9 +412,11 @@ def rootOffset (layout : NanoVDBSerializedLayout) : Option Nat :=
 def blindMetadataOffset (layout : NanoVDBSerializedLayout) : Nat :=
   layout.gridData.mBlindMetadataOffset.toInt.toNat
 
+/-- Return the blind metadata entry count from `mBlindMetadataCount`. -/
 def blindMetadataCount (layout : NanoVDBSerializedLayout) : Nat :=
   layout.gridData.mBlindMetadataCount.toNat
 
+/-- Basic structural consistency checks for offsets and counts in the layout. -/
 def isLayoutConsistent (layout : NanoVDBSerializedLayout) : Bool :=
   let rootNext := layout.treeData.mNodeOffset.get (⟨3, by decide⟩ : Fin 4)
   let rootTileCount := (layout.treeData.mTileCount.get (⟨2, by decide⟩ : Fin 3)).toNat
