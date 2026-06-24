@@ -1,6 +1,5 @@
-import NumLeanOpenCL.Tactic.ApplyRuleSets
+import NumLean.Tactic.ApplyRuleSets
 
-open NumLeanOpenCL.Tactic.ApplyRuleSets
 
 namespace NumLean
 

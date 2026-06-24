@@ -1,7 +1,7 @@
 import NumLeanOpenCL.KernelExpr.Basic
 import NumLeanOpenCL.KernelExpr.Register
-import NumLeanOpenCL.Tactic.ApplyRuleSets
-import NumLeanOpenCL.Tactic.ApplyRuleSets.RuleProc
+import NumLean.Tactic.ApplyRuleSets
+import NumLean.Tactic.ApplyRuleSets.RuleProc
 
 namespace NumLean
 
@@ -55,7 +55,7 @@ ruleproc collect_context , (x : Float32) (i : Nat) (ctx : List OpenCLFloat32Arra
         xs ← mkAppM ``List.cons #[.fvar id, xs]
 
       ctx.mvarId!.assign xs
-      return ← NumLeanOpenCL.Tactic.ApplyRuleSets.applyRuleSets argOrigin goal
+      return ← NumLean.Tactic.ApplyRuleSets.applyRuleSets argOrigin goal
 
     return none
 

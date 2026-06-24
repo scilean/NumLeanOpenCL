@@ -29,6 +29,14 @@ def assertEq (label : String) (actual expected : UInt32) : IO Unit :=
   unless actual == expected do
     fail s!"{label}: got {actual}, expected {expected}"
 
+def assertNatEq (label : String) (actual expected : Nat) : IO Unit :=
+  unless actual == expected do
+    fail s!"{label}: got {actual}, expected {expected}"
+
+def assertOptionNatEq (label : String) (actual expected : Option Nat) : IO Unit :=
+  unless actual == expected do
+    fail s!"{label}: got {actual}, expected {expected}"
+
 def assertF32Bits (label : String) (actual expected : Float32) : IO Unit :=
   assertEq label actual.toBits expected.toBits
 
@@ -144,14 +152,14 @@ partial def iterateAxpy (n : Nat) (x y : OpenCLFloat32Array) : OpenCLFloat32Arra
 
 def testExecutionModel : IO Unit := do
   let base := mkOpenCL #[one, two, three]
-  let alias := base
+  let alias' := base
   let scaled := base.scal two
-  assertArrayBits "cow alias unchanged after scal" alias #[one, two, three]
+  assertArrayBits "cow alias unchanged after scal" alias' #[one, two, three]
   assertArrayBits "cow scaled" scaled #[two, four, six]
 
-  let copied := alias.copy
+  let copied := alias'.copy
   let copiedScaled := copied.scal ten
-  assertArrayBits "copy source unchanged" alias #[one, two, three]
+  assertArrayBits "copy source unchanged" alias' #[one, two, three]
   assertArrayBits "copy target independent" copiedScaled #[ten, twenty, (30 : Float32)]
 
   let ordered := iterateAxpy 64 (mkOpenCL #[one]) (mkOpenCL #[zero])
@@ -201,6 +209,16 @@ def testOpenCLM : IO Unit := do
   assertF32Bits "OpenCLM mapExpr[0]" mappedData[0]! (12 : Float32)
   assertF32Bits "OpenCLM mapExpr[1]" mappedData[1]! (23 : Float32)
 
+def testNanoVDB : IO Unit := do
+  assertNatEq "axisToIndex identity" (nanovdbAxisToIndex 5 3) 5
+  assertNatEq "axisToIndex wraps negative" (nanovdbAxisToIndex (-1) 3) 7
+  assertNatEq "leaf offset forward" (nanovdbLeafCoordToOffset ⟨1, 2, 3⟩) 83
+  assertNatEq "leaf offset wraps" (nanovdbLeafCoordToOffset ⟨-1, -1, -1⟩) 511
+  assertNatEq "internal offset child" (nanovdbNodeCoordToOffset ⟨17, 31, 31⟩ 5 4) 1057
+  assertNatEq "internal offset mixed" (nanovdbNodeCoordToOffset ⟨5, 10, 20⟩ 5 4) 1
+  assertOptionNatEq "value byte offset" (nanovdbValueByteOffset 3 4) (some 12)
+  assertOptionNatEq "value byte offset zero" (nanovdbValueByteOffset 3 0) none
+
 def testCrossStreamSync : IO Unit := do
   let base := OpenCLStream.default
   let streamA ← OpenCLStream.new base
@@ -230,4 +248,5 @@ def main : IO Unit := do
   testExecutionModel
   testOpenCLM
   testCrossStreamSync
+  testNanoVDB
   IO.println "NumLeanOpenCL runtime tests passed"

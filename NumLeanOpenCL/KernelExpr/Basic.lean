@@ -84,9 +84,9 @@ mutual
     | .neg a => -evalReal ctx xv gidv a
     | .abs a => let v := evalReal ctx xv gidv a; if v < 0 then -v else v
     | .sqrt a => ROps.sqrt (evalReal ctx xv gidv a)
-    | .sin a => RCOps.sin (evalReal ctx xv gidv a)
-    | .cos a => RCOps.cos (evalReal ctx xv gidv a)
-    | .exp a => RCOps.exp (evalReal ctx xv gidv a)
+    | .sin a => ROps.sin (evalReal ctx xv gidv a)
+    | .cos a => ROps.cos (evalReal ctx xv gidv a)
+    | .exp a => ROps.exp (evalReal ctx xv gidv a)
     | .log a => ROps.log (evalReal ctx xv gidv a)
     | .fma a b c => evalReal ctx xv gidv a * evalReal ctx xv gidv b + evalReal ctx xv gidv c
     | .min a b => let av := evalReal ctx xv gidv a; let bv := evalReal ctx xv gidv b; if av < bv then av else bv
@@ -170,7 +170,7 @@ mutual
   termination_by _ a b => sizeOf a + sizeOf b + 1
 end
 
-def eval {R : Type} [ROps R] [DecidableRel (· < · : R -> R -> Prop)]
+def eval {R : Type} [ROps R] [decLt : DecidableLT R]
     (ctx : Array (Array R)) (xv : R) (gidv : Nat) {t} (expr : KernelExpr R t) : (KernelType.denote R t) :=
   match t with
   | .real => evalReal ctx xv gidv expr
@@ -285,6 +285,7 @@ mutual
       | .int => toOpenCLInt a
   termination_by _ a => sizeOf a + 1
 end
+
 
 def eval (ctx : Array (Array Float32)) (x : Float32) (gid : Nat) (expr : Float32KernelExpr) : Float32 :=
   KernelExpr.eval ctx x gid expr
