@@ -832,6 +832,222 @@ lean_obj_res numlean_opencl_float32array_push(lean_obj_arg obj, float x) {
     return box_record(xs);
 }
 
+lean_obj_res numlean_opencl_float32arrayopencl_set(lean_obj_arg obj, b_lean_obj_arg i_obj, float x) {
+    ensure_opencl_initialized();
+    size_t i = lean_usize_of_nat(i_obj);
+
+    if (!lean_is_external(obj)) {
+        lean_object* data = lean_ctor_get(obj, 0);
+        lean_inc(data);
+        data = lean_array_uset(data, i, lean_box_float32(x));
+        lean_dec(obj);
+        return numlean_opencl_float32array_mk(data);
+    }
+
+    NumLeanOpenCLFloat32Array* xs = exclusive_or_clone_array(&obj);
+    if (i >= xs->size) lean_internal_panic("OpenCL Float32Array.set index out of bounds");
+
+    cl_event waits[1];
+    NumLeanOpenCLFloat32Array* waits_src[] = { xs };
+    cl_uint nwaits = collect_wait_events(waits_src, 1, waits, 1);
+    cl_event event = NULL;
+    cl_int err = clEnqueueWriteBuffer(
+        current_context()->queue,
+        xs->buffer,
+        CL_FALSE,
+        i * sizeof(float),
+        sizeof(float),
+        &x,
+        nwaits,
+        nwaits ? waits : NULL,
+        &event);
+    if (err != CL_SUCCESS) lean_internal_panic("clEnqueueWriteBuffer failed for OpenCL Float32Array.set");
+    set_ready_event(xs, event);
+    numlean_opencl_profile_record("write/set", current_stream_label(), 1, sizeof(float), event);
+    return obj;
+}
+
+lean_obj_res numlean_opencl_float32arrayopencl_pop(lean_obj_arg obj) {
+    ensure_opencl_initialized();
+    if (!lean_is_external(obj)) {
+        lean_object* data = lean_ctor_get(obj, 0);
+        size_t n = lean_array_size(data);
+        lean_object* out = lean_alloc_array(0, n == 0 ? 0 : n - 1);
+        for (size_t i = 0; i + 1 < n; i++) {
+            lean_object* x = lean_array_get_core(data, i);
+            lean_inc(x);
+            out = lean_array_push(out, x);
+        }
+        lean_dec(obj);
+        return numlean_opencl_float32array_mk(out);
+    }
+
+    NumLeanOpenCLFloat32Array* xs = (NumLeanOpenCLFloat32Array*)lean_get_external_data(obj);
+    validate_array_owner(xs, "pop operand");
+    if (xs->size == 0) {
+        lean_dec(obj);
+        return box_record(alloc_record(0, 0));
+    }
+
+    NumLeanOpenCLFloat32Array* out = alloc_record(xs->size - 1, xs->size - 1);
+    if (out->size > 0) {
+        cl_event waits[1];
+        NumLeanOpenCLFloat32Array* waits_src[] = { xs };
+        cl_uint nwaits = collect_wait_events(waits_src, 1, waits, 1);
+        cl_event event = NULL;
+        cl_int err = clEnqueueCopyBuffer(
+            current_context()->queue,
+            xs->buffer,
+            out->buffer,
+            0,
+            0,
+            out->size * sizeof(float),
+            nwaits,
+            nwaits ? waits : NULL,
+            &event);
+        if (err != CL_SUCCESS) {
+            float32array_finalize(out);
+            lean_dec(obj);
+            lean_internal_panic("clEnqueueCopyBuffer failed for OpenCL Float32Array.pop");
+        }
+        set_ready_event(out, event);
+        numlean_opencl_profile_record("copy/pop", current_stream_label(), out->size, out->size * sizeof(float), event);
+    }
+    lean_dec(obj);
+    return box_record(out);
+}
+
+lean_obj_res numlean_opencl_float32arrayopencl_replicate(b_lean_obj_arg n_obj, float x) {
+    ensure_opencl_initialized();
+    size_t n = lean_usize_of_nat(n_obj);
+    NumLeanOpenCLFloat32Array* out = alloc_record(n, n);
+    if (n > 0) {
+        cl_event event = NULL;
+        cl_int err = clEnqueueFillBuffer(
+            current_context()->queue,
+            out->buffer,
+            &x,
+            sizeof(float),
+            0,
+            n * sizeof(float),
+            0,
+            NULL,
+            &event);
+        if (err != CL_SUCCESS) {
+            float32array_finalize(out);
+            lean_internal_panic("clEnqueueFillBuffer failed for OpenCL Float32Array.replicate");
+        }
+        set_ready_event(out, event);
+        numlean_opencl_profile_record("fill/replicate", current_stream_label(), n, n * sizeof(float), event);
+    }
+    return box_record(out);
+}
+
+lean_obj_res numlean_opencl_float32arrayopencl_swap_at(lean_obj_arg obj, b_lean_obj_arg i_obj, b_lean_obj_arg j_obj) {
+    ensure_opencl_initialized();
+    size_t i = lean_usize_of_nat(i_obj);
+    size_t j = lean_usize_of_nat(j_obj);
+
+    if (!lean_is_external(obj)) {
+        lean_object* data = lean_ctor_get(obj, 0);
+        lean_inc(data);
+        float xi = lean_unbox_float32(lean_array_get_core(data, i));
+        float xj = lean_unbox_float32(lean_array_get_core(data, j));
+        data = lean_array_uset(data, i, lean_box_float32(xj));
+        data = lean_array_uset(data, j, lean_box_float32(xi));
+        lean_dec(obj);
+        return numlean_opencl_float32array_mk(data);
+    }
+
+    NumLeanOpenCLFloat32Array* xs = exclusive_or_clone_array(&obj);
+    if (i >= xs->size || j >= xs->size) lean_internal_panic("OpenCL Float32Array.swapAt index out of bounds");
+    if (i == j) return obj;
+
+    cl_int err;
+    cl_mem tmp = clCreateBuffer(current_context()->context, CL_MEM_READ_WRITE, sizeof(float), NULL, &err);
+    if (err != CL_SUCCESS) lean_internal_panic("clCreateBuffer failed for OpenCL Float32Array.swapAt temporary");
+
+    cl_event waits[1];
+    NumLeanOpenCLFloat32Array* waits_src[] = { xs };
+    cl_uint nwaits = collect_wait_events(waits_src, 1, waits, 1);
+    err = clEnqueueCopyBuffer(current_context()->queue, xs->buffer, tmp,
+        i * sizeof(float), 0, sizeof(float), nwaits, nwaits ? waits : NULL, NULL);
+    if (err != CL_SUCCESS) {
+        clReleaseMemObject(tmp);
+        lean_internal_panic("clEnqueueCopyBuffer failed for OpenCL Float32Array.swapAt first copy");
+    }
+    err = clEnqueueCopyBuffer(current_context()->queue, xs->buffer, xs->buffer,
+        j * sizeof(float), i * sizeof(float), sizeof(float), 0, NULL, NULL);
+    if (err != CL_SUCCESS) {
+        clReleaseMemObject(tmp);
+        lean_internal_panic("clEnqueueCopyBuffer failed for OpenCL Float32Array.swapAt second copy");
+    }
+    cl_event event = NULL;
+    err = clEnqueueCopyBuffer(current_context()->queue, tmp, xs->buffer,
+        0, j * sizeof(float), sizeof(float), 0, NULL, &event);
+    clReleaseMemObject(tmp);
+    if (err != CL_SUCCESS) lean_internal_panic("clEnqueueCopyBuffer failed for OpenCL Float32Array.swapAt third copy");
+    set_ready_event(xs, event);
+    numlean_opencl_profile_record("copy/swapAt", current_stream_label(), 2, 3 * sizeof(float), event);
+    return obj;
+}
+
+lean_obj_res numlean_opencl_float32arrayopencl_append(lean_obj_arg x_obj, lean_obj_arg y_obj) {
+    ensure_opencl_initialized();
+    if (!lean_is_external(x_obj) || !lean_is_external(y_obj)) {
+        lean_object* x_data = numlean_opencl_float32array_data(x_obj);
+        lean_object* y_data = numlean_opencl_float32array_data(y_obj);
+        size_t yn = lean_array_size(y_data);
+        for (size_t i = 0; i < yn; i++) {
+            lean_object* y = lean_array_get_core(y_data, i);
+            lean_inc(y);
+            x_data = lean_array_push(x_data, y);
+        }
+        lean_dec(y_data);
+        lean_dec(x_obj);
+        lean_dec(y_obj);
+        return numlean_opencl_float32array_mk(x_data);
+    }
+
+    NumLeanOpenCLFloat32Array* x = (NumLeanOpenCLFloat32Array*)lean_get_external_data(x_obj);
+    NumLeanOpenCLFloat32Array* y = (NumLeanOpenCLFloat32Array*)lean_get_external_data(y_obj);
+    validate_same_owner(x, "append x", y, "append y");
+    NumLeanOpenCLFloat32Array* out = alloc_record(x->size + y->size, x->size + y->size);
+
+    cl_event event = NULL;
+    if (x->size > 0) {
+        cl_event waits[1];
+        NumLeanOpenCLFloat32Array* waits_src[] = { x };
+        cl_uint nwaits = collect_wait_events(waits_src, 1, waits, 1);
+        cl_int err = clEnqueueCopyBuffer(current_context()->queue, x->buffer, out->buffer,
+            0, 0, x->size * sizeof(float), nwaits, nwaits ? waits : NULL, NULL);
+        if (err != CL_SUCCESS) {
+            float32array_finalize(out);
+            lean_dec(x_obj);
+            lean_dec(y_obj);
+            lean_internal_panic("clEnqueueCopyBuffer failed for OpenCL Float32Array.append first copy");
+        }
+    }
+    if (y->size > 0) {
+        cl_event waits[1];
+        NumLeanOpenCLFloat32Array* waits_src[] = { y };
+        cl_uint nwaits = collect_wait_events(waits_src, 1, waits, 1);
+        cl_int err = clEnqueueCopyBuffer(current_context()->queue, y->buffer, out->buffer,
+            0, x->size * sizeof(float), y->size * sizeof(float), nwaits, nwaits ? waits : NULL, &event);
+        if (err != CL_SUCCESS) {
+            float32array_finalize(out);
+            lean_dec(x_obj);
+            lean_dec(y_obj);
+            lean_internal_panic("clEnqueueCopyBuffer failed for OpenCL Float32Array.append second copy");
+        }
+    }
+    if (event) set_ready_event(out, event);
+    numlean_opencl_profile_record("copy/append", current_stream_label(), out->size, out->size * sizeof(float), event);
+    lean_dec(x_obj);
+    lean_dec(y_obj);
+    return box_record(out);
+}
+
 lean_obj_res numlean_opencl_float32array_size(b_lean_obj_arg obj) {
     if (!lean_is_external((lean_object*)obj)) {
         lean_object* data = lean_ctor_get((lean_object*)obj, 0);

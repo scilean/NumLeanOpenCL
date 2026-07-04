@@ -290,9 +290,7 @@ theorem ctx_get_elem_bounded (xs : OpenCLFloat32Array) (idx : Nat) (h : idx < xs
     simp [KernelExpr.eval, KernelExpr.evalReal, hxs.in_context, hh,
       OpenCLFloat32Array.size] at h ⊢
     simp [h]
-    change data[idx] = OpenCLFloat32Array.get { data := data } idx h
-    simp [OpenCLFloat32Array.get, OpenCLFloat32Array.toArray]
-    simpa using (getElem!_pos data idx h).symm
+    rfl
 
 @[compile_kernel_expr]
 theorem ctx_size (xs : OpenCLFloat32Array)

@@ -1,5 +1,5 @@
 import NumLeanOpenCL.Data.Float32Array
-import NumLean.Algebra.Float
+import NumLean.Data.Scalars.Float32
 
 namespace NumLean
 

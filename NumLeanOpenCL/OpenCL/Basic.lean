@@ -32,7 +32,6 @@ namespace OpenCLStream
 
 /-- The process-wide default OpenCL command stream token. -/
 initialize default : OpenCLStream ← do
-  NumLean.initOpenCLContext
   pure { handle := 0, marker := 0 }
 
 /-- Create a new command stream sharing the same OpenCL context/device. -/

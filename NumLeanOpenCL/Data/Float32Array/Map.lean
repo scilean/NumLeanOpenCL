@@ -51,4 +51,4 @@ theorem getElem_map (xs : OpenCLFloat32Array) (f : (i : Nat) → Float32 → i <
   simp [map_eq_data_map];
   simp only [getElem, get, toArray]
   have hi' : i < xs.data.size := hi
-  simp [getElem!_pos, hi']
+  simp

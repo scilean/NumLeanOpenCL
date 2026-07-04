@@ -11,7 +11,7 @@ target liblean_numleanopencl_opencl pkg : Dynlib := do
   let libName := "lean_numleanopencl_opencl"
   let entries ← (pkg.dir / "c").readDir
   let cFiles := entries.filterMap fun entry =>
-    if entry.path.extension == some "c" then
+    if entry.path.extension == some "c" && !(entry.fileName.startsWith ".#") then
       some entry.path
     else
       none
@@ -46,6 +46,10 @@ lean_exe opencl_profile_streams where root := `ProfileStreams
 
 @[test_driver] lean_exe numleanopencl_tests where
   root := `Tests.Main
+  supportInterpreter := true
+
+lean_exe numleanopencl_float32vector_tests where
+  root := `NumLeanOpenCL.Tests.Float32VectorMain
   supportInterpreter := true
 
 lean_lib Tests.Eval where

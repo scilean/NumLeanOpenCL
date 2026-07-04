@@ -110,6 +110,11 @@ lean_obj_res numlean_opencl_float32arrayopencl_get_m(b_lean_obj_arg xs, b_lean_o
 lean_obj_res numlean_opencl_float32arrayopencl_get_bang_m(b_lean_obj_arg xs, b_lean_obj_arg i, lean_obj_arg ctx);
 lean_obj_res numlean_opencl_float32arrayopencl_beq_m(lean_obj_arg a, lean_obj_arg b, lean_obj_arg ctx);
 lean_obj_res numlean_opencl_float32arrayopencl_add_m(lean_obj_arg a, lean_obj_arg b, lean_obj_arg ctx);
+lean_obj_res numlean_opencl_float32arrayopencl_set(lean_obj_arg xs, b_lean_obj_arg i, float x);
+lean_obj_res numlean_opencl_float32arrayopencl_pop(lean_obj_arg xs);
+lean_obj_res numlean_opencl_float32arrayopencl_replicate(b_lean_obj_arg n, float x);
+lean_obj_res numlean_opencl_float32arrayopencl_swap_at(lean_obj_arg xs, b_lean_obj_arg i, b_lean_obj_arg j);
+lean_obj_res numlean_opencl_float32arrayopencl_append(lean_obj_arg xs, lean_obj_arg ys);
 lean_obj_res numlean_opencl_float32arrayopencl_sum_m(lean_obj_arg xs, lean_obj_arg ctx);
 lean_obj_res numlean_opencl_float32arrayopencl_copy_m(lean_obj_arg x, lean_obj_arg ctx);
 lean_obj_res numlean_opencl_float32arrayopencl_scal_m(float alpha, lean_obj_arg x, lean_obj_arg ctx);

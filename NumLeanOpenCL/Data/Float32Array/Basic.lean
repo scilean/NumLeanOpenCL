@@ -107,7 +107,7 @@ def sliceM (xs : @& OpenCLFloat32Array) (start stop : @& Nat) : OpenCLM OpenCLFl
 
 @[extern "numlean_opencl_float32arrayopencl_get"]
 def get : (xs : @& OpenCLFloat32Array) -> (i : @& Nat) -> (h : i < xs.size := by get_elem_tactic) -> Float32
-  | xs, i, _ => xs.toArray[i]!
+  | xs, i, h => xs.toArray[i]'(by simpa [OpenCLFloat32Array.size, OpenCLFloat32Array.toArray] using h)
 
 @[extern "numlean_opencl_float32arrayopencl_get_m"]
 def getMImpl (xs : @& OpenCLFloat32Array) (i : @& Nat) (ctx : OpenCLStream) : Float32 × OpenCLStream :=
@@ -143,6 +143,31 @@ def beqM (a b : OpenCLFloat32Array) : OpenCLM Bool :=
 
 instance : BEq OpenCLFloat32Array where
   beq := OpenCLFloat32Array.beq
+
+@[extern "numlean_opencl_float32arrayopencl_set"]
+def set : (xs : OpenCLFloat32Array) -> (i : @& Nat) -> Float32 -> (h : i < xs.size := by get_elem_tactic) -> OpenCLFloat32Array
+  | ⟨xs⟩, i, x, h => ⟨xs.set i x (by simpa [OpenCLFloat32Array.size] using h)⟩
+
+@[extern "numlean_opencl_float32arrayopencl_pop"]
+def pop : OpenCLFloat32Array -> OpenCLFloat32Array
+  | ⟨xs⟩ => ⟨xs.pop⟩
+
+@[extern "numlean_opencl_float32arrayopencl_replicate"]
+def replicate (n : @& Nat) (x : Float32) : OpenCLFloat32Array :=
+  ⟨Array.replicate n x⟩
+
+@[extern "numlean_opencl_float32arrayopencl_swap_at"]
+def swapAt : (xs : OpenCLFloat32Array) -> (i j : @& Nat) ->
+    (hi : i < xs.size := by get_elem_tactic) -> (hj : j < xs.size := by get_elem_tactic) ->
+    OpenCLFloat32Array
+  | xs, i, j, hi, hj =>
+    let xi := xs.get i hi
+    let xj := xs.get j hj
+    (xs.set i xj hi).set j xi (by simpa [OpenCLFloat32Array.set, OpenCLFloat32Array.size] using hj)
+
+@[extern "numlean_opencl_float32arrayopencl_append"]
+def append : OpenCLFloat32Array -> OpenCLFloat32Array -> OpenCLFloat32Array
+  | ⟨xs⟩, ⟨ys⟩ => ⟨xs.append ys⟩
 
 private partial def addSpecLoop (a b : Array Float32) (i stop : Nat) : Array Float32 :=
   if i < stop then
