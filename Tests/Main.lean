@@ -1,6 +1,5 @@
 import NumLeanOpenCL
 import NumLeanOpenCL.Data.Float32Array.Map
-import NumLeanOpenCL.Tests.Float32Vector
 
 open NumLean
 
@@ -263,6 +262,5 @@ def main : IO Unit := do
   testExecutionModel
   testOpenCLM
   testCrossStreamSync
-  NumLeanOpenCL.Tests.Float32Vector.run
   testNanoVDB
   IO.println "NumLeanOpenCL runtime tests passed"

@@ -1,4 +1,9 @@
-import NumLeanOpenCL.Data.Float32Vector
+module
+
+public import NumLeanOpenCL.Data.Float32Vector
+public meta import NumLeanOpenCL.Data.Float32Vector
+
+@[expose] public section
 
 namespace NumLeanOpenCL.Tests.Float32Vector
 

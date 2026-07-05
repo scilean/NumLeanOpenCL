@@ -1,5 +1,9 @@
-import NumLean.Data.Scalars.Float32.VectorType
-import NumLeanOpenCL.OpenCL.Basic
+module
+
+public import NumLean.Data.Scalars.Float32.VectorType
+public import NumLean.Data.Scalars.Float32.Float32Vector
+
+@[expose] public section
 
 namespace NumLean
 

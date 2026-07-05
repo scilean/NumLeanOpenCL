@@ -38,6 +38,10 @@ lean_lib NumLeanOpenCL.Data.Float32Array.Basic where
   precompileModules := true
   moreLinkLibs := #[liblean_numleanopencl_opencl]
 
+lean_lib NumLeanOpenCL.Data.Float32Vector where
+  precompileModules := true
+  moreLinkLibs := #[liblean_numleanopencl_opencl]
+
 @[default_target] lean_exe numleanopencl where root := `Main
 
 lean_exe opencl_profile where root := `Profile
@@ -51,6 +55,13 @@ lean_exe opencl_profile_streams where root := `ProfileStreams
 lean_exe numleanopencl_float32vector_tests where
   root := `NumLeanOpenCL.Tests.Float32VectorMain
   supportInterpreter := true
+
+lean_lib NumLeanOpenCL.Tests.Float32Vector where
+  precompileModules := true
+  moreLinkLibs := #[liblean_numleanopencl_opencl]
+
+lean_lib Tests.Float32Vector where
+  precompileModules := true
 
 lean_lib Tests.Eval where
   precompileModules := true
