@@ -1,0 +1,281 @@
+# OpenCL backend for NumLean: `CLBuffer K`, device scalars `CL K`, GPU `Tensor (CL K) I` (2026-10-20)
+
+Owner decisions of 2026-10-20 (Tomáš). This note is the brief for every step; read it fully before
+touching code, together with NumLean's `NumLean/Interfaces/README.md` and `ai/notes/storage_plan.md`
+(in `../NumLean`), whose storage design this backend plugs into.
+Never `lake update`, never `lake clean`, never build Mathlib (it is cached). NumLean is a path
+dependency (`../NumLean`): do not change it from here. If NumLean lacks something, stop with a
+decision question that names the missing API, or record it in `NUMLEAN_GAPS.md` when there is a
+clean local workaround.
+
+**Precondition.** Run this plan only after NumLean's storage plan (`ai/notes/storage_plan.md`, the
+storage switch phase: `ArrayType`, `Buffer K`, `Tensor` on unsized storage, `TensorType` /
+`TensorRingOps` / `TensorScatterAddOps` stated on `K^[n]`) is merged into NumLean `master`. The
+names in this note follow that plan. Where the merged code differs, the merged code wins: record
+the difference under "Settled" in the phase, and adapt the step.
+
+## Goal
+
+`Tensor X I` running on an OpenCL device through NumLean's normal API: `x + y`, `a • x`,
+`Axpy.axpy`, `inner`, `matVecMul`, `matMul`, gather/scatter and slicing on `(CL Float32)^[n]`,
+with fresh, layout-aware OpenCL kernels for the core operations. A computation such as "sum a
+vector, then scale another vector by that sum" is enqueued on the device with **no host
+synchronization**.
+
+Out of scope (later plans): a `Device` monad or explicit streams/queues (the prototype's `OpenCLM`
+experiments), compiling Lean lambdas to kernels (the prototype's `KernelExpr`: GPU `map`/`zipWith`),
+element-wise transcendental math on tensors, multiple devices, zero-copy host-mapped buffers on
+unified-memory devices, profiling UI, NanoVDB.
+
+## Starting point (prepared by hand before Phase 1)
+
+- The prototype (`OpenCLFloat32Array`, `OpenCLFloat32Vector`, `KernelExpr`, NanoVDB, profiler,
+  `OpenCLM` streams, old notes) is on branch `archive/prototype`. `master` holds only a skeleton:
+  `lakefile.lean` with `require NumLean from "../NumLean"`, NumLean's toolchain, the C shared
+  library target (`c/*.c`, linked against `libOpenCL.so`), an empty `NumLeanOpenCL.lean`, and a
+  `Tests` executable as the test driver. Look at the archive for inspiration (the C context setup,
+  the external-class finalizer, the error-name table, the queue profiling events), not for API: the
+  new design below is different.
+- Local device: Intel Iris Xe (OpenCL 3.0 NEO). fp32 with denormals, INF/NaN, round to nearest;
+  **no fp64**. Division and sqrt are not correctly rounded (`CL_FP_CORRECTLY_ROUNDED_DIVIDE_SQRT`
+  unsupported). Unified host memory. Max work-group size 512, 64 KB local memory.
+  If a CPU device (POCL) is installed, it also gives fp64.
+
+## Design rules (fixed)
+
+1. **`CLBuffer K` is a device buffer whose logical model is NumLean's `Buffer K`.** The type is
+   `structure CLBuffer (K : Type) [ByteRepr K n] [NeZero n] where private ofModel :: private model : Buffer K`.
+   Logically it is the host buffer. At run time it is an external object (a `cl_mem`, its byte
+   size and element count) created and consumed only by `@[extern]` functions. This relies on
+   Lean representing a single-field structure as its field (no box), so that the value passed
+   around is the external object. Rules that keep this sound:
+   - `model`/`ofModel` are private and appear only in logical bodies and proofs, never in code
+     that runs. Every function on `CLBuffer` that runs is `@[extern]`, or `@[implemented_by]` an
+     `unsafe` function that calls only externs.
+   - Every extern also accepts a host `ByteArray` in place of the external object, and treats it
+     as a host-resident buffer that it uploads. This makes a leaked logical path slow but not a
+     crash.
+   - `attribute [extern] S.mk/S.data` is **not** used: code generation ignores it (NumLean storage
+     probe, 2026-10-19).
+   Phase 1 verifies the representation from the generated C before anything is built on it.
+2. **Device scalars are one-element buffers. `CL K` is a type-level gadget.** `class OpenCLType
+   (K : Type) (KCL : outParam Type)` gives the device type, with `toDevice : K → KCL` and
+   `toHost : KCL → K`, and laws that they are inverse. `abbrev CL (K : Type) [OpenCLType K KCL] := KCL`,
+   so `CL Float32` reduces to `CLFloat32` and instance search sees `CLFloat32`. The device scalars
+   are `CLFloat32`, `CLFloat64`, `CLComplex32` and `CLComplex64`, each a structure
+   `{ buf : CLBuffer K, size_buf : buf.size = 1 }`. That is again a single relevant field, so at
+   run time it is the buffer object. Arithmetic on device scalars enqueues a small kernel and
+   returns a device scalar. A scalar argument of a tensor kernel (`alpha`, `beta`) is read from
+   device memory by the kernel, so a reduction followed by `scal` with its result never goes
+   through the host. `OpenCLType (Tensor X I) (Tensor (CL X) I)` makes `CL (Float32^[n])` the GPU
+   tensor.
+3. **The storage of a GPU tensor is chosen by its element type.** `HasDefaultFlatRepr (CL K)
+   (CLBuffer K)` and `ArrayType (CLBuffer K) (CL K)`: element access `x[i]` returns a device
+   scalar by a device-side copy (no sync). No NumLean change is needed.
+4. **Execution model: pure functions, one in-order queue, lazy init.** One process-wide context
+   and in-order command queue. It is initialized on first use (`pthread_once`). The device is
+   chosen by the env var `NUMLEAN_OPENCL_DEVICE` (index or a name substring), defaulting to the
+   first GPU and then to the first CPU. Externs enqueue work and return at once. With one in-order
+   queue, data dependencies need no events. Only a function that returns host data (`toHost`,
+   `toBuffer`, `decide` on a device comparison, `toString`) waits, with a blocking read. Freeing a
+   buffer (`clReleaseMemObject` in the finalizer) is safe with pending commands. In-place reuse:
+   when the argument is `lean_is_exclusive`, write into its `cl_mem`, otherwise allocate. A
+   pure-API error (out of device memory, kernel build failure) panics with the OpenCL error name.
+   `OpenCL.init : IO Unit` and `OpenCL.deviceInfo : IO String` report setup errors early as IO
+   errors.
+5. **Kernels are deterministic. Rounding need not match the host, but it must match the logical
+   body.** A kernel's result is a function of its inputs and the device only: it does not depend
+   on scheduling, work-group size or timing. No floating-point atomics. Kernels compile with
+   `#pragma OPENCL FP_CONTRACT OFF`, without `-cl-fast-relaxed-math`/`-cl-mad-enable`, and with
+   `-cl-fp32-correctly-rounded-divide-sqrt` when the device supports it.
+   The logical body of every GPU operation is a Lean definition that the kernel computes in
+   exactly that order of operations:
+   - Element-wise ops and GEMM/GEMV-style accumulation in index order reuse NumLean's generic
+     definitions where their order is GPU-friendly.
+   - Reductions (`tensorSum`, `tensorDot`, row dots) get a **fixed reduction tree** defined in Lean
+     (e.g. `OpenCL.Spec.treeSum`). It may reassociate and permute freely, but its constants (lanes,
+     chunk size) are literals in the logic. They are never queried from the device: a device with
+     smaller work-groups emulates the lanes by loops in the same order.
+   For `+ - *` on fp32 this makes GPU results equal bit for bit to the host evaluation of the
+   logical body (the main correctness test). Division, sqrt and transcendentals are deterministic
+   per device but may differ from the host by ulps. That is documented, like libm on the host.
+   NumLean proves nothing about float arithmetic, and neither does this package.
+6. **Kernel sources are embedded and generic in the scalar.** `.cl` sources live in `opencl/` and
+   are embedded into the C library at build time (a generated header of string literals; never
+   read from a path at run time). One source per kernel family is compiled per scalar type with
+   `-D` macros (`T`, `IS_COMPLEX`, the real type). Programs are compiled once per process and
+   context and cached. fp64 programs are built only if the device reports `cl_khr_fp64`.
+   Otherwise their entry points panic with a clear message, and tests skip them with a printed
+   notice.
+7. **Data movement is byte-generic.** `TensorType` kernels (`copySlice`, `copySliceSelf`,
+   `swapSliceSelf`, `copyGather`) move elements of any `ByteRepr K n` size (n = 1, 2, 4, 8, 16 or a
+   general byte loop). Arithmetic kernels exist for `Float32`, `Complex32`, `Float`, `Complex64`.
+8. **Layouts are honoured on the device.** Kernels take NumLean `Layout` data (offset, per-dimension
+   sizes and strides from `loopShape`/`loopStrides`) as kernel arguments, up to a fixed maximal rank
+   after merging contiguous dimensions. Higher rank: loop over the outer dimensions on the host,
+   which is still asynchronous. No layout falls back to per-element device access.
+9. **No per-element host traffic on the algebra paths.** The C runtime keeps counters (kernel
+   launches, host syncs, bytes up/down, device-scalar element transfers), exposed as `IO` functions
+   `OpenCL.counters`/`OpenCL.resetCounters`. Tests assert exact sync counts. For example,
+   `let s := tensorSum x; tensorScal s y` followed by nothing is 0 syncs, and reading the result
+   back is 1. Generic NumLean fallbacks on `CLBuffer` (the low-priority `ArrayType` instances doing
+   per-element `get`/`set`) are correct but must never be selected on the algebra paths: test it
+   with the counters and with `#synth` checks that resolve to the OpenCL instances.
+10. **No axioms, no `sorry`.** Laws of the OpenCL instances are proved from the logical bodies.
+    These are defined through `model`/`Buffer`/NumLean's generic definitions, so most laws are
+    NumLean's laws transported. Lean code follows NumLean's conventions (`XOps` without laws,
+    `Lawful*` with laws; no lawful float arithmetic instances).
+
+## Phase 1: Runtime core, the representation, `CLBuffer K`
+
+- C runtime (`c/`): context and queue with lazy init and device selection (rule 4), the error-name
+  table, the program cache with the embedded sources (rule 6), the buffer external class (finalizer
+  releases the `cl_mem`), the counters (rule 9), `OpenCL.init`/`OpenCL.deviceInfo`. The
+  `opencl/` → C header generation is a Lake target or a committed script plus its committed output.
+  Pick whichever builds reliably from a clean checkout and record the choice.
+- **Representation probe first** (rule 1). In a scratch file: a single-field structure over
+  `Buffer K` with extern constructors. Compile with `lake env lean -c` and read the C. Check that
+  the structure is passed as the bare object, that a projection compiles to the identity and that
+  the extern receives the external object unchanged. Also check what `Inhabited`/`default` and
+  `match` on the structure compile to, and that `CLFloat32 := { buf : CLBuffer Float32, size_buf }`
+  is the bare object too. If any of this fails, **stop for a decision**. Do not work around it with
+  `unsafeCast` or `opaque` types without laws.
+- `NumLeanOpenCL/Data/CLBuffer/` (names may be adjusted): `CLBuffer K` for every `ByteRepr K n`
+  with `NeZero n`, and the operations:
+  - `ofBuffer`: upload, one `clEnqueueWriteBuffer`.
+  - `toBuffer`: download, blocking, counts one sync.
+  - `size` from the external object's metadata, no sync.
+  - `replicate` on the device: a fill kernel from a host value, and from a device scalar once
+    Phase 2 exists.
+  - `append` and `extract` (`clEnqueueCopyBuffer`), `push` and `pop`.
+  - `uninit`, for kernels that write every element.
+  Each has a logical body through `model`. Laws: `toBuffer_ofBuffer`, `ofBuffer_toBuffer`,
+  `size_*`, `toBuffer_*` against the `Buffer` operations.
+- Tests (`Tests/CLBuffer.lean`, compiled into the test executable): round trips for every scalar
+  `ByteRepr` type and a padded product (`Float32 × Int8`). Also: copy-on-write of a shared buffer
+  (the original unchanged after an in-place op on an alias), in-place reuse when exclusive (checked
+  through a debug counter of allocations), NaN and ±0 preserved, and a host `ByteArray` passed
+  where a device buffer is expected (rule 1) giving the right result.
+
+Exit criterion: the probe result and the generated-C findings are recorded here. `lake build` and
+`lake test` are green with no `sorry`/axioms. Every `CLBuffer` function that runs is an extern or
+`implemented_by` (reviewer: grep the module for definitions without either).
+
+## Phase 2: Device scalars and the `CL` gadget
+
+- `OpenCLType` and `abbrev CL` (rule 2). Device scalars `CLFloat32`, `CLComplex32`, `CLFloat64`,
+  `CLComplex64` as one-element buffers. Instances `OpenCLType Float32 CLFloat32` etc., and
+  `OpenCLType (Tensor X I) (Tensor (CL X) I)` (the tensor half lands in Phase 3, once the flat
+  repr exists).
+- The NumLean scalar operation classes on the device scalars, as far as the tensor algebra needs
+  them: at least the classes required by `TensorRingOps`, the `Tensor` algebra instances
+  (`Zero`, `One`, `Add`, `SMul`, `Neg`, `Axpy`, `Inner`, `RNorm`, the normed ops) and `RCOps`.
+  Read NumLean's `Data/Tensor/Algebra/*.lean` binders to get the exact list, and record it here.
+  Every operation that returns a device value enqueues a scalar kernel (one work item; one
+  program with an op code per scalar type is fine). Every operation that returns host data
+  (`Bool`, `Nat`, decidable comparisons, `ToString`, `Repr`) syncs and is counted. Literals
+  (`OfNat`, `OfScientific`) upload a constant: cache `0` and `1` per scalar type, since literals in
+  loops are expensive (NumLean core pitfall).
+  - Logical bodies: `toDevice (op (toHost a) (toHost b))`.
+  - Laws: only the data laws NumLean asks of every scalar (none about arithmetic).
+- Mixed host/device scalars: `HSMul Float32 (CL Float32) (CL Float32)` and host scalars as kernel
+  arguments where a kernel takes `alpha` (both variants: a host value as a kernel argument, and a
+  device scalar read from its buffer).
+- Tests: scalar ops vs host bit for bit for `+ - *` and negation, and within ulps for `/` and
+  `sqrt`. Sync counts: a chain of 10 scalar ops has 0 syncs, and `toHost` at the end has 1.
+
+Exit criterion: `CL Float32` reduces to `CLFloat32` (`example : CL Float32 = CLFloat32 := rfl` and
+an instance found through `CL Float32`). The scalar classes needed by the tensor algebra are listed
+here and instantiated. Tests are green, fp64 tests pass or are skipped with a notice.
+
+## Phase 3: GPU tensors: `ArrayType`, flat representation, transfers
+
+- `ArrayType (CLBuffer K) (CL K)` (rule 3). `get`/`uget` enqueue a device-side copy of one
+  element into a new device scalar, and `set`/`uset` copy a device scalar into the buffer (in place
+  when exclusive). `push`, `pop`, `append`, `swap` and `replicate` are device copies and fills.
+  `ofFn`/`ofFnBlocks` call `f` per element, since `f` is a Lean function, and copy each device
+  scalar. That is correct but slow, and documented as such; `ofHost` is the fast path. All
+  `ArrayType` laws are proved from the logical bodies.
+- `HasDefaultFlatRepr (CL K) (CLBuffer K)` and `HasFlatRepr (CL K) (CLBuffer K) 1` (check whether
+  NumLean's generic scalar instance already covers it).
+- `Tensor.toHost : (CL X)^[I] → X^[I]` and `Tensor.ofHost` as one bulk transfer each (not through
+  per-element `ArrayType` operations). Laws against `toDevice`/`toHost` element-wise. Complete
+  `OpenCLType (Tensor X I) (Tensor (CL X) I)`.
+- Nested and product elements (`(CL Float32 × CL Float32)^[n]`, `((CL Float32)^[3])^[n]`) go
+  through NumLean's generic `HasFlatRepr` instances. Check that they build and round trip.
+- Tests: transfers at `n = 0, 1, 4096, 10^6`; `x[i]` returns a device scalar with 0 syncs; `#synth`
+  checks of the instances at `(CL Float32)^[n]`.
+
+Exit criterion: GPU tensors build, index and transfer. All laws are proved. Tests are green.
+
+## Phase 4: `TensorType` kernels (data movement)
+
+- OpenCL kernels for `copySlice`, `copySliceSelf`, `swapSliceSelf` and `copyGather`. They are
+  byte-generic (rule 7) and layout-aware (rule 8). The `LookupMap` table of `copyGather` lives on
+  the host (`USizeArray`): upload it per call (one write, no sync), and record whether caching it
+  would matter. `copySliceSelf`/`swapSliceSelf` handle overlapping ranges exactly as NumLean's
+  logical definition does. Read the spec's order and reproduce it, using a temporary buffer where
+  overlap requires it.
+- `instance : TensorType (CLBuffer K)` at default priority. Logical bodies are NumLean's generic
+  definitions, so the laws are NumLean's.
+- Tests against the host `Buffer` instance, bit for bit (data movement is exact): random layouts
+  (offsets, strides, rank 1–4, transposes, broadcasts where allowed), overlapping self copies,
+  `n = 0`, element sizes 1, 2, 4, 8, 16 and the 8-byte padded product. Also: slicing, `gather`,
+  `View.extract` and `Reshape` on `(CL Float32)^[…]` produce 0 syncs and no per-element transfers
+  (counters).
+
+Exit criterion: all four operations run as kernels for every element size, laws proved, tests and
+counter checks green.
+
+## Phase 5: `TensorRingOps` and `TensorScatterAddOps` kernels
+
+- Kernels for `tensorSum`, `tensorAxpy`, `tensorAxpySelf`, `tensorScal`, `tensorDot` (sesquilinear,
+  `star` on the left as in NumLean), `tensorMul`, `tensorGemv`, `tensorGer` and `tensorGemm`.
+  They are layout-aware (rule 8), and scalar arguments are device scalars read from device memory
+  (rule 2). They exist for `Float32` and `Complex32`, and for `Float`/`Complex64` when the device
+  has fp64 (rule 6).
+  - GEMM is tiled, using local memory. Each output accumulates over `k` in index order, so its
+    logical body is NumLean's generic one, unless that one's `alpha`/`beta` order cannot be
+    matched; then define a GPU spec.
+  - Reductions use the fixed tree of rule 5, defined once in Lean and used as the logical body of
+    `tensorSum`, `tensorDot` and the row dots of `tensorGemv` where it applies.
+  - Use the in-place variants when the output argument is exclusive.
+- `tensorScatterAdd`: deterministic in source order per destination, bit for bit equal to the
+  ordered NumLean spec. Build the inverse map (CSR by destination, stable in source order) on the
+  host from the `LookupMap` table, upload it, then one work item per destination. No atomics.
+- `instance : TensorRingOps (CLBuffer K) (CL K)` and `TensorScatterAddOps` at default priority,
+  so they win over NumLean's low-priority generic `ArrayType` instances (`#synth` tests).
+- Tests: every operation against the host evaluation of its logical body, bit for bit for fp32
+  and Complex32, across layouts and sizes (`n = 0, 1, 31, 4096, 10^6`; GEMM `1×1`, `17×33×9`,
+  `256³`, `1024³`, transposed operands). Determinism: 10 repeated runs give identical bits. As a
+  sanity check, the difference to NumLean's sequential host `Float32` results is within a
+  documented relative tolerance. Sync counts: `tensorScal (tensorSum x) y` is 0 syncs before
+  readback.
+
+Exit criterion: all nine ring operations and scatter-add run as kernels, laws proved, tests and
+determinism checks green, the reduction tree recorded here.
+
+## Phase 6: End to end, benchmarks, documentation
+
+- The NumLean tensor algebra on GPU tensors, through the normal API only: `x + y`, `x - y`,
+  `a • x`, `-x`, `Axpy.axpy`, `inner (CL Float32) x y`, `‖x‖` (`rnorm`), `matVecMul`, `matMul`,
+  `gather`, `scatterAdd`, slices. Check each result against the same expression on
+  `Float32^[n]` (tolerance for reductions, exact otherwise), and check its sync count. Example
+  program `Examples/PowerIteration.lean`: power iteration on `(CL Float32)^[n]` with the
+  normalization through device scalars, one sync per reported iterate.
+- Benchmarks (`Benchmarks/`, compiled executable): axpy, dot, gemv and gemm on `(CL Float32)^[n]`
+  against NumLean's `Float32^[n]`. Sizes: `n = 4096, 10^6, 10^7`; GEMM `256, 1024, 2048`. Device
+  time comes from queue profiling events; wall time includes a final readback. Record the numbers
+  here, with date, machine, method and GEMM GFLOP/s. There is no hard threshold, but GEMM at 1024
+  must beat the CPU path. If it does not, record why.
+- `README.md`: setup (OpenCL ICD, `NUMLEAN_OPENCL_DEVICE`, fp64 availability), the design rules in
+  short, the API (`CL`, `CLBuffer`, `toHost`/`ofHost`), which operations run as kernels and
+  which fall back to per-element device access (and should be avoided), the sync model and the
+  counters.
+- `NUMLEAN_GAPS.md`: everything NumLean lacked or made awkward (e.g. a vectorized element-wise
+  `map` hook, device-scalar-friendly binders), each with a suggested API.
+- Audit: no axioms, no `sorry`. Every `CLBuffer`/device-scalar function that runs is an extern or
+  `implemented_by`. No floating-point atomics in `opencl/`. `FP_CONTRACT OFF` in every source.
+
+Exit criterion: the end-to-end tests, example and benchmarks build and run, numbers and gaps
+recorded, README written.
