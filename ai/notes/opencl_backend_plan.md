@@ -25,21 +25,33 @@ synchronization**.
 Out of scope (later plans): a `Device` monad or explicit streams/queues (the prototype's `OpenCLM`
 experiments), compiling Lean lambdas to kernels (the prototype's `KernelExpr`: GPU `map`/`zipWith`),
 element-wise transcendental math on tensors, multiple devices, zero-copy host-mapped buffers on
-unified-memory devices, profiling UI, NanoVDB.
+unified-memory devices, profiling UI, NanoVDB, and **64-bit scalars** (`Float`, `Complex64`:
+owner, 2026-10-20, skip for now; keep the kernel sources generic in the scalar so they can be
+added later).
 
-## Starting point (prepared by hand before Phase 1)
+## Starting point (prepared by hand, 2026-10-20)
 
 - The prototype (`OpenCLFloat32Array`, `OpenCLFloat32Vector`, `KernelExpr`, NanoVDB, profiler,
-  `OpenCLM` streams, old notes) is on branch `archive/prototype`. `master` holds only a skeleton:
-  `lakefile.lean` with `require NumLean from "../NumLean"`, NumLean's toolchain, the C shared
-  library target (`c/*.c`, linked against `libOpenCL.so`), an empty `NumLeanOpenCL.lean`, and a
-  `Tests` executable as the test driver. Look at the archive for inspiration (the C context setup,
-  the external-class finalizer, the error-name table, the queue profiling events), not for API: the
-  new design below is different.
+  `OpenCLM` streams, old notes) is on branch `archive/prototype`. Look at it for inspiration (the C
+  context setup, the external-class finalizer, the error-name table, the queue profiling events),
+  not for API: the new design below is different.
+- `master` is a skeleton that builds and passes `lake test`:
+  - `lean-toolchain` is NumLean's (v4.34.1).
+  - `lakefile.lean`: `require NumLean from "../NumLean"`; the target `libNumLeanOpenCLNative`
+    builds every `c/*.c` (`-O2 -ffp-contract=off`, linked with `-lOpenCL`).
+  - `lean_lib NumLeanOpenCL.Runtime` is precompiled with `moreLinkLibs := #[libNumLeanOpenCLNative]`,
+    so `#eval` of its externs works under `lake lean`/the editor (checked). Add every module that
+    declares externs as such a precompiled `lean_lib`.
+  - `@[test_driver] lean_exe tests` (root `Tests.lean`) links `libNumLeanOpenCLNative` and
+    NumLean's `libNumLeanNative` (`numLeanNativeLinkArgs`).
+  - `c/numleanopencl_runtime.c` + `NumLeanOpenCL/Runtime.lean`: only `OpenCL.deviceNames`. Phase 1
+    replaces them.
+  - `lake-manifest.json` lists NumLean's packages (inherited). `.lake/packages` is a hard-linked
+    copy of NumLean's, so Mathlib is prebuilt.
+- Modules use the module system (`module`, `public import`, `public section`) like NumLean.
 - Local device: Intel Iris Xe (OpenCL 3.0 NEO). fp32 with denormals, INF/NaN, round to nearest;
   **no fp64**. Division and sqrt are not correctly rounded (`CL_FP_CORRECTLY_ROUNDED_DIVIDE_SQRT`
   unsupported). Unified host memory. Max work-group size 512, 64 KB local memory.
-  If a CPU device (POCL) is installed, it also gives fp64.
 
 ## Design rules (fixed)
 
@@ -62,7 +74,7 @@ unified-memory devices, profiling UI, NanoVDB.
    (K : Type) (KCL : outParam Type)` gives the device type, with `toDevice : K → KCL` and
    `toHost : KCL → K`, and laws that they are inverse. `abbrev CL (K : Type) [OpenCLType K KCL] := KCL`,
    so `CL Float32` reduces to `CLFloat32` and instance search sees `CLFloat32`. The device scalars
-   are `CLFloat32`, `CLFloat64`, `CLComplex32` and `CLComplex64`, each a structure
+   are `CLFloat32` and `CLComplex32` (64-bit scalars are out of scope), each a structure
    `{ buf : CLBuffer K, size_buf : buf.size = 1 }`. That is again a single relevant field, so at
    run time it is the buffer object. Arithmetic on device scalars enqueues a small kernel and
    returns a device scalar. A scalar argument of a tensor kernel (`alpha`, `beta`) is read from
@@ -96,20 +108,24 @@ unified-memory devices, profiling UI, NanoVDB.
      (e.g. `OpenCL.Spec.treeSum`). It may reassociate and permute freely, but its constants (lanes,
      chunk size) are literals in the logic. They are never queried from the device: a device with
      smaller work-groups emulates the lanes by loops in the same order.
-   For `+ - *` on fp32 this makes GPU results equal bit for bit to the host evaluation of the
-   logical body (the main correctness test). Division, sqrt and transcendentals are deterministic
-   per device but may differ from the host by ulps. That is documented, like libm on the host.
-   NumLean proves nothing about float arithmetic, and neither does this package.
+   For `+ - *` on fp32 this should make GPU results equal bit for bit to the host evaluation of
+   the logical body. That is a **goal, not a hard requirement** (owner, 2026-10-20): OpenCL drivers
+   differ and are buggy from machine to machine. **Hard** requirements are determinism (repeated
+   runs give identical bits) and agreement with the host evaluation within a documented tolerance.
+   The bitwise comparison is still run and reported (number of mismatching elements, max ulp
+   distance). A mismatch is investigated briefly: if it is our kernel's order of operations, fix
+   it; if it is the driver, record it in this note and move on. Division, sqrt and transcendentals
+   may differ from the host by ulps. That is documented, like libm on the host. NumLean proves
+   nothing about float arithmetic, and neither does this package.
 6. **Kernel sources are embedded and generic in the scalar.** `.cl` sources live in `opencl/` and
    are embedded into the C library at build time (a generated header of string literals; never
    read from a path at run time). One source per kernel family is compiled per scalar type with
    `-D` macros (`T`, `IS_COMPLEX`, the real type). Programs are compiled once per process and
-   context and cached. fp64 programs are built only if the device reports `cl_khr_fp64`.
-   Otherwise their entry points panic with a clear message, and tests skip them with a printed
-   notice.
+   context and cached. Only 32-bit scalars for now; the `-D` scheme must not rule out adding
+   fp64 (`cl_khr_fp64`) later.
 7. **Data movement is byte-generic.** `TensorType` kernels (`copySlice`, `copySliceSelf`,
    `swapSliceSelf`, `copyGather`) move elements of any `ByteRepr K n` size (n = 1, 2, 4, 8, 16 or a
-   general byte loop). Arithmetic kernels exist for `Float32`, `Complex32`, `Float`, `Complex64`.
+   general byte loop). Arithmetic kernels exist for `Float32` and `Complex32`.
 8. **Layouts are honoured on the device.** Kernels take NumLean `Layout` data (offset, per-dimension
    sizes and strides from `loopShape`/`loopStrides`) as kernel arguments, up to a fixed maximal rank
    after merging contiguous dimensions. Higher rank: loop over the outer dimensions on the host,
@@ -163,8 +179,8 @@ Exit criterion: the probe result and the generated-C findings are recorded here.
 
 ## Phase 2: Device scalars and the `CL` gadget
 
-- `OpenCLType` and `abbrev CL` (rule 2). Device scalars `CLFloat32`, `CLComplex32`, `CLFloat64`,
-  `CLComplex64` as one-element buffers. Instances `OpenCLType Float32 CLFloat32` etc., and
+- `OpenCLType` and `abbrev CL` (rule 2). Device scalars `CLFloat32` and `CLComplex32` as one-element
+  buffers. Instances `OpenCLType Float32 CLFloat32` etc., and
   `OpenCLType (Tensor X I) (Tensor (CL X) I)` (the tensor half lands in Phase 3, once the flat
   repr exists).
 - The NumLean scalar operation classes on the device scalars, as far as the tensor algebra needs
@@ -181,12 +197,12 @@ Exit criterion: the probe result and the generated-C findings are recorded here.
 - Mixed host/device scalars: `HSMul Float32 (CL Float32) (CL Float32)` and host scalars as kernel
   arguments where a kernel takes `alpha` (both variants: a host value as a kernel argument, and a
   device scalar read from its buffer).
-- Tests: scalar ops vs host bit for bit for `+ - *` and negation, and within ulps for `/` and
-  `sqrt`. Sync counts: a chain of 10 scalar ops has 0 syncs, and `toHost` at the end has 1.
+- Tests: scalar ops vs host within a tolerance, with the bitwise comparison for `+ - *` and
+  negation reported (rule 5). Sync counts: a chain of 10 scalar ops has 0 syncs, and `toHost` at the end has 1.
 
 Exit criterion: `CL Float32` reduces to `CLFloat32` (`example : CL Float32 = CLFloat32 := rfl` and
 an instance found through `CL Float32`). The scalar classes needed by the tensor algebra are listed
-here and instantiated. Tests are green, fp64 tests pass or are skipped with a notice.
+here and instantiated. Tests are green.
 
 ## Phase 3: GPU tensors: `ArrayType`, flat representation, transfers
 
@@ -232,8 +248,7 @@ counter checks green.
 - Kernels for `tensorSum`, `tensorAxpy`, `tensorAxpySelf`, `tensorScal`, `tensorDot` (sesquilinear,
   `star` on the left as in NumLean), `tensorMul`, `tensorGemv`, `tensorGer` and `tensorGemm`.
   They are layout-aware (rule 8), and scalar arguments are device scalars read from device memory
-  (rule 2). They exist for `Float32` and `Complex32`, and for `Float`/`Complex64` when the device
-  has fp64 (rule 6).
+  (rule 2). They exist for `Float32` and `Complex32`.
   - GEMM is tiled, using local memory. Each output accumulates over `k` in index order, so its
     logical body is NumLean's generic one, unless that one's `alpha`/`beta` order cannot be
     matched; then define a GPU spec.
@@ -245,10 +260,10 @@ counter checks green.
   host from the `LookupMap` table, upload it, then one work item per destination. No atomics.
 - `instance : TensorRingOps (CLBuffer K) (CL K)` and `TensorScatterAddOps` at default priority,
   so they win over NumLean's low-priority generic `ArrayType` instances (`#synth` tests).
-- Tests: every operation against the host evaluation of its logical body, bit for bit for fp32
-  and Complex32, across layouts and sizes (`n = 0, 1, 31, 4096, 10^6`; GEMM `1×1`, `17×33×9`,
-  `256³`, `1024³`, transposed operands). Determinism: 10 repeated runs give identical bits. As a
-  sanity check, the difference to NumLean's sequential host `Float32` results is within a
+- Tests: every operation against the host evaluation of its logical body within a documented
+  tolerance, with the bitwise comparison reported (rule 5), for fp32 and Complex32, across layouts and sizes (`n = 0, 1, 31, 4096, 10^6`; GEMM `1×1`, `17×33×9`,
+  `256³`, `1024³`, transposed operands). Determinism: 10 repeated runs give identical bits (hard
+  requirement). As a sanity check, the difference to NumLean's sequential host `Float32` results is within a
   documented relative tolerance. Sync counts: `tensorScal (tensorSum x) y` is 0 syncs before
   readback.
 
@@ -268,7 +283,7 @@ determinism checks green, the reduction tree recorded here.
   time comes from queue profiling events; wall time includes a final readback. Record the numbers
   here, with date, machine, method and GEMM GFLOP/s. There is no hard threshold, but GEMM at 1024
   must beat the CPU path. If it does not, record why.
-- `README.md`: setup (OpenCL ICD, `NUMLEAN_OPENCL_DEVICE`, fp64 availability), the design rules in
+- `README.md`: setup (OpenCL ICD, `NUMLEAN_OPENCL_DEVICE`), the design rules in
   short, the API (`CL`, `CLBuffer`, `toHost`/`ofHost`), which operations run as kernels and
   which fall back to per-element device access (and should be avoided), the sync model and the
   counters.

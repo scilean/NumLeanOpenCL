@@ -1,67 +1,42 @@
 import Lake
-
 open System Lake DSL
 
 package NumLeanOpenCL where
   version := v!"0.1.0"
+  leanOptions := #[
+    ⟨`backward.do.legacy, false⟩
+  ]
 
-require "lecopivo" / NumLean from git "https://github.com/lecopivo/NumLean"
+require NumLean from "../NumLean"
 
-target liblean_numleanopencl_opencl pkg : Dynlib := do
-  let libName := "lean_numleanopencl_opencl"
+/-- NumLean's native library (`../NumLean/c`), needed by executables that use NumLean's externs. -/
+def numLeanNativeLinkArgs : Array String :=
+  let dir := (__dir__ / ".." / "NumLean" / ".lake" / "build" / "lib").toString
+  #[s!"-L{dir}", "-lNumLeanNative", s!"-Wl,-rpath,{dir}"]
+
+/-- The OpenCL runtime and kernels: every `c/*.c`, linked against the system `libOpenCL`. -/
+target libNumLeanOpenCLNative pkg : Dynlib := do
   let entries ← (pkg.dir / "c").readDir
-  let cFiles := entries.filterMap fun entry =>
-    if entry.path.extension == some "c" && !(entry.fileName.startsWith ".#") then
-      some entry.path
-    else
-      none
+  let cFiles := entries.filterMap fun e =>
+    if e.path.extension == some "c" then some e.path else none
   let objJobs ← cFiles.mapM fun cFile => do
     let srcJob ← inputFile cFile true
     let oFile := (pkg.buildDir / "c" / cFile.fileName.get!).withExtension "o"
-    buildO oFile srcJob #["-I", (← getLeanIncludeDir).toString] #["-fPIC"] "cc" getLeanTrace
-  let weakArgs := #[
-    "-L", (← getLeanLibDir).toString,
-    s!"-Wl,-rpath,{(← getLeanLibDir).toString}",
-    "/usr/lib/x86_64-linux-gnu/libOpenCL.so"
-  ]
-  let leanArgs := (← getLeanLinkSharedFlags).filter (· != "-fuse-ld=lld")
-  buildSharedLib libName (pkg.sharedLibDir / nameToSharedLib libName)
-    objJobs #[] weakArgs leanArgs "cc" getLeanTrace
+    buildO oFile srcJob #["-I", (← getLeanIncludeDir).toString]
+      #["-fPIC", "-O2", "-ffp-contract=off"] "cc" getLeanTrace
+  buildSharedLib "NumLeanOpenCLNative" (pkg.sharedLibDir / nameToSharedLib "NumLeanOpenCLNative")
+    objJobs #[] #["-lOpenCL"] #[] "cc" getLeanTrace
 
+@[default_target]
 lean_lib NumLeanOpenCL where
 
-lean_lib NumLeanOpenCL.OpenCL.Basic where
+/-- Modules with `@[extern]` functions are precompiled so that `#eval` can call them. -/
+lean_lib NumLeanOpenCL.Runtime where
   precompileModules := true
-  moreLinkLibs := #[liblean_numleanopencl_opencl]
+  moreLinkLibs := #[libNumLeanOpenCLNative]
 
-lean_lib NumLeanOpenCL.Data.Float32Array.Basic where
-  precompileModules := true
-  moreLinkLibs := #[liblean_numleanopencl_opencl]
-
-lean_lib NumLeanOpenCL.Data.Float32Vector where
-  precompileModules := true
-  moreLinkLibs := #[liblean_numleanopencl_opencl]
-
-@[default_target] lean_exe numleanopencl where root := `Main
-
-lean_exe opencl_profile where root := `Profile
-
-lean_exe opencl_profile_streams where root := `ProfileStreams
-
-@[test_driver] lean_exe numleanopencl_tests where
-  root := `Tests.Main
-  supportInterpreter := true
-
-lean_exe numleanopencl_float32vector_tests where
-  root := `NumLeanOpenCL.Tests.Float32VectorMain
-  supportInterpreter := true
-
-lean_lib NumLeanOpenCL.Tests.Float32Vector where
-  precompileModules := true
-  moreLinkLibs := #[liblean_numleanopencl_opencl]
-
-lean_lib Tests.Float32Vector where
-  precompileModules := true
-
-lean_lib Tests.Eval where
-  precompileModules := true
+@[test_driver]
+lean_exe tests where
+  root := `Tests
+  moreLinkLibs := #[libNumLeanOpenCLNative]
+  moreLinkArgs := numLeanNativeLinkArgs

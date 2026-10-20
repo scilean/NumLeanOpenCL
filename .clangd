@@ -1,5 +1,0 @@
-CompileFlags:
-  Add:
-    - -I/home/tskrivan/.elan/toolchains/leanprover--lean4---v4.30.0/include
-    - -I/home/tskrivan/Documents/NumLeanOpenCL/c
-    - -DCL_TARGET_OPENCL_VERSION=300
