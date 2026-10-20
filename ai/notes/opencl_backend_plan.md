@@ -25,7 +25,9 @@ synchronization**.
 Out of scope (later plans): a `Device` monad or explicit streams/queues (the prototype's `OpenCLM`
 experiments), compiling Lean lambdas to kernels (the prototype's `KernelExpr`: GPU `map`/`zipWith`),
 element-wise transcendental math on tensors, multiple devices, zero-copy host-mapped buffers on
-unified-memory devices, profiling UI, NanoVDB, and **64-bit scalars** (`Float`, `Complex64`:
+unified-memory devices, profiling UI, NanoVDB, memoizing a synced device scalar as a host value
+(rule 2; a later optimization once measurements show it matters), host residency of `CLBuffer`
+(buffers are device-only, transfers explicit), and **64-bit scalars** (`Float`, `Complex64`:
 owner, 2026-10-20, skip for now; keep the kernel sources generic in the scalar so they can be
 added later).
 
@@ -76,11 +78,32 @@ added later).
    so `CL Float32` reduces to `CLFloat32` and instance search sees `CLFloat32`. The device scalars
    are `CLFloat32` and `CLComplex32` (64-bit scalars are out of scope), each a structure
    `{ buf : CLBuffer K, size_buf : buf.size = 1 }`. That is again a single relevant field, so at
-   run time it is the buffer object. Arithmetic on device scalars enqueues a small kernel and
-   returns a device scalar. A scalar argument of a tensor kernel (`alpha`, `beta`) is read from
-   device memory by the kernel, so a reduction followed by `scal` with its result never goes
-   through the host. `OpenCLType (Tensor X I) (Tensor (CL X) I)` makes `CL (Float32^[n])` the GPU
-   tensor.
+   run time it is the buffer object. `OpenCLType (Tensor X I) (Tensor (CL X) I)` makes
+   `CL (Float32^[n])` the GPU tensor.
+   **Device scalars are dual (owner, 2026-10-20): a known host value or a pending device result.**
+   Logically there is one value (the model); at run time a device scalar is in one of two states:
+   - **host**: the value is known on the host. Literals (`OfNat`, `OfScientific`), `toDevice`, and
+     every operation whose operands are all host give a host scalar. Preferred representation: the
+     host `ByteArray` of one element that rule 1 already makes every extern accept in place of the
+     external object (no new external class, no upload). If the Phase 1 probe shows that this is
+     awkward, use a tagged external object `{host value | cl_mem}` instead and record why.
+   - **pending**: the value is the one-element `cl_mem` that a kernel writes. Every kernel result
+     (reductions, `x[i]` from a device buffer, a scalar op with a pending operand) is pending.
+   Dispatch, in the C runtime (one helper per op family, not per call site):
+   - Arithmetic: all operands host → compute on the host in C (compiled with `-ffp-contract=off`,
+     as the native library is) and return a host scalar: no kernel, no sync. Otherwise enqueue the
+     scalar kernel and return a pending scalar.
+   - Observing (`toHost`, `decide` on a comparison, `toString`, `Repr`): host → no sync; pending →
+     one blocking read, counted.
+   - A scalar argument of a tensor kernel (`alpha`, `beta`): host → passed by value as a kernel
+     argument (no upload); pending → read from device memory by the kernel. Every such kernel takes
+     `(T alpha_val, __global const T* alpha_buf, int alpha_on_device)`; the branch is uniform over
+     the work items. One C helper sets the three arguments from a device scalar. So a reduction
+     followed by `scal` with its result never goes through the host, and `scal 2 x` uploads nothing.
+   **Determinism:** the state is a function of the data flow only. A pending scalar never becomes
+   host: no memoization after a sync, and the runtime never polls event status. The same program
+   therefore always takes the same host/device path, and rule 5 holds even where host and device
+   rounding differ (division, sqrt). Observing a pending scalar twice syncs twice.
 3. **The storage of a GPU tensor is chosen by its element type.** `HasDefaultFlatRepr (CL K)
    (CLBuffer K)` and `ArrayType (CLBuffer K) (CL K)`: element access `x[i]` returns a device
    scalar by a device-side copy (no sync). No NumLean change is needed.
@@ -89,7 +112,8 @@ added later).
    chosen by the env var `NUMLEAN_OPENCL_DEVICE` (index or a name substring), defaulting to the
    first GPU and then to the first CPU. Externs enqueue work and return at once. With one in-order
    queue, data dependencies need no events. Only a function that returns host data (`toHost`,
-   `toBuffer`, `decide` on a device comparison, `toString`) waits, with a blocking read. Freeing a
+   `toBuffer`, `decide` on a device comparison, `toString`) of a buffer or a *pending* device
+   scalar waits, with a blocking read; on host scalars these never sync (rule 2). Freeing a
    buffer (`clReleaseMemObject` in the finalizer) is safe with pending commands. In-place reuse:
    when the argument is `lean_is_exclusive`, write into its `cl_mem`, otherwise allocate. A
    pure-API error (out of device memory, kernel build failure) panics with the OpenCL error name.
@@ -154,7 +178,9 @@ added later).
   the structure is passed as the bare object, that a projection compiles to the identity and that
   the extern receives the external object unchanged. Also check what `Inhabited`/`default` and
   `match` on the structure compile to, and that `CLFloat32 := { buf : CLBuffer Float32, size_buf }`
-  is the bare object too. If any of this fails, **stop for a decision**. Do not work around it with
+  is the bare object too. Check that an extern can tell a host `ByteArray` from the external
+  object (the dual scalar of rule 2) and that a `ByteArray` returned by an extern for a host scalar
+  flows through Lean code unchanged. If any of this fails, **stop for a decision**. Do not work around it with
   `unsafeCast` or `opaque` types without laws.
 - `NumLeanOpenCL/Data/CLBuffer/` (names may be adjusted): `CLBuffer K` for every `ByteRepr K n`
   with `NeZero n`, and the operations:
@@ -187,18 +213,27 @@ Exit criterion: the probe result and the generated-C findings are recorded here.
   them: at least the classes required by `TensorRingOps`, the `Tensor` algebra instances
   (`Zero`, `One`, `Add`, `SMul`, `Neg`, `Axpy`, `Inner`, `RNorm`, the normed ops) and `RCOps`.
   Read NumLean's `Data/Tensor/Algebra/*.lean` binders to get the exact list, and record it here.
-  Every operation that returns a device value enqueues a scalar kernel (one work item; one
-  program with an op code per scalar type is fine). Every operation that returns host data
-  (`Bool`, `Nat`, decidable comparisons, `ToString`, `Repr`) syncs and is counted. Literals
-  (`OfNat`, `OfScientific`) upload a constant: cache `0` and `1` per scalar type, since literals in
-  loops are expensive (NumLean core pitfall).
-  - Logical bodies: `toDevice (op (toHost a) (toHost b))`.
+  Every operation follows the dual dispatch of rule 2: all operands host → computed on the host,
+  host result; otherwise a scalar kernel (one work item; one program with an op code per scalar
+  type is fine), pending result. Every operation that returns host data (`Bool`, `Nat`, decidable
+  comparisons, `ToString`, `Repr`) syncs and is counted when an operand is pending, and never
+  syncs on host operands. Literals (`OfNat`, `OfScientific`) are host scalars: no upload, so
+  literals in loops cost no device traffic.
+  - Logical bodies: `toDevice (op (toHost a) (toHost b))`, the same for both paths; the dispatch
+    is run-time only (`implemented_by`/extern) and invisible to the logic.
   - Laws: only the data laws NumLean asks of every scalar (none about arithmetic).
 - Mixed host/device scalars: `HSMul Float32 (CL Float32) (CL Float32)` and host scalars as kernel
   arguments where a kernel takes `alpha` (both variants: a host value as a kernel argument, and a
   device scalar read from its buffer).
 - Tests: scalar ops vs host within a tolerance, with the bitwise comparison for `+ - *` and
-  negation reported (rule 5). Sync counts: a chain of 10 scalar ops has 0 syncs, and `toHost` at the end has 1.
+  negation reported (rule 5), for all four host/pending operand combinations of every binary op
+  (a pending operand made by an explicit device op, e.g. `x[0]` of a device buffer). Counts:
+  - a chain of 10 ops on host scalars: 0 kernel launches, 0 syncs, 0 bytes up; `decide (a < tol)`
+    on host scalars: 0 syncs;
+  - a chain of 10 ops with one pending operand at the start: 10 launches, 0 syncs, and `toHost`
+    at the end: 1 sync; observing it twice: 2 syncs (no memoization);
+  - `decide (s < tol)` with `s` pending and `tol` a literal: 1 sync;
+  - determinism: the same program run twice gives the same bits and the same counters.
 
 Exit criterion: `CL Float32` reduces to `CLFloat32` (`example : CL Float32 = CLFloat32 := rfl` and
 an instance found through `CL Float32`). The scalar classes needed by the tensor algebra are listed
@@ -247,8 +282,9 @@ counter checks green.
 
 - Kernels for `tensorSum`, `tensorAxpy`, `tensorAxpySelf`, `tensorScal`, `tensorDot` (sesquilinear,
   `star` on the left as in NumLean), `tensorMul`, `tensorGemv`, `tensorGer` and `tensorGemm`.
-  They are layout-aware (rule 8), and scalar arguments are device scalars read from device memory
-  (rule 2). They exist for `Float32` and `Complex32`.
+  They are layout-aware (rule 8), and scalar arguments are dual device scalars: by value when
+  host, read from device memory when pending (rule 2). Test both for every kernel with a scalar
+  argument; `tensorScal 2 x` uploads 0 bytes. They exist for `Float32` and `Complex32`.
   - GEMM is tiled, using local memory. Each output accumulates over `k` in index order, so its
     logical body is NumLean's generic one, unless that one's `alpha`/`beta` order cannot be
     matched; then define a GPU spec.
