@@ -48,7 +48,11 @@ added later).
   - `@[test_driver] lean_exe tests` (root `Tests.lean`) links `libNumLeanOpenCLNative` and
     NumLean's `libNumLeanNative` (`numLeanNativeLinkArgs`).
   - `c/numleanopencl_runtime.c` + `NumLeanOpenCL/Runtime.lean`: only `OpenCL.deviceNames`. Phase 1
-    replaces them.
+    replaced them (state after Phase 1, 2026-10-21: the runtime core, the program cache with
+    kernel sources embedded by the Lake target `openclSources`, `opencl/fill.cl`, and `CLBuffer K`
+    with `ofBuffer`, `toBuffer`, `size`, `uninit`, `replicate`, `push`, `pop`, `append`, `extract`
+    in `NumLeanOpenCL/Data/CLBuffer/`; test modules in `Tests/OpenCLTests/`; see "Phase 1 closing
+    summary"). No `CL K` device scalars, no kernels other than `fill`, no tensors yet.
   - `lake-manifest.json` lists NumLean's packages (inherited). `.lake/packages` is a hard-linked
     copy of NumLean's, so Mathlib is prebuilt.
 - Modules use the module system (`module`, `public import`, `public section`) like NumLean.
@@ -167,13 +171,14 @@ added later).
     NumLean's laws transported. Lean code follows NumLean's conventions (`XOps` without laws,
     `Lawful*` with laws; no lawful float arithmetic instances).
 
-## Phase 1: Runtime core, the representation, `CLBuffer K`
+## Phase 1: Runtime core, the representation, `CLBuffer K` [done]
 
 - C runtime (`c/`): context and queue with lazy init and device selection (rule 4), the error-name
   table, the program cache with the embedded sources (rule 6), the buffer external class (finalizer
   releases the `cl_mem`), the counters (rule 9), `OpenCL.init`/`OpenCL.deviceInfo`. The
-  `opencl/` → C header generation is a Lake target or a committed script plus its committed output.
-  Pick whichever builds reliably from a clean checkout and record the choice.
+  `opencl/` → C embedding is a Lake target or a committed script plus its committed output.
+  Pick whichever builds reliably from a clean checkout and record the choice. **Done:** Lake target
+  `openclSources`, nothing committed.
 - **Representation probe first** (rule 1). In a scratch file: a single-field structure over
   `Buffer K` with extern constructors. Compile with `lake env lean -c` and read the C. Check that
   the structure is passed as the bare object, that a projection compiles to the identity and that
