@@ -35,6 +35,10 @@ lean_lib NumLeanOpenCL.Runtime where
   precompileModules := true
   moreLinkLibs := #[libNumLeanOpenCLNative]
 
+/-- The test modules. Not `Tests.*`: NumLean has `Tests` libraries, which capture that prefix. -/
+lean_lib OpenCLTests where
+  srcDir := "Tests"
+
 @[test_driver]
 lean_exe tests where
   root := `Tests

@@ -194,7 +194,7 @@ added later).
   - `uninit`, for kernels that write every element.
   Each has a logical body through `model`. Laws: `toBuffer_ofBuffer`, `ofBuffer_toBuffer`,
   `size_*`, `toBuffer_*` against the `Buffer` operations.
-- Tests (`Tests/CLBuffer.lean`, compiled into the test executable): round trips for every scalar
+- Tests (`Tests/OpenCLTests/CLBuffer.lean`, compiled into the test executable): round trips for every scalar
   `ByteRepr` type and a padded product (`Float32 × Int8`). Also: copy-on-write of a shared buffer
   (the original unchanged after an in-place op on an alias), in-place reuse when exclusive (checked
   through a debug counter of allocations), NaN and ±0 preserved, and a host `ByteArray` passed
@@ -254,6 +254,49 @@ extern returning a host `ByteArray`. **All checks hold; no decision needed.**
 6. **Telling host from device in C.** A `ByteArray` is `lean_is_sarray(o)`, the buffer object is
    `lean_is_external(o)` (the external class of the buffer); these are the two cases every extern
    dispatches on (rule 2 dual scalars use the same test).
+
+#### Runtime core (2026-10-21)
+
+`c/numleanopencl_runtime.c`, internal header `c/numleanopencl.h` (Lake traces only the `.c` files:
+touch the including `.c` files when the header changes), Lean side `NumLeanOpenCL/Runtime.lean`.
+
+- **Init.** One process-wide context, device and in-order queue (no profiling) created on first
+  use under `pthread_once`. The result of the first attempt, success or failure, is kept: the
+  message is stored (`numleanopencl_init_message`) and never retried. Pure entry points use
+  `numleanopencl_rt()`/`numleanopencl_context()`/`numleanopencl_queue()` (NULL on failure) and
+  `numleanopencl_panic_init(dflt)`; IO entry points return `numleanopencl_io_error_init()`.
+  `OpenCL.init` and `OpenCL.deviceInfo` are IO and report the failure as an `IO.userError`.
+- **Device selection**, env var `NUMLEAN_OPENCL_DEVICE`, read at init: unset or empty = the first
+  GPU, else the first CPU, else the first device; only decimal digits = an index into
+  `OpenCL.deviceNames` (so "0" is always an index); anything else = the first device whose
+  `"platform / device"` string contains the value, ignoring case. No match or index out of range
+  fails `init` with a message that names the variable and lists the devices. `deviceNames` and
+  the selection use the same enumeration (all platforms in order, `CL_DEVICE_TYPE_ALL`).
+- **Capabilities** are queried once into `numleanopencl_runtime`: `CL_DEVICE_SINGLE_FP_CONFIG` and
+  the flag `fp32_correct_div_sqrt` (`CL_FP_CORRECTLY_ROUNDED_DIVIDE_SQRT`), max work-group size,
+  local memory size, max allocation, `CL_DEVICE_MEM_BASE_ADDR_ALIGN` (bits), the version string
+  and its major/minor. The queue is created with `clCreateCommandQueueWithProperties` for
+  OpenCL >= 2.0 and with `clCreateCommandQueue` otherwise.
+- **Errors.** `numleanopencl_error_name(cl_int)` covers the OpenCL 1.2-3.0 codes and the ICD
+  extensions -1000/-1001 (`CL_UNKNOWN_ERROR` otherwise). Pure externs panic through
+  `numleanopencl_panic_cl(dflt, "clEnqueue... ", err)` = `lean_panic_fn(dflt, msg)` with
+  `"NumLeanOpenCL: <what> failed: <name> (<code>)"`: it prints the message and returns `dflt`, which
+  must be a valid value of the result type (consumed by the helper); with `LEAN_ABORT_ON_PANIC` set it
+  aborts. `numleanopencl_panic_msg` takes a plain message.
+- **Counters (rule 9)**, process-wide `_Atomic uint64_t`, relaxed: `kernelLaunches`, `hostSyncs`,
+  `bytesUp`, `bytesDown`, `scalarTransfers`, `allocations`. C helpers
+  `numleanopencl_count_kernel_launch/host_sync/bytes_up/bytes_down/scalar_transfer/allocation`.
+  Lean: `OpenCL.Counters` (these fields, `Nat`, default 0, `Repr`, `BEq`, `Sub` truncating),
+  `OpenCL.counters`, `OpenCL.resetCounters`, `OpenCL.withCounters act` (the difference around an
+  action) and the test hook `OpenCL.debugAddCounter idx n`. Counting rules for later steps: `toBuffer`
+  and reads of a pending scalar count one `hostSyncs` and `bytesDown`; uploads count `bytesUp`;
+  `allocations` counts each new `cl_mem` (the test for in-place reuse).
+- **Tests.** The test modules are the library `OpenCLTests` (lakefile; `srcDir := "Tests"`, files `Tests/OpenCLTests/*.lean`, modules `OpenCLTests.*`), not
+  `Tests/`: NumLean defines `lean_lib Tests`/`Tests.*`, and `import Tests.X` resolves into the
+  NumLean package. `Tests.lean` imports them and calls them from `main`; a failing group gives
+  exit code 1. The device selection is fixed per process, so `Tests/OpenCLTests/Runtime.lean` tests it in
+  child processes (`tests --init` with the variable set); run `tests` only through `lake exe`/`lake
+  test` (they set the library path).
 
 Exit criterion: the probe result and the generated-C findings are recorded here. `lake build` and
 `lake test` are green with no `sorry`/axioms. Every `CLBuffer` function that runs is an extern or
