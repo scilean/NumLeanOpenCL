@@ -408,6 +408,46 @@ touch the including `.c` files when the header changes), Lean side `NumLeanOpenC
   `inside f a` (`a` read back from an `IO.Ref` inside the action), so the compiler cannot evaluate
   them outside `OpenCL.withCounters` or extract them as closed terms.
 
+#### `uninit` and `replicate` (2026-10-21)
+
+`NumLeanOpenCL/Data/CLBuffer/Replicate.lean` (in the precompiled `NumLeanOpenCL.Data.CLBuffer`
+lib), C in `c/numleanopencl_buffer.c`, helper `numleanopencl_fill` in `c/numleanopencl.h`.
+
+- `uninit (m : @& Nat) : CLBuffer (Uninitialized n)`: one allocation of `m * n` bytes, not written,
+  no kernel; `m = 0` gives an empty buffer object (no `cl_mem`, no OpenCL call).
+- `replicateInto (xs : CLBuffer (Uninitialized n)) (pattern : @& Buffer K) (h : pattern.size = 1)
+  : CLBuffer K`. **In-place rule:** `xs` is owned; if it is an exclusive buffer object
+  (`lean_is_exclusive`) the fill kernel writes into its `cl_mem` and the same object is returned
+  (0 allocations); a shared `xs`, or a host `ByteArray` view (rule 1), is released and a new buffer
+  allocated (1 allocation), the shared original unchanged. Size 0: no kernel, no allocation. Always
+  one launch and no sync. C signature `(n, inst, xs, pattern)`; the proof `h` and the types are
+  erased.
+- `replicate m x` is `@[implemented_by replicateImpl]`, `replicateInto (uninit m) (Buffer.replicate
+  1 x) _`. Generated C (checked): the one-element pattern is built by `Buffer`'s host loop
+  (`ofUFn.loop`) and the only calls on `CLBuffer` values are `numleanopencl_buffer_uninit` and
+  `numleanopencl_buffer_replicate_into`. Cost: 1 allocation, 1 launch, 0 syncs, 0 bytes up.
+- **By-value pattern limit: `NUMLEANOPENCL_MAX_BY_VALUE_BYTES` = 128 bytes.** Up to that, the host
+  pattern is a kernel argument (a struct of `ELEM_BYTES` bytes for sizes without a typed path). A
+  larger element is uploaded to a temporary buffer (1 allocation, `n` bytes up, released after the
+  launch) and read on the device; the kernel's `value` argument is then a one-byte placeholder,
+  because a kernel with a larger by-value argument does not build ("Kernel inputs exceed total
+  register size" for 1000 bytes on the Intel device). `MAX_BY_VALUE_BYTES` in `opencl/fill.cl` must
+  equal it. Verified by a scratch C program for 128, 129, 200, 1000 bytes and both pattern sources
+  (the Lean tests have no element larger than 16 bytes; the Runtime test builds programs for 128,
+  129 and 1000). Device patterns (`value_buf`) of general sizes are copied byte by byte from where
+  they are, with no private copy.
+- Laws: `size_uninit`, `size_replicateInto`, `toBuffer_replicateInto`, `size_replicate`,
+  `toBuffer_replicate : (replicate m x).toBuffer = Buffer.replicate m x`, all `simp`.
+- Tests (`OpenCLTests.CLBuffer`): `replicate` and `replicateInto` for `UInt8`, `UInt16`, `Float32`,
+  `Float`, `Float32 × Int8` (8, padded), `Complex64` (16) and `Float32 × Float32 × Float32` (12:
+  byte loop), at m = 0, 1, 1000, 1000003 (`replicateInto`: up to 1000), compared with
+  `Buffer.replicate` by element bytes; counters `replicate` = 1 allocation + 1 launch (0 at m = 0),
+  `uninit` = 1 allocation, exclusive `replicateInto` = 0 allocations (the buffer is taken out of an
+  `IO.Ref` with `modifyGet`, so the call owns the only reference), shared and host-view
+  `replicateInto` = 1 allocation. The tests construct the NaN with `Float32.ofBits 0x7FC01234`, but
+  Lean's `ofBits` already quiets it to `0x7FC00000`: the NaN and -0 checks compare with the host
+  bits.
+
 Exit criterion: the probe result and the generated-C findings are recorded here. `lake build` and
 `lake test` are green with no `sorry`/axioms. Every `CLBuffer` function that runs is an extern or
 `implemented_by` (reviewer: grep the module for definitions without either).

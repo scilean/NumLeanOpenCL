@@ -103,7 +103,7 @@ def testSelection : IO Unit := do
 /-- The option sets Phase 1 uses for each embedded source (`fill`: every size class). -/
 def programOptions (name : String) : Option (Array String) :=
   match name with
-  | "fill" => some ((#[1, 2, 4, 8, 16, 3, 12, 32] : Array Nat).map fun n => s!"-DELEM_BYTES={n}")
+  | "fill" => some ((#[1, 2, 4, 8, 16, 3, 12, 32, 128, 129, 1000] : Array Nat).map fun n => s!"-DELEM_BYTES={n}")
   | _ => none
 
 def failsWith (act : IO Unit) (needle : String) (msg : String) : IO Unit := do

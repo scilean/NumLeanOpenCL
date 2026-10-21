@@ -9,6 +9,7 @@
 #include "numleanopencl.h"
 
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -189,4 +190,109 @@ LEAN_EXPORT lean_obj_res numleanopencl_debug_host_view(b_lean_obj_arg n, b_lean_
     (void)inst;
     lean_inc(b);
     return b;
+}
+
+// ---------------------------------------------------------------------------------------------
+// `uninit`, `replicateInto` and the fill kernel
+// ---------------------------------------------------------------------------------------------
+
+cl_int numleanopencl_fill(cl_mem dst, size_t elem_bytes, size_t count, const void* host_pattern,
+                          cl_mem dev_pattern, char* err, size_t errlen) {
+    char opts[64];
+    snprintf(opts, sizeof opts, "-DELEM_BYTES=%zu", elem_bytes);
+    numleanopencl_kernel* k = numleanopencl_get_kernel("fill", opts, "fill", err, errlen);
+    if (!k) return CL_BUILD_PROGRAM_FAILURE;
+    cl_mem pattern_mem = dev_pattern;
+    cl_int e = CL_SUCCESS;
+    const void* by_value = host_pattern;
+    if (host_pattern && elem_bytes > NUMLEANOPENCL_MAX_BY_VALUE_BYTES) {
+        // Too large for a kernel argument: a small counted upload.
+        if (!numleanopencl_ensure_init()) return CL_INVALID_CONTEXT;
+        pattern_mem = numleanopencl_alloc(elem_bytes, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, (void*)host_pattern, &e);
+        if (!pattern_mem) return e;
+        numleanopencl_count_bytes_up(elem_bytes);
+        by_value = NULL;
+    }
+    cl_ulong n = (cl_ulong)count;
+    cl_int on_device = by_value == NULL;
+    cl_mem null_mem = NULL;
+    // With the pattern on the device the by-value argument is not read: pass zeros. Above the
+    // limit the kernel's `value` is a one-byte placeholder.
+    size_t value_bytes = elem_bytes > NUMLEANOPENCL_MAX_BY_VALUE_BYTES ? 1 : elem_bytes;
+    void* zeros = NULL;
+    if (on_device) {
+        zeros = calloc(1, value_bytes);
+        if (!zeros) lean_internal_panic_out_of_memory();
+    }
+    numleanopencl_arg args[5] = {
+        {sizeof dst, &dst},
+        {sizeof n, &n},
+        {value_bytes, on_device ? (const void*)zeros : by_value},
+        {sizeof(cl_mem), on_device ? &pattern_mem : &null_mem},
+        {sizeof on_device, &on_device},
+    };
+    e = numleanopencl_launch(k, 5, args, 1, &count, NULL);
+    free(zeros);
+    if (pattern_mem != dev_pattern) clReleaseMemObject(pattern_mem);
+    return e;
+}
+
+static lean_obj_res host_default(void) {
+    return lean_mk_empty_byte_array(lean_box(0));
+}
+
+// `CLBuffer.uninit (m : @& Nat) : CLBuffer (Uninitialized n)`: one allocation of `m * n` bytes,
+// not written, no kernel. Size 0: an empty buffer object, no OpenCL call. On failure it panics and
+// returns an empty host buffer.
+LEAN_EXPORT lean_obj_res numleanopencl_buffer_uninit(b_lean_obj_arg n, b_lean_obj_arg inst, b_lean_obj_arg m) {
+    (void)inst;
+    size_t eb = numleanopencl_elem_bytes(n);
+    if (!lean_is_scalar(m)) lean_internal_panic_out_of_memory();
+    size_t count = lean_unbox(m);
+    if (count == 0) return numleanopencl_buffer_box(NULL, eb, 0, 0);
+    if (count > SIZE_MAX / eb) lean_internal_panic_out_of_memory();
+    if (!numleanopencl_ensure_init()) return numleanopencl_panic_init(host_default());
+    size_t bytes = count * eb;
+    cl_int err;
+    cl_mem mem = numleanopencl_alloc(bytes, CL_MEM_READ_WRITE, NULL, &err);
+    if (!mem) return numleanopencl_panic_cl(host_default(), "clCreateBuffer", err);
+    return numleanopencl_buffer_box(mem, eb, count, bytes);
+}
+
+// `CLBuffer.replicateInto (xs : CLBuffer (Uninitialized n)) (pattern : @& Buffer K) h`. `xs` is
+// owned. If it is an exclusive buffer object, the fill kernel writes into its `cl_mem` and `xs`
+// itself is returned: no allocation. Otherwise (shared, a host view) a new buffer is allocated and
+// `xs` released. Size 0: no kernel. One launch, no sync, 0 bytes up for a pattern up to
+// `NUMLEANOPENCL_MAX_BY_VALUE_BYTES`.
+LEAN_EXPORT lean_obj_res numleanopencl_buffer_replicate_into(b_lean_obj_arg n, b_lean_obj_arg inst,
+                                                             lean_obj_arg xs, b_lean_obj_arg pattern) {
+    (void)inst;
+    numleanopencl_view v;
+    numleanopencl_view_of(n, xs, &v);
+    size_t eb = v.elem_bytes;
+    size_t count = v.count;
+    if (lean_sarray_size(pattern) < eb) lean_internal_panic("NumLeanOpenCL: replicateInto: pattern shorter than an element");
+    if (count == 0) {
+        if (!v.is_host) return xs;
+        lean_dec(xs);
+        return numleanopencl_buffer_box(NULL, eb, 0, 0);
+    }
+    char err[4096];
+    cl_int e;
+    if (!v.is_host && lean_is_exclusive(xs)) {
+        e = numleanopencl_fill(v.mem, eb, count, lean_sarray_cptr(pattern), NULL, err, sizeof err);
+        if (e == CL_SUCCESS) return xs;
+        if (e == CL_BUILD_PROGRAM_FAILURE) return numleanopencl_panic_msg(xs, err);
+        return numleanopencl_panic_cl(xs, "fill kernel", e);
+    }
+    lean_dec(xs);
+    if (!numleanopencl_ensure_init()) return numleanopencl_panic_init(host_default());
+    size_t bytes = count * eb;
+    cl_mem mem = numleanopencl_alloc(bytes, CL_MEM_READ_WRITE, NULL, &e);
+    if (!mem) return numleanopencl_panic_cl(host_default(), "clCreateBuffer", e);
+    lean_object* r = numleanopencl_buffer_box(mem, eb, count, bytes);
+    e = numleanopencl_fill(mem, eb, count, lean_sarray_cptr(pattern), NULL, err, sizeof err);
+    if (e == CL_SUCCESS) return r;
+    if (e == CL_BUILD_PROGRAM_FAILURE) return numleanopencl_panic_msg(r, err);
+    return numleanopencl_panic_cl(r, "fill kernel", e);
 }

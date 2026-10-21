@@ -169,6 +169,16 @@ cl_mem numleanopencl_alloc(size_t bytes, cl_mem_flags flags, void* host_ptr, cl_
 // A new buffer external object owning `mem` (which may be NULL only when `capacity == 0`).
 lean_obj_res numleanopencl_buffer_box(cl_mem mem, size_t elem_bytes, size_t count, size_t capacity);
 
+// Fill (`opencl/fill.cl`): writes `count` elements of `elem_bytes` bytes into `dst` (a whole
+// `cl_mem`), all equal to the pattern. A host pattern (`host_pattern` non-NULL, `elem_bytes` bytes)
+// is a kernel argument by value (0 bytes up) if `elem_bytes <= NUMLEANOPENCL_MAX_BY_VALUE_BYTES`;
+// a longer one is uploaded to a temporary buffer (1 allocation, `elem_bytes` bytes up). With
+// `host_pattern == NULL` the pattern is element 0 of `dev_pattern`. One kernel launch, no sync.
+// Returns the OpenCL error code; `count > 0`.
+#define NUMLEANOPENCL_MAX_BY_VALUE_BYTES 128
+cl_int numleanopencl_fill(cl_mem dst, size_t elem_bytes, size_t count, const void* host_pattern,
+                          cl_mem dev_pattern, char* err, size_t errlen);
+
 // ---------------------------------------------------------------------------------------------
 // Counters (plan rule 9). Process-wide, atomic, relaxed.
 // ---------------------------------------------------------------------------------------------

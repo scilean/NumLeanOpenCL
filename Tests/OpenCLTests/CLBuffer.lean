@@ -1,4 +1,4 @@
-import NumLean.Data.Buffer
+import NumLean
 import NumLeanOpenCL
 
 /-!
@@ -6,7 +6,9 @@ import NumLeanOpenCL
 
 Round trips `Buffer Float32 → CLBuffer Float32 → Buffer Float32`, the exact counter deltas of
 `ofBuffer`, `toBuffer` and `size`, and a host `ByteArray` passed where a device buffer is expected
-(plan rule 1).
+(plan rule 1); `uninit` and `replicate` for every element size class (1, 2, 4, 8, 16 bytes, a
+padded product, and a 12-byte product for the byte loop), with the counters and the exclusive
+in-place path of `replicateInto`.
 -/
 
 open NumLean
@@ -78,6 +80,90 @@ def hostView (label : String) (b : Buffer Float32) : IO Unit := do
   check (b'.size == b.size) s!"{label}: host view toBuffer size {b'.size}, expected {b.size}"
   check (bits b'.toArray == bits b.toArray) s!"{label}: host view toBuffer changed the elements"
 
+/-- The bytes of one element as written by `ByteRepr` (padding is zero). -/
+def elemBytes {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] (x : K) : Array UInt8 :=
+  (ByteRepr.write (ByteArray.mk (Array.replicate n 0)) 0 x (by simp [ByteArray.size])).data
+
+/-- Same size and same element bytes. -/
+def sameElems {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] (a b : Buffer K) : Bool :=
+  a.size == b.size && Id.run do
+    let mut ok := true
+    for i in [0:a.size] do
+      if h : i < a.size then
+        if h' : i < b.size then
+          if elemBytes (a.get i h) != elemBytes (b.get i h') then ok := false
+    return ok
+
+/-- `replicate m x`: the elements, and exactly 1 allocation and 1 launch, no sync, no bytes up
+(none of the first two for `m = 0`). -/
+def replicateTest {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] (label : String) (x : K)
+    (m : Nat) : IO Unit := do
+  let (c, d) ← OpenCL.withCounters (inside (fun (p : Nat × K) => CLBuffer.replicate p.1 p.2) (m, x))
+  let k := if m > 0 then 1 else 0
+  check (d == { allocations := k, kernelLaunches := k })
+    s!"{label} m={m}: replicate counters {repr d}"
+  check (c.size == m) s!"{label} m={m}: size {c.size}"
+  check (sameElems c.toBuffer (Buffer.replicate m x))
+    s!"{label} m={m}: replicate differs from Buffer.replicate"
+
+/-- `replicateInto`: on an exclusive `uninit` buffer no allocation; on a shared one and on a host
+view a new buffer (1 allocation); always one launch (none for `m = 0`) and no sync. -/
+def replicateIntoTest {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] (label : String) (x : K)
+    (m : Nat) : IO Unit := do
+  let pat : Buffer K := Buffer.replicate 1 x
+  have hpat : pat.size = 1 := by simp [pat]
+  let expected := Buffer.replicate m x
+  let k := if m > 0 then 1 else 0
+  -- exclusive: the buffer is taken out of the reference, so the call owns the only reference
+  let (xs, dU) ← OpenCL.withCounters (inside (fun (m : Nat) => CLBuffer.uninit (n := n) m) m)
+  check (dU == { allocations := k }) s!"{label} m={m}: uninit counters {repr dU}"
+  check (xs.size == m) s!"{label} m={m}: uninit size {xs.size}"
+  let r ← IO.mkRef (some xs)
+  let (c?, d) ← OpenCL.withCounters do
+    r.modifyGet fun o => (o.map fun xs => CLBuffer.replicateInto xs pat hpat, none)
+  let some c := c? | throw (IO.userError "OpenCLTests.CLBuffer: the buffer was lost")
+  check (d == { kernelLaunches := k }) s!"{label} m={m}: exclusive replicateInto counters {repr d}"
+  check (sameElems c.toBuffer expected) s!"{label} m={m}: exclusive replicateInto differs"
+  -- shared: a second reference to the uninit buffer exists
+  let ys := CLBuffer.uninit (n := n) m
+  let (c, d) ← OpenCL.withCounters (inside (fun xs => CLBuffer.replicateInto xs pat hpat) ys)
+  check (d == { allocations := k, kernelLaunches := k })
+    s!"{label} m={m}: shared replicateInto counters {repr d}"
+  check (ys.size == m) s!"{label} m={m}: the shared buffer changed size"
+  check (sameElems c.toBuffer expected) s!"{label} m={m}: shared replicateInto differs"
+  -- host view of an uninitialised buffer (rule 1)
+  let hv : CLBuffer (Uninitialized n) ← inside debugHostView (Buffer.uninit (n := n) m)
+  let (c, d) ← OpenCL.withCounters (inside (fun xs => CLBuffer.replicateInto xs pat hpat) hv)
+  check (d == { allocations := k, kernelLaunches := k })
+    s!"{label} m={m}: host-view replicateInto counters {repr d}"
+  check (sameElems c.toBuffer expected) s!"{label} m={m}: host-view replicateInto differs"
+
+def replicateAll {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] (label : String) (x : K) :
+    IO Unit := do
+  for m in [0, 1, 1000, 1000003] do
+    replicateTest label x m
+  for m in [0, 1, 1000] do
+    replicateIntoTest label x m
+
+def nanF32 : Float32 := Float32.ofBits 0x7FC01234
+def negZeroF32 : Float32 := Float32.ofBits 0x80000000
+
+def runReplicate : IO Unit := do
+  replicateAll "UInt8 (1)" (0xA5 : UInt8)
+  replicateAll "UInt16 (2)" (0xBEEF : UInt16)
+  replicateAll "Float32 (4)" (-2.5 : Float32)
+  replicateAll "Float32 NaN" nanF32
+  replicateAll "Float32 -0" negZeroF32
+  replicateAll "Float (8)" (3.25 : Float)
+  replicateAll "Float32 × Int8 (8, padded)" ((1.5 : Float32), (-7 : Int8))
+  replicateAll "Complex64 (16)" (⟨1.5, -2.0⟩ : Complex64)
+  replicateAll "Float32 × Float32 × Float32 (12, byte loop)" ((1.0 : Float32), (-2.0 : Float32), (3.5 : Float32))
+  -- NaN and -0 keep their bits
+  let c := CLBuffer.replicate 3 nanF32
+  check (c.toBuffer.toArray.all (·.toBits == nanF32.toBits)) "NaN changed"
+  let c := CLBuffer.replicate 3 negZeroF32
+  check (c.toBuffer.toArray.all (·.toBits == 0x80000000)) "-0 changed"
+
 def run : IO Unit := do
   for m in [0, 1, 1000] do
     let a := floats m
@@ -86,6 +172,7 @@ def run : IO Unit := do
     roundTrip s!"size {m} + 3 bytes" (Buffer.ofByteArray (bytesWithTrailing a 3)) a
     hostView s!"size {m}" (Buffer.ofArray a)
     hostView s!"size {m} + 3 bytes" (Buffer.ofByteArray (bytesWithTrailing a 3))
+  runReplicate
   IO.println "OpenCLTests.CLBuffer: ok"
 
 end OpenCLTests.CLBuffer
