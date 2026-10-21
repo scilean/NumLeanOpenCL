@@ -2,6 +2,8 @@ import NumLean
 import NumLeanOpenCL
 import OpenCLTests.Runtime
 import OpenCLTests.CLBuffer
+import OpenCLTests.CLBufferMatrix
+import OpenCLTests.Audit
 
 open NumLean
 
@@ -27,4 +29,5 @@ def main (args : List String) : IO UInt32 := do
   IO.println s!"host tensor: {x}"
   let ok₁ ← runGroup "Runtime" OpenCLTests.Runtime.run
   let ok₂ ← runGroup "CLBuffer" OpenCLTests.CLBuffer.run
-  return if ok₁ && ok₂ then 0 else 1
+  let ok₃ ← runGroup "CLBufferMatrix" OpenCLTests.CLBufferMatrix.run
+  return if ok₁ && ok₂ && ok₃ then 0 else 1

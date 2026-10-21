@@ -194,7 +194,7 @@ added later).
   - `uninit`, for kernels that write every element.
   Each has a logical body through `model`. Laws: `toBuffer_ofBuffer`, `ofBuffer_toBuffer`,
   `size_*`, `toBuffer_*` against the `Buffer` operations.
-- Tests (`Tests/OpenCLTests/CLBuffer.lean`, compiled into the test executable): round trips for every scalar
+- Tests (`Tests/OpenCLTests/CLBuffer.lean` and `CLBufferMatrix.lean`, compiled into the test executable): round trips for every scalar
   `ByteRepr` type and a padded product (`Float32 × Int8`). Also: copy-on-write of a shared buffer
   (the original unchanged after an in-place op on an alias), in-place reuse when exclusive (checked
   through a debug counter of allocations), NaN and ±0 preserved, and a host `ByteArray` passed
@@ -518,6 +518,81 @@ lib), C in `c/numleanopencl_buffer.c`, helper `numleanopencl_fill` in `c/numlean
   (original unchanged); `extract` for sizes 0, 1, 10, 1000 and the edge cases `start >= stop`,
   `stop > size`, `start > size`, `2^70` bounds, from a device buffer and a host view, against
   `Array.extract`. Disabling the in-place condition in C makes the in-place test fail.
+
+#### Phase 1 closing summary (2026-10-21)
+
+**API as built** (namespace `NumLean`, modules `NumLeanOpenCL.Data.CLBuffer.{Basic, Replicate,
+PushPop, Copy}`, all precompiled in the lib `NumLeanOpenCL.Data.CLBuffer`; runtime in
+`NumLeanOpenCL.Runtime`, namespace `NumLean.OpenCL`):
+
+| name | kind | notes |
+|---|---|---|
+| `CLBuffer K` (`ofModel`/`model` private) | structure | external object at run time |
+| `ofBuffer`, `toBuffer`, `size` | `@[extern]` | `toBuffer_ofBuffer`, `ofBuffer_toBuffer`, `size_*`, injectivity, `ext` |
+| `uninit`, `replicateInto` | `@[extern]` | `size_uninit`, `size_replicateInto`, `toBuffer_replicateInto` |
+| `replicate` | `@[implemented_by replicateImpl]` | `size_replicate`, `toBuffer_replicate` |
+| `pushPattern`, `pop` | `@[extern]` | `size_pushPattern`, `toBuffer_pushPattern`, `size_pop`, `toBuffer_pop` |
+| `push` | `@[implemented_by pushImpl]` | `size_push`, `toBuffer_push` |
+| `append`, `extract` | `@[extern]` | `size_append`, `toBuffer_append`, `size_extract`, `toArray_toBuffer_extract` |
+| `OpenCL.init`, `deviceInfo`, `deviceNames`, `counters`, `resetCounters`, `withCounters`, `programNames`, `buildProgram`, `programBuilds`, `debugAddCounter` | `@[extern]`/IO | runtime core |
+
+No `Inhabited` instance; `default : CLBuffer K` does not exist. Phase 2 `fill` from a device scalar
+needs no new kernel (`value_buf`/`on_device` of `opencl/fill.cl`). The external-object layout
+(`{cl_mem, elem_bytes, count, capacity}`), views, uploads and failures are in "`CLBuffer K`:
+external class" above.
+
+**What each operation counts** (`OpenCL.Counters`; "alloc" = `allocations`, "up" = `bytesUp`; none
+of them launches a kernel or syncs except where stated; an empty operand or result makes no
+OpenCL call and counts nothing):
+
+| operation | counted |
+|---|---|
+| `ofBuffer b` | 1 alloc, `size * n` up |
+| `toBuffer x` | 1 sync, `size * n` down (nothing for size 0 or a host view) |
+| `size x` | nothing |
+| `uninit m` | 1 alloc |
+| `replicate m x` | 1 alloc, 1 launch (pattern by value, 0 up, up to 128 bytes) |
+| `replicateInto xs`, `xs` exclusive | 1 launch (0 alloc); shared or host view: + 1 alloc |
+| `push`/`pushPattern`, exclusive with room | `n` up (staged non-blocking write), 0 alloc |
+| `push`, no room / shared / host view | 1 alloc (capacity `2 * size + 1`), `n` up (+ `size * n` up for a host view) |
+| `pop`, exclusive | nothing; shared: 1 alloc; host view: 1 alloc, `(size - 1) * n` up |
+| `append xs ys`, in place | nothing (host-view `ys`: `|ys| * n` up) |
+| `append`, otherwise | 1 alloc (capacity `max(total, 2 * |xs| + 1)`); host-view operands: their bytes up |
+| `extract` | 1 alloc (exactly the result), one copy; host view: + bytes up |
+
+**Embedding choice:** Lake target `openclSources`, nothing committed (see "Embedded kernel sources").
+
+**Findings worth keeping.**
+- `Float32.ofBits`/`toBits` (and `Float`'s) quiet NaNs: a NaN with a payload cannot be built or
+  observed as a value (`ofBits 0x7FC01234` reads back as `0x7FC00000`, also at run time). The
+  tests therefore check NaN payloads as bytes (`Buffer.unsafeToByteArray` on the downloaded
+  buffer; patterns `0x7FC01234`, `0xFFC01234`, signalling NaNs, `0x7FFFFFFF`, `0xFFFFFFFF` for
+  `Float32`, the same for `Float`) and the other special values (±0, ±∞, subnormals, the canonical
+  NaN) as values. The device operations are byte-generic and never interpret floats, so the
+  guarantee is by construction.
+- Test modules cannot be under `Tests.*` (NumLean's `Tests` libraries capture the prefix): they are
+  `Tests/OpenCLTests/{Runtime, CLBuffer, CLBufferMatrix, Audit}.lean`, modules `OpenCLTests.*`.
+- `lake test` takes about 20 s (the 1000003-element `replicate` and the matrix over 13 types).
+
+**Test matrix.** `OpenCLTests.CLBufferMatrix.matrix` runs for `UInt8/16/32/64`, `Int8/16/32/64`,
+`Float`, `Float32`, `Complex64`, `Complex32` and `Float32 × Int8` (8 bytes, padded): the round trip
+at sizes 0, 1, 1000 with exact counters, `replicate`/`replicateInto` (exclusive, shared, host view),
+`push`/`pop` (allocations against the growth policy, copy-on-write, host views), `append`/`extract`
+(edge cases, in place, copy-on-write, both sides as host views). Every Phase 1 operation is
+also run on a host `ByteArray` in place of the buffer (`debugHostView`, no `unsafeCast`).
+
+**Audit** (`Tests/OpenCLTests/Audit.lean`, a `run_cmd` that fails `lake build tests`): over all
+`NumLeanOpenCL.Data.CLBuffer.*` constants, (1) only `propext`, `Classical.choice`, `Quot.sound`
+(`collectAxioms`); (2) every non-auxiliary `def` is `@[extern]` or `@[implemented_by]`, and every
+`unsafe` def (`replicateImpl`, `pushImpl`) is an `implemented_by` target; (3) no unsafe
+implementation mentions `model`/`ofModel`. Checked by mutation: a plain `def` and an unfinished
+proof in `Copy.lean` make the build fail. Also by grep: `ofModel`/`model` occur only in `Basic.lean` (the
+structure, and the bodies of `ofBuffer`, `toBuffer`, `size`) and in two docstrings; the generated C
+of the four modules contains neither. No proof escapes and no heartbeat overrides in the repository (grep).
+
+**Exit criterion: met.** Probe and generated-C findings recorded (above); `lake build` and `lake
+test` green without new warnings; the audit finds no runnable `CLBuffer` definition without
+`@[extern]`/`@[implemented_by]`.
 
 Exit criterion: the probe result and the generated-C findings are recorded here. `lake build` and
 `lake test` are green with no `sorry`/axioms. Every `CLBuffer` function that runs is an extern or
