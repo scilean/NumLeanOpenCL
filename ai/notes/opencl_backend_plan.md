@@ -200,6 +200,61 @@ added later).
   through a debug counter of allocations), NaN and ±0 preserved, and a host `ByteArray` passed
   where a device buffer is expected (rule 1) giving the right result.
 
+### Settled in Phase 1
+
+#### Representation probe (2026-10-21)
+
+Lean v4.34.1, probe in `/tmp/clprobe/Probe.lean` (outside the repository), compiled with
+`lake env lean --stdin -c Probe.c < Probe.lean` (a file outside the root is refused by `-c` on a
+path). The probe has `structure CLB (K) {n} [ByteRepr K n] [NeZero n] where private ofModel :: private model : Buffer K`,
+`@[extern]` `ofBuffer (b : @& Buffer K)`, `toBuffer (x : @& CLB K)`, `size (x : @& CLB K)`,
+`Inhabited`, generic and `Float32` projections/matches/constructors, `CLF`, a chain of externs and an
+extern returning a host `ByteArray`. **All checks hold; no decision needed.**
+
+1. **Structure = bare object.** Projection `x.model`, `match x with | ⟨b⟩ => b` and the constructor
+   `⟨b⟩` each compile to (generic and `Float32` versions alike)
+   ```c
+   lean_inc(v_x_46_);
+   return v_x_46_;
+   ```
+2. **`CLF`** (`buf : CLB Float32`, `size_buf : buf.size = 1`): the projection `clfBuf` and the
+   constructor `clfMk` (proof argument erased) are also `lean_inc; return`. A device scalar is the
+   bare buffer object.
+3. **Extern C signature.** `K` and `NeZero` are erased. An extern with a `CLB K` argument is called
+   `f(n, inst, x)`:
+   ```c
+   lean_object* cl_of_buffer(lean_object* n, lean_object* inst, lean_object* b);
+   lean_object* cl_size(lean_object* n, lean_object* inst, lean_object* x);
+   ```
+   `n` is a boxed `Nat` (the element byte size, a scalar `lean_box`), `inst` is the `ByteRepr`
+   instance object (a constructor object; for a closed type a static persistent object). With the
+   default convention (`n`, `inst` are implicit/instance arguments, not `@&`) both are **owned**:
+   the generated `_boxed` wrapper does `lean_dec` only of the `@&` argument, so the C function must
+   consume `n` and `inst` itself (`lean_dec(n); lean_dec(inst)`, a no-op for persistent objects).
+   They can be **borrowed**: `{n : @& Nat} [inst : @& ByteRepr K n]` makes the wrapper emit
+   `lean_dec(x); lean_dec_ref(inst); lean_dec(n);` after the call, and the C side then does not
+   touch them. **Runtime convention: declare `{n : @& Nat} [inst : @& ByteRepr K n]` on every
+   extern, so the C side never decs `n`/`inst`; buffer arguments are `@&` unless the extern
+   consumes them (in-place ops), owned results are returned.** Wrappers call
+   `cl_f(n, inst, x)` in this order; the C side reads the element size from `lean_unbox(n)`.
+4. **`default`.** `instance : Inhabited (CLB K) := ⟨⟨default⟩⟩` compiles to a static empty
+   `ByteArray`, so `default : CLB K` is a **host** buffer:
+   ```c
+   v___x_34_ = lean_unsigned_to_nat(0u);
+   v___x_35_ = lean_mk_empty_byte_array(v___x_34_);   // cached by lean_obj_once
+   ```
+   Every extern that takes a `CLB K` must therefore accept a host `ByteArray` (`lean_is_sarray`)
+   as well as the external object (this is also how `Buffer K` values are passed without upload).
+5. **Chaining and host results.** `CLB.size (CLB.ofBuffer b)` compiles to
+   `x = cl_of_buffer(4, inst, b); r = cl_size(4, inst, x); lean_dec(x);` – the result of one extern
+   reaches the next unchanged (here `n = 4` and `inst` is a static closed object). An extern
+   returning `ByteArray` (host scalar: `cl_host_scalar(float) : ByteArray`) is passed through
+   `passThrough` as `return cl_host_scalar(x)` and stored in an `Array` by a plain
+   `lean_array_push`, with no coercion or copy.
+6. **Telling host from device in C.** A `ByteArray` is `lean_is_sarray(o)`, the buffer object is
+   `lean_is_external(o)` (the external class of the buffer); these are the two cases every extern
+   dispatches on (rule 2 dual scalars use the same test).
+
 Exit criterion: the probe result and the generated-C findings are recorded here. `lake build` and
 `lake test` are green with no `sorry`/axioms. Every `CLBuffer` function that runs is an extern or
 `implemented_by` (reviewer: grep the module for definitions without either).
