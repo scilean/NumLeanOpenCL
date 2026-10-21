@@ -2,9 +2,10 @@
 
 Owner decisions of 2026-10-20 (Tomáš). This note is the brief for every step; read it fully before
 touching code, together with NumLean's `NumLean/Interfaces/README.md` and `ai/notes/storage_plan.md`
-(in `../NumLean`), whose storage design this backend plugs into.
-Never `lake update`, never `lake clean`, never build Mathlib (it is cached). NumLean is a path
-dependency (`../NumLean`): do not change it from here. If NumLean lacks something, stop with a
+(in `.lake/packages/NumLean`), whose storage design this backend plugs into.
+Never `lake update`, never `lake clean`, never build Mathlib (it is cached). NumLean is a git
+dependency pinned to a commit of `github.com/scilean/NumLean` (`lakefile.lean`,
+`lake-manifest.json`): never change the pin from a step (bumping it is the owner's decision). If NumLean lacks something, stop with a
 decision question that names the missing API, or record it in `NUMLEAN_GAPS.md` when there is a
 clean local workaround.
 
@@ -39,7 +40,7 @@ added later).
   not for API: the new design below is different.
 - `master` is a skeleton that builds and passes `lake test`:
   - `lean-toolchain` is NumLean's (v4.34.1).
-  - `lakefile.lean`: `require NumLean from "../NumLean"`; the target `libNumLeanOpenCLNative`
+  - `lakefile.lean`: `require NumLean from git` `github.com/scilean/NumLean` at a pinned commit (since 2026-10-21; was the path `../NumLean`); the target `libNumLeanOpenCLNative`
     builds every `c/*.c` (`-O2 -ffp-contract=off`, linked with `-lOpenCL`).
   - `lean_lib NumLeanOpenCL.Runtime` is precompiled with `moreLinkLibs := #[libNumLeanOpenCLNative]`,
     so `#eval` of its externs works under `lake lean`/the editor (checked). Add every module that
