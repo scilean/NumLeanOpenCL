@@ -448,6 +448,43 @@ lib), C in `c/numleanopencl_buffer.c`, helper `numleanopencl_fill` in `c/numlean
   Lean's `ofBits` already quiets it to `0x7FC00000`: the NaN and -0 checks compare with the host
   bits.
 
+#### `push` and `pop` (2026-10-21)
+
+`NumLeanOpenCL/Data/CLBuffer/PushPop.lean`, C in `c/numleanopencl_buffer.c`
+(`numleanopencl_buffer_push_pattern`, `numleanopencl_buffer_pop`, `numleanopencl_write_staged`).
+
+- **Growth policy: capacity `2 * size + 1` elements** when a push has no room (`(size + 1) * n >
+  capacity` bytes). From empty, the capacities are 1, 3, 7, 15, …: 1000 pushes allocate 10 times.
+  A buffer made by `ofBuffer`, `uninit`, `replicate` or a shared `pop` has capacity = size, so its
+  first push allocates. The test predicts the allocation count with the same rule (`predictAllocs`);
+  changing the factor makes it fail.
+- **`pushPattern`** (`xs` owned): exclusive buffer object with room: staged non-blocking write of the
+  `n` bytes at offset `size * n`, the count is bumped in place, the same object is returned: 0
+  allocations, `n` bytes up, no launch, no sync. Otherwise (full, shared, empty, host view): 1
+  allocation of the grown capacity, a device `clEnqueueCopyBuffer` of the old contents (a host view
+  gets a staged write instead, `size * n` bytes up) and the staged element write. The old `cl_mem` is
+  released with `xs`, which is safe with pending commands. On failure it panics and returns `xs`.
+- **Staged write** (`numleanopencl_write_staged`): the bytes are copied to a malloc'd block,
+  `clEnqueueWriteBuffer` with `CL_FALSE`, and the block is freed by an event callback
+  (`CL_COMPLETE`), so no blocking write and no hidden sync. A pending block is freed once its
+  command completes, so a long run of pushes with no sync holds one small block per push until the
+  driver submits and finishes the commands (no `clFlush` is issued). If the callback cannot be set,
+  it waits for the event (counted as a host sync) and frees the block.
+- **`pop`** (`xs` owned): empty: returned as is; exclusive: the count is decremented, no device
+  command, no allocation (the room is reused by a later `push`, which the tests check); shared: a
+  new buffer of `size - 1` elements and a device copy, the original intact (a `cl_mem` is never
+  shared by two objects), size 1 gives an empty object without allocating; host view: the first
+  `size - 1` elements are uploaded (1 allocation, bytes up).
+- Laws (`simp`/short): `size_pushPattern`, `toBuffer_pushPattern`, `size_push`, `toBuffer_push`,
+  `size_pop`, `toBuffer_pop`. `pushPattern` and `pop` are `@[extern]`, `push` is `@[implemented_by
+  pushImpl]` (calls only `pushPattern`).
+- Tests (`OpenCLTests.CLBuffer`, for `Float32`, `Float32 × Int8`, `Complex64`, `UInt8`): 1000 pushes
+  onto an exclusive buffer starting from 0 and 5 elements (exact allocations, `n * pushes` bytes up,
+  no launch, no sync, contents against `Buffer.push`); exclusive `pop`: 0 of everything, push after
+  pop 0 allocations; copy-on-write of a shared buffer with spare room (original unchanged, 1
+  allocation per shared push/pop); host views; NaN and -0 through push. Exclusivity in the tests: the
+  buffer lives in an `IO.Ref` updated by `modify` (take + set), so each call owns the only reference.
+
 Exit criterion: the probe result and the generated-C findings are recorded here. `lake build` and
 `lake test` are green with no `sorry`/axioms. Every `CLBuffer` function that runs is an extern or
 `implemented_by` (reviewer: grep the module for definitions without either).

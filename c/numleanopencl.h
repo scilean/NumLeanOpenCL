@@ -179,6 +179,13 @@ lean_obj_res numleanopencl_buffer_box(cl_mem mem, size_t elem_bytes, size_t coun
 cl_int numleanopencl_fill(cl_mem dst, size_t elem_bytes, size_t count, const void* host_pattern,
                           cl_mem dev_pattern, char* err, size_t errlen);
 
+// A non-blocking write of `len` host bytes to `mem` at `offset` (never a blocking write: in the
+// in-order queue that waits for every earlier command, a hidden sync). The bytes are copied to a
+// staging block first, which is freed by an event callback when the command completes, so `src`
+// need not outlive the call. Counts `len` bytes up. If the callback cannot be set, waits for the
+// write (one counted host sync) and frees the block.
+cl_int numleanopencl_write_staged(cl_mem mem, size_t offset, const void* src, size_t len);
+
 // ---------------------------------------------------------------------------------------------
 // Counters (plan rule 9). Process-wide, atomic, relaxed.
 // ---------------------------------------------------------------------------------------------

@@ -8,7 +8,8 @@ Round trips `Buffer Float32 → CLBuffer Float32 → Buffer Float32`, the exact 
 `ofBuffer`, `toBuffer` and `size`, and a host `ByteArray` passed where a device buffer is expected
 (plan rule 1); `uninit` and `replicate` for every element size class (1, 2, 4, 8, 16 bytes, a
 padded product, and a 12-byte product for the byte loop), with the counters and the exclusive
-in-place path of `replicateInto`.
+in-place path of `replicateInto`; `push` and `pop`: in-place reuse when exclusive (allocation counts
+against the growth policy), copy-on-write when shared, and host views.
 -/
 
 open NumLean
@@ -164,6 +165,136 @@ def runReplicate : IO Unit := do
   let c := CLBuffer.replicate 3 negZeroF32
   check (c.toBuffer.toArray.all (·.toBits == 0x80000000)) "-0 changed"
 
+/-- The allocations of `pushes` pushes onto an exclusive buffer of `count` elements and capacity
+`cap` elements, by the growth policy: a push with no room allocates `2 * count + 1` elements. -/
+def predictAllocs (count cap pushes : Nat) : Nat := Id.run do
+  let mut count := count
+  let mut cap := cap
+  let mut allocs := 0
+  for _ in [0:pushes] do
+    if count == cap then
+      allocs := allocs + 1
+      cap := 2 * count + 1
+    count := count + 1
+  return allocs
+
+def hostPushes {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] (b : Buffer K) (xs : List K) :
+    Buffer K :=
+  xs.foldl (fun b x => b.push x) b
+
+def hostPops {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] (b : Buffer K) (k : Nat) : Buffer K :=
+  (List.range k).foldl (fun b _ => b.pop) b
+
+/-- `pushes` pushes onto an exclusive buffer (kept in an `IO.Ref` and updated with `modify`, so each
+call owns the only reference): the elements, the allocations predicted by the growth policy, and
+`n` bytes up per push, no launch and no sync. -/
+def pushTest {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] (label : String) (mk : Nat → K) :
+    IO Unit := do
+  for s in [0, 5] do
+    let pushes := 1000
+    let start : Buffer K := Buffer.ofArray ((Array.range s).map mk)
+    let r ← IO.mkRef (some (CLBuffer.ofBuffer start))
+    let ((), d) ← OpenCL.withCounters do
+      for i in [0:pushes] do
+        r.modify fun o => o.map fun xs => xs.push (mk (s + i))
+    check (d == { allocations := predictAllocs s s pushes, bytesUp := n * pushes })
+      s!"{label} s={s}: push counters {repr d}, expected {predictAllocs s s pushes} allocations"
+    let some xs ← r.get | throw (IO.userError "OpenCLTests.CLBuffer: the buffer was lost")
+    check (xs.size == s + pushes) s!"{label} s={s}: size {xs.size}"
+    check (sameElems xs.toBuffer (hostPushes start ((List.range pushes).map fun i => mk (s + i))))
+      s!"{label} s={s}: pushes differ from Buffer.push"
+
+/-- `pop` on an exclusive buffer: no allocation, no command; pushing afterwards reuses the room. -/
+def popTest {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] (label : String) (mk : Nat → K) :
+    IO Unit := do
+  let start : Buffer K := Buffer.ofArray ((Array.range 1000).map mk)
+  let r ← IO.mkRef (some (CLBuffer.ofBuffer start))
+  let ((), d) ← OpenCL.withCounters do
+    for _ in [0:10] do
+      r.modify fun o => o.map fun xs => xs.pop
+  check (d == {}) s!"{label}: exclusive pop counters {repr d}"
+  let some xs ← r.get | throw (IO.userError "OpenCLTests.CLBuffer: the buffer was lost")
+  check (sameElems xs.toBuffer (hostPops start 10)) s!"{label}: pops differ from Buffer.pop"
+  -- the room freed by `pop` is reused by `push`
+  let ((), d) ← OpenCL.withCounters do
+    r.modify fun o => o.map fun xs => xs.push (mk 7)
+  check (d == { bytesUp := n }) s!"{label}: push after pop counters {repr d}"
+  let some xs ← r.get | throw (IO.userError "OpenCLTests.CLBuffer: the buffer was lost")
+  check (sameElems xs.toBuffer ((hostPops start 10).push (mk 7))) s!"{label}: push after pop differs"
+  -- down to empty and one pop further: still empty
+  let ((), d) ← OpenCL.withCounters do
+    for _ in [0:995] do
+      r.modify fun o => o.map fun xs => xs.pop
+  check (d == {}) s!"{label}: pops to empty counters {repr d}"
+  let some xs ← r.get | throw (IO.userError "OpenCLTests.CLBuffer: the buffer was lost")
+  check (xs.size == 0) s!"{label}: popped to size {xs.size}"
+  check (sameElems xs.toBuffer (hostPops start 1005)) s!"{label}: pops to empty differ"
+
+/-- Copy-on-write: `push` and `pop` of a shared buffer allocate a new one and leave the original
+unchanged, also when the original has room. -/
+def sharedTest {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] (label : String) (mk : Nat → K) :
+    IO Unit := do
+  -- four pushes from empty leave capacity 7: room for three more
+  let r ← IO.mkRef (some (CLBuffer.ofBuffer (Buffer.ofArray (#[] : Array K))))
+  for i in [0:4] do
+    r.modify fun o => o.map fun xs => xs.push (mk i)
+  let some xs ← r.get | throw (IO.userError "OpenCLTests.CLBuffer: the buffer was lost")
+  let orig : Buffer K := Buffer.ofArray ((Array.range 4).map mk)
+  let (ys, d) ← OpenCL.withCounters (inside (fun xs => xs.push (mk 40)) xs)
+  check (d == { allocations := 1, bytesUp := n }) s!"{label}: shared push counters {repr d}"
+  let (zs, _) ← OpenCL.withCounters (inside (fun xs => xs.push (mk 41)) xs)
+  check (xs.size == 4 && sameElems xs.toBuffer orig) s!"{label}: shared push changed the original"
+  check (sameElems ys.toBuffer (orig.push (mk 40))) s!"{label}: shared push result"
+  check (sameElems zs.toBuffer (orig.push (mk 41))) s!"{label}: second shared push result"
+  let (ps, d) ← OpenCL.withCounters (inside CLBuffer.pop xs)
+  check (d == { allocations := 1 }) s!"{label}: shared pop counters {repr d}"
+  check (xs.size == 4 && sameElems xs.toBuffer orig) s!"{label}: shared pop changed the original"
+  check (sameElems ps.toBuffer orig.pop) s!"{label}: shared pop result"
+  -- the results are independent buffers: popping the result of a shared pop leaves xs intact
+  let ps' := ps.pop
+  check (sameElems ps'.toBuffer orig.pop.pop) s!"{label}: pop of a pop"
+  check (sameElems xs.toBuffer orig) s!"{label}: pop of a pop changed the original"
+  -- a shared buffer of one element pops to an empty buffer without allocating
+  let one := CLBuffer.ofBuffer (Buffer.ofArray #[mk 0])
+  let (e, d) ← OpenCL.withCounters (inside CLBuffer.pop one)
+  check (d == {} && e.size == 0 && one.size == 1) s!"{label}: shared pop to empty {repr d}"
+
+/-- `push` and `pop` on a host `ByteArray` (rule 1). -/
+def hostViewPushPop {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] (label : String) (mk : Nat → K) :
+    IO Unit := do
+  for s in [0, 1, 6] do
+    let b : Buffer K := Buffer.ofArray ((Array.range s).map mk)
+    let v : CLBuffer K ← inside debugHostView b
+    let (p, d) ← OpenCL.withCounters (inside (fun v => v.push (mk 99)) v)
+    check (d.hostSyncs == 0 && d.kernelLaunches == 0 && d.bytesUp == n * (s + 1))
+      s!"{label} s={s}: host-view push counters {repr d}"
+    check (sameElems p.toBuffer (b.push (mk 99))) s!"{label} s={s}: host-view push result"
+    let (q, d) ← OpenCL.withCounters (inside CLBuffer.pop v)
+    check (d.hostSyncs == 0 && d.kernelLaunches == 0 && d.bytesUp == n * (s - 1))
+      s!"{label} s={s}: host-view pop counters {repr d}"
+    check (sameElems q.toBuffer b.pop) s!"{label} s={s}: host-view pop result"
+    check (sameElems v.toBuffer b) s!"{label} s={s}: the host view changed"
+
+def pushPopAll {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] (label : String) (mk : Nat → K) :
+    IO Unit := do
+  pushTest label mk
+  popTest label mk
+  sharedTest label mk
+  hostViewPushPop label mk
+
+def runPushPop : IO Unit := do
+  pushPopAll "Float32 (4)" fun i => Float32.ofNat i * 0.5 - 3.0
+  pushPopAll "Float32 × Int8 (8, padded)" fun i => (Float32.ofNat i, (Int8.ofNat i))
+  pushPopAll "Complex64 (16)" fun i => (⟨Float.ofNat i, 1.5⟩ : Complex64)
+  pushPopAll "UInt8 (1)" fun i => i.toUInt8
+  -- NaN and -0 survive a push
+  let nanBits := nanF32.toBits
+  let r ← IO.mkRef (some (CLBuffer.ofBuffer (Buffer.ofArray #[(1.0 : Float32)])))
+  r.modify fun o => o.map fun xs => (xs.push nanF32).push negZeroF32
+  let some xs ← r.get | throw (IO.userError "OpenCLTests.CLBuffer: the buffer was lost")
+  check (xs.toBuffer.toArray.map Float32.toBits == #[(1.0 : Float32).toBits, nanBits, 0x80000000])
+    "NaN or -0 changed by push"
+
 def run : IO Unit := do
   for m in [0, 1, 1000] do
     let a := floats m
@@ -173,6 +304,7 @@ def run : IO Unit := do
     hostView s!"size {m}" (Buffer.ofArray a)
     hostView s!"size {m} + 3 bytes" (Buffer.ofByteArray (bytesWithTrailing a 3))
   runReplicate
+  runPushPop
   IO.println "OpenCLTests.CLBuffer: ok"
 
 end OpenCLTests.CLBuffer
