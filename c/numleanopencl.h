@@ -74,6 +74,55 @@ lean_obj_res numleanopencl_io_error_cl(const char* what, cl_int err);
 lean_obj_res numleanopencl_io_error_init(void);
 
 // ---------------------------------------------------------------------------------------------
+// Embedded kernel sources and the program cache (plan rule 6).
+// ---------------------------------------------------------------------------------------------
+
+// `opencl/<name>.cl`, embedded by the `openclSources` target of the lakefile into the generated
+// `numleanopencl_sources.c`. `source` is NUL-terminated, `size` excludes the NUL. The table ends
+// with an entry whose name is NULL.
+typedef struct {
+    const char* name;
+    const char* source;
+    size_t size;
+} numleanopencl_source;
+
+extern const numleanopencl_source numleanopencl_sources[];
+extern const size_t numleanopencl_sources_count;
+
+typedef struct numleanopencl_kernel numleanopencl_kernel;
+
+// The number of program builds so far (also failed ones): the test of the cache.
+uint64_t numleanopencl_program_builds(void);
+
+// Builds the program `source` (an embedded source name) with the caller's `options` (the `-D`
+// macros, space separated) once per (source, options) for the process context, and returns it
+// (a `cl_program`, owned by the cache). The build options are
+// "-cl-fp32-correctly-rounded-divide-sqrt" when the device supports it, followed by `options`;
+// never `-cl-fast-relaxed-math` or `-cl-mad-enable`. On failure returns NULL and writes a message
+// with the OpenCL error name and the build log to `err` (failures are not cached).
+cl_program numleanopencl_get_program(const char* source, const char* options, char* err, size_t errlen);
+
+// The kernel `kernel_name` of that program, created once and cached. NULL with a message in `err`
+// on failure. Panic or IO-error with `err` through `numleanopencl_panic_msg` /
+// `numleanopencl_io_error_msg`.
+numleanopencl_kernel* numleanopencl_get_kernel(const char* source, const char* options,
+                                               const char* kernel_name, char* err, size_t errlen);
+
+// A kernel argument as for `clSetKernelArg`: a by-value scalar `{sizeof x, &x}`, a buffer
+// `{sizeof(cl_mem), &mem}` (`&mem` may point to NULL), or local memory `{bytes, NULL}`.
+typedef struct {
+    size_t size;
+    const void* value;
+} numleanopencl_arg;
+
+// The one way to launch: under the kernel's mutex (`clSetKernelArg` is not thread-safe on a
+// shared `cl_kernel`) sets all arguments and enqueues an NDRange on the queue, and counts one
+// kernel launch if the enqueue succeeded. `local` may be NULL. Returns the OpenCL error code of
+// the first failing call.
+cl_int numleanopencl_launch(numleanopencl_kernel* k, cl_uint nargs, const numleanopencl_arg* args,
+                            cl_uint work_dim, const size_t* global, const size_t* local);
+
+// ---------------------------------------------------------------------------------------------
 // Counters (plan rule 9). Process-wide, atomic, relaxed.
 // ---------------------------------------------------------------------------------------------
 

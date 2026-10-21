@@ -389,3 +389,31 @@ LEAN_EXPORT lean_obj_res numleanopencl_device_info(lean_obj_arg world) {
              (unsigned)rt->mem_base_addr_align);
     return lean_io_result_mk_ok(lean_mk_string(buf));
 }
+
+// ---------------------------------------------------------------------------------------------
+// Debug entry points for the embedded sources and the program cache
+// ---------------------------------------------------------------------------------------------
+
+// `NumLean.OpenCL.programNames : IO (Array String)`: the embedded kernel sources.
+LEAN_EXPORT lean_obj_res numleanopencl_program_names(lean_obj_arg world) {
+    (void)world;
+    lean_object* names = lean_mk_empty_array();
+    for (size_t i = 0; i < numleanopencl_sources_count; i++)
+        names = lean_array_push(names, lean_mk_string(numleanopencl_sources[i].name));
+    return lean_io_result_mk_ok(names);
+}
+
+// `NumLean.OpenCL.buildProgram (name options : @& String) : IO Unit`.
+LEAN_EXPORT lean_obj_res numleanopencl_build_program(b_lean_obj_arg name, b_lean_obj_arg options, lean_obj_arg world) {
+    (void)world;
+    char err[4096];
+    if (!numleanopencl_get_program(lean_string_cstr(name), lean_string_cstr(options), err, sizeof err))
+        return numleanopencl_io_error_msg(err);
+    return lean_io_result_mk_ok(lean_box(0));
+}
+
+// `NumLean.OpenCL.programBuilds : IO Nat`.
+LEAN_EXPORT lean_obj_res numleanopencl_program_builds_get(lean_obj_arg world) {
+    (void)world;
+    return lean_io_result_mk_ok(lean_uint64_to_nat(numleanopencl_program_builds()));
+}

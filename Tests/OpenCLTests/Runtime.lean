@@ -100,9 +100,46 @@ def testSelection : IO Unit := do
     check ((out.stderr.splitOn "NUMLEAN_OPENCL_DEVICE").length > 1)
       s!"NUMLEAN_OPENCL_DEVICE={bad}: the error does not name the variable: {out.stderr}"
 
+/-- The option sets Phase 1 uses for each embedded source (`fill`: every size class). -/
+def programOptions (name : String) : Option (Array String) :=
+  match name with
+  | "fill" => some ((#[1, 2, 4, 8, 16, 3, 12, 32] : Array Nat).map fun n => s!"-DELEM_BYTES={n}")
+  | _ => none
+
+def failsWith (act : IO Unit) (needle : String) (msg : String) : IO Unit := do
+  match (← act.toBaseIO) with
+  | .ok _ => throw (IO.userError s!"OpenCLTests.Runtime: {msg}: no error")
+  | .error e =>
+    check (((toString e).splitOn needle).length > 1) s!"{msg}: the error does not mention '{needle}': {e}"
+
+def testPrograms : IO Unit := do
+  let names ← OpenCL.programNames
+  check (names.contains "fill") "the fill source is not embedded"
+  for name in names do
+    let some opts := programOptions name
+      | throw (IO.userError s!"OpenCLTests.Runtime: no option sets for the embedded source {name}")
+    for o in opts do
+      try OpenCL.buildProgram name o
+      catch e => throw (IO.userError s!"OpenCLTests.Runtime: {name} with {o}: {e}")
+  -- the program cache: the same (name, options) builds once
+  let o := "-DELEM_BYTES=4 -DCACHE_TEST=1"
+  let b0 ← OpenCL.programBuilds
+  OpenCL.buildProgram "fill" o
+  let b1 ← OpenCL.programBuilds
+  OpenCL.buildProgram "fill" o
+  OpenCL.buildProgram "fill" o
+  let b2 ← OpenCL.programBuilds
+  check (b1 == b0 + 1) "first build of a new option set does not build exactly once"
+  check (b2 == b1) "a cached program was built again"
+  -- failures are IO errors: a missing macro (`#error` in the source), a bad option, an unknown source
+  failsWith (OpenCL.buildProgram "fill" "") "ELEM_BYTES" "build without ELEM_BYTES"
+  failsWith (OpenCL.buildProgram "fill" "-DELEM_BYTES=") "CL_BUILD_PROGRAM_FAILURE" "build with an empty ELEM_BYTES"
+  failsWith (OpenCL.buildProgram "no_such_source" "") "no_such_source" "unknown source"
+
 def run : IO Unit := do
   testInit
   testCounters
+  testPrograms
   testSelection
   IO.println "OpenCLTests.Runtime: ok"
 

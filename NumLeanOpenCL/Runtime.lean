@@ -79,4 +79,19 @@ def withCounters {α : Type} (act : IO α) : IO (α × Counters) := do
 @[extern "numleanopencl_counters_debug_add"]
 opaque debugAddCounter (idx : UInt32) (n : UInt64) : IO Unit
 
+/-- The names of the embedded kernel sources (`opencl/<name>.cl`). -/
+@[extern "numleanopencl_program_names"]
+opaque programNames : IO (Array String)
+
+/-- Builds the embedded source `name` with the `-D` macros `options`, or finds it in the program
+cache. An unknown source or a build failure is an IO error with the OpenCL error name and the
+build log. Debug entry point: kernel calls build their programs themselves. -/
+@[extern "numleanopencl_build_program"]
+opaque buildProgram (name options : @& String) : IO Unit
+
+/-- The number of program builds since the process started (also failed ones). Not part of
+`Counters`: it is not reset, because the cache lives as long as the process. -/
+@[extern "numleanopencl_program_builds_get"]
+opaque programBuilds : IO Nat
+
 end NumLean.OpenCL
