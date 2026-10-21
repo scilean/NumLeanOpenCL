@@ -1,6 +1,7 @@
 import NumLean
 import NumLeanOpenCL
 import OpenCLTests.Runtime
+import OpenCLTests.CLBuffer
 
 open NumLean
 
@@ -24,5 +25,6 @@ def main (args : List String) : IO UInt32 := do
   -- NumLean links and runs on the host.
   let x : Float32^[3] := 1
   IO.println s!"host tensor: {x}"
-  let ok ← runGroup "Runtime" OpenCLTests.Runtime.run
-  return if ok then 0 else 1
+  let ok₁ ← runGroup "Runtime" OpenCLTests.Runtime.run
+  let ok₂ ← runGroup "CLBuffer" OpenCLTests.CLBuffer.run
+  return if ok₁ && ok₂ then 0 else 1

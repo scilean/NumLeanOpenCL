@@ -123,6 +123,53 @@ cl_int numleanopencl_launch(numleanopencl_kernel* k, cl_uint nargs, const numlea
                             cl_uint work_dim, const size_t* global, const size_t* local);
 
 // ---------------------------------------------------------------------------------------------
+// Buffers (plan rule 1): `CLBuffer K` at run time.
+// ---------------------------------------------------------------------------------------------
+
+// The payload of the buffer external object. An empty buffer has `mem == NULL` and `capacity ==
+// 0` (`clCreateBuffer` rejects size 0), so size-0 operations make no OpenCL call and do not
+// initialise OpenCL. Otherwise `count * elem_bytes <= capacity`, and `mem` holds `capacity` bytes.
+typedef struct {
+    cl_mem mem;
+    size_t elem_bytes;  // `n` of `ByteRepr K n`
+    size_t count;       // number of elements
+    size_t capacity;    // bytes allocated in `mem` (room for `push`/`append`)
+} numleanopencl_buffer;
+
+// The uniform view of a `CLBuffer K` argument, which is either the external object or (rule 1)
+// a host `ByteArray` (`Buffer K`): a leaked logical path, `default`, a host device scalar.
+typedef struct {
+    int is_host;          // the argument is a host `ByteArray`
+    size_t elem_bytes;
+    size_t count;         // host: byte size / elem_bytes (trailing bytes are not elements)
+    const uint8_t* host;  // host: the bytes; NULL otherwise
+    cl_mem mem;           // device: the buffer's memory (NULL when empty); host: NULL until
+                          // `numleanopencl_view_device_mem`
+    cl_mem temp;          // host: the temporary upload, released by `numleanopencl_view_release`
+} numleanopencl_view;
+
+// The element byte size `n` from the (borrowed) boxed `Nat` argument of an extern.
+size_t numleanopencl_elem_bytes(b_lean_obj_arg n);
+
+// The one place that tells a host `ByteArray` (`lean_is_sarray`) from the buffer external object
+// (`lean_is_external`). `n` and `x` are borrowed. Anything else is an internal panic.
+void numleanopencl_view_of(b_lean_obj_arg n, b_lean_obj_arg x, numleanopencl_view* v);
+
+// The device memory of a view: the buffer's own `cl_mem`, or for a host view a temporary device
+// buffer with the `count * elem_bytes` element bytes (counted as an allocation and as bytes up,
+// no sync). NULL with `CL_SUCCESS` when the view is empty. Release with `numleanopencl_view_release`.
+cl_int numleanopencl_view_device_mem(numleanopencl_view* v, cl_mem* out);
+// Releases the temporary of a host view (safe with pending commands that use it).
+void numleanopencl_view_release(numleanopencl_view* v);
+
+// `clCreateBuffer` in the process context (init must have succeeded); counts one allocation on
+// success, returns NULL with `*err` set on failure. `bytes > 0`.
+cl_mem numleanopencl_alloc(size_t bytes, cl_mem_flags flags, void* host_ptr, cl_int* err);
+
+// A new buffer external object owning `mem` (which may be NULL only when `capacity == 0`).
+lean_obj_res numleanopencl_buffer_box(cl_mem mem, size_t elem_bytes, size_t count, size_t capacity);
+
+// ---------------------------------------------------------------------------------------------
 // Counters (plan rule 9). Process-wide, atomic, relaxed.
 // ---------------------------------------------------------------------------------------------
 

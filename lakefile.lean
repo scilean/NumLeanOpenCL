@@ -71,6 +71,14 @@ lean_lib NumLeanOpenCL.Runtime where
   precompileModules := true
   moreLinkLibs := #[libNumLeanOpenCLNative]
 
+/-- `CLBuffer K` and its operations: externs, precompiled like `NumLeanOpenCL.Runtime`. Precompiling
+a module that imports NumLean links NumLean's library shared lib (`libNumLean_NumLean.so`) for
+`--load-dynlib`; it only links the existing module objects. -/
+lean_lib NumLeanOpenCL.Data.CLBuffer where
+  globs := #[.andSubmodules `NumLeanOpenCL.Data.CLBuffer]
+  precompileModules := true
+  moreLinkLibs := #[libNumLeanOpenCLNative]
+
 /-- The test modules. Not `Tests.*`: NumLean has `Tests` libraries, which capture that prefix. -/
 lean_lib OpenCLTests where
   srcDir := "Tests"

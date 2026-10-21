@@ -185,7 +185,7 @@ added later).
   `unsafeCast` or `opaque` types without laws.
 - `NumLeanOpenCL/Data/CLBuffer/` (names may be adjusted): `CLBuffer K` for every `ByteRepr K n`
   with `NeZero n`, and the operations:
-  - `ofBuffer`: upload, one `clEnqueueWriteBuffer`.
+  - `ofBuffer`: upload (`clCreateBuffer` with `CL_MEM_COPY_HOST_PTR`, see "Settled"; no blocking write).
   - `toBuffer`: download, blocking, counts one sync.
   - `size` from the external object's metadata, no sync.
   - `replicate` on the device: a fill kernel from a host value, and from a device scalar once
@@ -344,6 +344,69 @@ touch the including `.c` files when the header changes), Lean side `NumLeanOpenC
   `programOptions` (a new source without an entry fails the test), checks that building the same
   (name, options) three times builds once, and that a missing macro, an empty macro value and an
   unknown source are IO errors that name the problem.
+
+#### `CLBuffer K`: external class, `ofBuffer`, `toBuffer`, `size` (2026-10-21)
+
+`c/numleanopencl_buffer.c` (declarations in `c/numleanopencl.h`), Lean side
+`NumLeanOpenCL/Data/CLBuffer/Basic.lean` (aggregator `NumLeanOpenCL/Data/CLBuffer.lean`).
+
+- **External object.** One external class, registered on first use (`pthread_once`). The payload
+  is `numleanopencl_buffer { cl_mem mem; size_t elem_bytes; size_t count; size_t capacity; }`
+  (capacity in bytes, `count * elem_bytes <= capacity`, room for later `push`/`append`). An empty
+  buffer has `mem == NULL`, capacity 0: `clCreateBuffer` rejects size 0, so size-0 operations make
+  no OpenCL call and do not initialise OpenCL. The finalizer calls `clReleaseMemObject` when `mem`
+  is non-NULL (safe with pending commands) and frees the payload; `foreach` is a no-op (the payload
+  holds no Lean objects).
+- **Views (rule 1).** `numleanopencl_view_of(n, x, &v)` is the only place that tests
+  `lean_is_sarray` / `lean_is_external` (and the class); anything else is an internal panic, and
+  an element size different from `n` too. A host `ByteArray` has count = byte size / n (trailing
+  bytes are not elements). `numleanopencl_view_device_mem` gives the device memory; for a host view
+  it uploads a temporary (counted as one allocation and the bytes up, no sync), released by
+  `numleanopencl_view_release` (safe with pending commands). `numleanopencl_alloc` is the
+  `clCreateBuffer` that counts allocations; `numleanopencl_buffer_box` makes the object.
+- **Uploads use `CL_MEM_COPY_HOST_PTR`**, not `clEnqueueWriteBuffer`: the bytes are copied while
+  `clCreateBuffer` runs, outside the queue, so no Lean memory is read after the extern returns and
+  there is no blocking write (which in the in-order queue would wait for all earlier commands: a
+  hidden sync). A non-blocking write would need a staging copy kept alive until it completes.
+- **Counts.** `ofBuffer`: 0 syncs, `size * n` bytes up (trailing bytes not uploaded), 1
+  allocation; size 0: nothing (an empty object, no init). `toBuffer`: a blocking
+  `clEnqueueReadBuffer` into a fresh `ByteArray` of `size * n` bytes, 1 sync and the bytes down;
+  **size 0: no sync, no bytes, no OpenCL call**; a host `ByteArray` is returned as it is (no sync,
+  no copy). `size`: from the metadata (or byte size / n of a host view), nothing counted, no init.
+- **Failures.** `ofBuffer` panics (init failure or `clCreateBuffer` error) and returns `b` itself:
+  the host view, which is the same logical value. `toBuffer` panics on a read error and returns a
+  zeroed array of the right size.
+- **Lean.** `structure CLBuffer (K) {n} [ByteRepr K n] [NeZero n] where private ofModel :: private
+  model : Buffer K`. `ofBuffer`, `toBuffer`, `size` are `@[extern]` with the binders
+  `{n : @& Nat} [inst : @& ByteRepr K n] [NeZero n]` and `@&` buffer arguments. Laws (`@[simp]`
+  except the injectivity ones): `toBuffer_ofBuffer`, `ofBuffer_toBuffer`, `size_ofBuffer`,
+  `size_toBuffer`, `toBuffer_injective`, `ofBuffer_injective`, `@[ext] ext`. Under the module
+  system the extern bodies are not exposed, so the laws are proved `by rfl` (the term `rfl` on an
+  exported `@[simp]` theorem is rejected as "not a definitional equality"). No `Inhabited`
+  instance (not needed yet; it would come from an extern such as `CLBuffer.empty`).
+- **Lakefile.** `lean_lib NumLeanOpenCL.Data.CLBuffer` (globs `.andSubmodules`, precompiled,
+  `moreLinkLibs := #[libNumLeanOpenCLNative]`). Precompiling a module that imports NumLean makes
+  Lake build `NumLean:shared` (`libNumLean_NumLean.so`, for `--load-dynlib`), and through it the
+  shared libs of every library NumLean imports. Checked: it only **links** (the build log shows
+  `Built NumLean:shared (180ms)` and no compile job): all NumLean `.c.o.export` objects and the
+  dependency shared libs (`libmathlib_Mathlib.so`, Batteries, Aesop, Qq, ...) already exist in
+  `.lake/packages`. `#eval (CLBuffer.ofBuffer b).toBuffer.toArray` and `.size` work under
+  `lake lean` on a scratch file outside the repository.
+- **Generated C** (`.lake/build/ir/NumLeanOpenCL/Data/CLBuffer/Basic.c`): the module has only the
+  `_boxed` wrappers, e.g.
+  ```c
+  v_res_11_ = numleanopencl_buffer_of_buffer(v_n_7_, v_inst_8_, v_b_10_);
+  lean_dec(v_b_10_); lean_dec_ref(v_inst_8_); lean_dec(v_n_7_);
+  ```
+  and no code for `model`/`ofModel` or the logical bodies. Callers (`.lake/build/ir/OpenCLTests/
+  CLBuffer.c`) call `numleanopencl_buffer_of_buffer/to_buffer/size(n, inst, x)` directly.
+- **Tests** (`Tests/OpenCLTests/CLBuffer.lean`, module `OpenCLTests.CLBuffer`): `Float32` round
+  trips at sizes 0, 1, 1000, also with 3 trailing bytes, compared bitwise through `toArray`; the
+  exact counter deltas of `ofBuffer`, `size` and `toBuffer` (twice); and `debugHostView` (the
+  test-side extern `numleanopencl_debug_host_view`, which returns its `ByteArray`): `size` and
+  `toBuffer` agree with the host buffer and change no counter. The pure calls are made through
+  `inside f a` (`a` read back from an `IO.Ref` inside the action), so the compiler cannot evaluate
+  them outside `OpenCL.withCounters` or extract them as closed terms.
 
 Exit criterion: the probe result and the generated-C findings are recorded here. `lake build` and
 `lake test` are green with no `sorry`/axioms. Every `CLBuffer` function that runs is an extern or
