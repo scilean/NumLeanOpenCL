@@ -3,12 +3,15 @@
  "packagesDir": ".lake/packages",
  "packages": [
   {
-   "type": "path",
+   "url": "git@github.com:scilean/NumLean.git",
+   "type": "git",
+   "subDir": null,
    "scope": "",
+   "rev": "2be7e9cdfd887a811f348a308843fb7e91cf9792",
    "name": "NumLean",
    "manifestFile": "lake-manifest.json",
+   "inputRev": "2be7e9cdfd887a811f348a308843fb7e91cf9792",
    "inherited": false,
-   "dir": "../NumLean",
    "configFile": "lakefile.lean"
   },
   {

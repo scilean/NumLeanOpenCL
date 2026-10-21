@@ -7,11 +7,11 @@ package NumLeanOpenCL where
     ⟨`backward.do.legacy, false⟩
   ]
 
-require NumLean from "../NumLean"
+require NumLean from git "git@github.com:scilean/NumLean.git" @ "2be7e9cdfd887a811f348a308843fb7e91cf9792"
 
-/-- NumLean's native library (`../NumLean/c`), needed by executables that use NumLean's externs. -/
+/-- NumLean's native library (built in `.lake/packages/NumLean`), needed by executables that use NumLean's externs. -/
 def numLeanNativeLinkArgs : Array String :=
-  let dir := (__dir__ / ".." / "NumLean" / ".lake" / "build" / "lib").toString
+  let dir := (__dir__ / ".lake" / "packages" / "NumLean" / ".lake" / "build" / "lib").toString
   #[s!"-L{dir}", "-lNumLeanNative", s!"-Wl,-rpath,{dir}"]
 
 /-- The OpenCL runtime and kernels: every `c/*.c`, linked against the system `libOpenCL`. -/
