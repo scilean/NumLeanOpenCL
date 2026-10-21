@@ -485,6 +485,40 @@ lib), C in `c/numleanopencl_buffer.c`, helper `numleanopencl_fill` in `c/numlean
   allocation per shared push/pop); host views; NaN and -0 through push. Exclusivity in the tests: the
   buffer lives in an `IO.Ref` updated by `modify` (take + set), so each call owns the only reference.
 
+#### `append` and `extract` (2026-10-21)
+
+`NumLeanOpenCL/Data/CLBuffer/Copy.lean`, C in `c/numleanopencl_buffer.c`
+(`numleanopencl_buffer_append`, `numleanopencl_buffer_extract`). Both are `@[extern]`.
+
+- **`append (xs : CLBuffer K) (ys : @& CLBuffer K)`** (`xs` owned):
+  - `ys` empty: returns `xs`; `xs` empty: returns `ys` itself (the object is shared, so it is never
+    mutated in place; a later in-place op on the result copies while `ys` lives). No OpenCL call.
+  - `xs` an exclusive buffer object, `xs != ys`, and `(|xs| + |ys|) * n <= capacity`: `ys` is copied
+    behind `xs` with `clEnqueueCopyBuffer` (a host-view `ys`: a staged write, `|ys| * n` bytes up),
+    the count is bumped, the same object is returned: 0 allocations.
+  - Otherwise 1 allocation of `max(|xs| + |ys|, 2 * |xs| + 1)` elements (the growth policy of
+    `push`: a push is the case `|ys| = 1`), then one copy per operand (host views: staged writes).
+    `append xs xs` takes this path because `xs` is shared (and the code also checks the pointers),
+    and no copy ever has the same source and destination `cl_mem`, so no copy overlaps.
+- **`extract (xs : @& CLBuffer K) (start stop : @& Nat)`**: as `Array.extract` (`stop` clamped,
+  empty when `start >= min stop size`; a `Nat` that is not a scalar counts as larger than any size).
+  Empty result: an empty object, no OpenCL call. Otherwise 1 allocation of exactly the result and
+  one device copy (a host-view source: one allocation that uploads the range), 0 syncs, 0 launches.
+  It never returns `xs` itself, also for the full range.
+- Laws: `size_append`, `toBuffer_append`, `size_extract`, `toArray_toBuffer_extract` (from
+  `Buffer.toArray_ofFn` and `Array.getElem_extract`). The logical body of `extract` is
+  `Buffer.ofFn` over `Buffer.get`, because NumLean has no `Buffer.extract`: recorded with a suggested
+  API in `NUMLEAN_GAPS.md`.
+- Tests (`OpenCLTests.CLBuffer`, for `Float32`, `Float32 × Int8`, `Complex32`, `UInt8`): `append` on
+  sizes (0,0), (0,5), (5,0), (1,1), (5,7), (1000,1000), (3,1) with every device/host-view
+  combination of operands (result against `Buffer.append`, 0 syncs, 1 allocation and nothing for an
+  empty operand, both inputs unchanged), `append xs xs`, in-place `append` into a buffer with spare
+  capacity made by `push` (0 allocations, then an overflowing append: 1 allocation, then the
+  capacity `2 * 7 + 1` is used in place, also from a host view), a shared buffer with spare room
+  (original unchanged); `extract` for sizes 0, 1, 10, 1000 and the edge cases `start >= stop`,
+  `stop > size`, `start > size`, `2^70` bounds, from a device buffer and a host view, against
+  `Array.extract`. Disabling the in-place condition in C makes the in-place test fail.
+
 Exit criterion: the probe result and the generated-C findings are recorded here. `lake build` and
 `lake test` are green with no `sorry`/axioms. Every `CLBuffer` function that runs is an extern or
 `implemented_by` (reviewer: grep the module for definitions without either).

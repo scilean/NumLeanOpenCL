@@ -9,7 +9,9 @@ Round trips `Buffer Float32 → CLBuffer Float32 → Buffer Float32`, the exact 
 (plan rule 1); `uninit` and `replicate` for every element size class (1, 2, 4, 8, 16 bytes, a
 padded product, and a 12-byte product for the byte loop), with the counters and the exclusive
 in-place path of `replicateInto`; `push` and `pop`: in-place reuse when exclusive (allocation counts
-against the growth policy), copy-on-write when shared, and host views.
+against the growth policy), copy-on-write when shared, and host views; `append` and `extract`
+against `Buffer.append` and `Array.extract` (edge cases, byte-exact data, counters, in-place
+`append`, copy-on-write, host views).
 -/
 
 open NumLean
@@ -295,6 +297,126 @@ def runPushPop : IO Unit := do
   check (xs.toBuffer.toArray.map Float32.toBits == #[(1.0 : Float32).toBits, nanBits, 0x80000000])
     "NaN or -0 changed by push"
 
+def arr {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] (mk : Nat → K) (size off : Nat) : Buffer K :=
+  Buffer.ofArray ((Array.range size).map fun i => mk (off + i))
+
+def lost : IO Unit := throw (IO.userError "OpenCLTests.CLBuffer: the buffer was lost")
+
+/-- `append` on every combination of device and host-view operands: the result, no sync, and the
+inputs unchanged (the operands stay in use afterwards, so `xs` is shared). -/
+def appendTest {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] (label : String) (mk : Nat → K) :
+    IO Unit := do
+  for (a, b) in [(0, 0), (0, 5), (5, 0), (1, 1), (5, 7), (1000, 1000), (3, 1)] do
+    let xb := arr mk a 0
+    let yb := arr mk b 100
+    let expected := xb.append yb
+    for hx in [false, true] do
+      for hy in [false, true] do
+        let xs : CLBuffer K ← if hx then inside debugHostView xb else inside CLBuffer.ofBuffer xb
+        let ys : CLBuffer K ← if hy then inside debugHostView yb else inside CLBuffer.ofBuffer yb
+        let tag := s!"{label} {a}+{b} hostX={hx} hostY={hy}"
+        let (c, d) ← OpenCL.withCounters (inside (fun p : CLBuffer K × CLBuffer K => p.1.append p.2) (xs, ys))
+        check (d.hostSyncs == 0 && d.kernelLaunches == 0) s!"{tag}: append counters {repr d}"
+        if a == 0 || b == 0 then
+          check (d == {}) s!"{tag}: an empty operand made OpenCL calls {repr d}"
+        else
+          check (d.allocations == 1) s!"{tag}: append counters {repr d}"
+        check (c.size == a + b) s!"{tag}: size {c.size}"
+        check (sameElems c.toBuffer expected) s!"{tag}: append differs from Buffer.append"
+        check (xs.size == a && sameElems xs.toBuffer xb) s!"{tag}: append changed xs"
+        check (ys.size == b && sameElems ys.toBuffer yb) s!"{tag}: append changed ys"
+  -- `append xs xs`
+  for a in [0, 1, 6, 1000] do
+    let xb := arr mk a 0
+    let xs := CLBuffer.ofBuffer xb
+    let (c, d) ← OpenCL.withCounters (inside (fun xs => xs.append xs) xs)
+    check (d.hostSyncs == 0 && d.kernelLaunches == 0 && d.allocations == (if a == 0 then 0 else 1))
+      s!"{label}: append xs xs ({a}) counters {repr d}"
+    check (sameElems c.toBuffer (xb.append xb)) s!"{label}: append xs xs ({a}) result"
+    check (sameElems xs.toBuffer xb) s!"{label}: append xs xs ({a}) changed xs"
+
+/-- `append` into an exclusive buffer with spare capacity (made by `push`) is in place. -/
+def appendInPlaceTest {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] (label : String)
+    (mk : Nat → K) : IO Unit := do
+  -- five pushes from empty: capacity 7
+  let r ← IO.mkRef (some (CLBuffer.ofBuffer (Buffer.ofArray (#[] : Array K))))
+  for i in [0:5] do
+    r.modify fun o => o.map fun xs => xs.push (mk i)
+  let mut expected := arr mk 5 0
+  -- a device operand fits: 0 allocations, nothing else
+  let yb := arr mk 2 100
+  let ys := CLBuffer.ofBuffer yb
+  let ((), d) ← OpenCL.withCounters do
+    r.modify fun o => o.map fun xs => xs.append ys
+  check (d == {}) s!"{label}: in-place append counters {repr d}"
+  expected := expected.append yb
+  let some xs ← r.get | lost
+  check (xs.size == 7 && sameElems xs.toBuffer expected) s!"{label}: in-place append result"
+  check (sameElems ys.toBuffer yb) s!"{label}: in-place append changed ys"
+  -- the capacity is 7: one more element does not fit and allocates `max total (2 * 7 + 1)`
+  let zb := arr mk 1 200
+  let zs ← inside debugHostView zb
+  let ((), d) ← OpenCL.withCounters do
+    r.modify fun o => o.map fun xs => xs.append zs
+  check (d == { allocations := 1, bytesUp := n }) s!"{label}: overflowing append counters {repr d}"
+  expected := expected.append zb
+  let some xs ← r.get | lost
+  check (xs.size == 8 && sameElems xs.toBuffer expected) s!"{label}: overflowing append result"
+  -- the new capacity is 15: seven more fit in place, from a host view (bytes up, no allocation)
+  let wb := arr mk 7 300
+  let ws ← inside debugHostView wb
+  let ((), d) ← OpenCL.withCounters do
+    r.modify fun o => o.map fun xs => xs.append ws
+  check (d == { bytesUp := 7 * n }) s!"{label}: host-view in-place append counters {repr d}"
+  expected := expected.append wb
+  let some xs ← r.get | lost
+  check (xs.size == 15 && sameElems xs.toBuffer expected) s!"{label}: host-view in-place append result"
+  -- a shared buffer with room is not written: the append allocates and the original is unchanged
+  let r2 ← IO.mkRef (some (CLBuffer.ofBuffer (Buffer.ofArray (#[] : Array K))))
+  for i in [0:5] do
+    r2.modify fun o => o.map fun xs => xs.push (mk i)
+  let some x5 ← r2.get | lost
+  let (c, d) ← OpenCL.withCounters (inside (fun xs => xs.append ys) x5)
+  check (d == { allocations := 1 }) s!"{label}: shared append counters {repr d}"
+  check (sameElems c.toBuffer ((arr mk 5 0).append yb)) s!"{label}: shared append result"
+  check (x5.size == 5 && sameElems x5.toBuffer (arr mk 5 0)) s!"{label}: shared append changed xs"
+
+/-- `extract` against `Array.extract`: edge cases, counters, and a host view. -/
+def extractTest {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] (label : String) (mk : Nat → K) :
+    IO Unit := do
+  let big := 2 ^ 70
+  for m in [0, 1, 10, 1000] do
+    let b := arr mk m 0
+    let xs := CLBuffer.ofBuffer b
+    let hv : CLBuffer K ← inside debugHostView b
+    let cases : List (Nat × Nat) :=
+      [(0, m), (0, 0), (m, m), (1, m), (m / 2, m / 2 + 3), (7, 3), (0, m + 100), (m + 1, m + 5),
+       (3, 5), (0, big), (big, big + 1), (2, big)]
+    for (s, e) in cases do
+      let tag := s!"{label} size {m} extract {s} {e}"
+      let expected := Buffer.ofArray (b.toArray.extract s e)
+      for host in [false, true] do
+        let src := if host then hv else xs
+        let (c, d) ← OpenCL.withCounters (inside (fun p : CLBuffer K × Nat × Nat => p.1.extract p.2.1 p.2.2) (src, s, e))
+        let len := min e m - s
+        check (d.hostSyncs == 0 && d.kernelLaunches == 0) s!"{tag}: counters {repr d}"
+        check (d.allocations == (if len == 0 then 0 else 1)) s!"{tag} host={host}: allocations {repr d}"
+        check (c.size == len) s!"{tag}: size {c.size}, expected {len}"
+        check (sameElems c.toBuffer expected) s!"{tag} host={host}: extract differs from Array.extract"
+      check (xs.size == m && sameElems xs.toBuffer b) s!"{tag}: extract changed its source"
+
+def copyAll {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] (label : String) (mk : Nat → K) :
+    IO Unit := do
+  appendTest label mk
+  appendInPlaceTest label mk
+  extractTest label mk
+
+def runCopy : IO Unit := do
+  copyAll "Float32 (4)" fun i => Float32.ofNat i * 0.5 - 3.0
+  copyAll "Float32 × Int8 (8, padded)" fun i => (Float32.ofNat i, (Int8.ofNat i))
+  copyAll "Complex32 (8)" fun i => (⟨Float32.ofNat i, Float32.ofNat i + 0.25⟩ : Complex32)
+  copyAll "UInt8 (1)" fun i => i.toUInt8
+
 def run : IO Unit := do
   for m in [0, 1, 1000] do
     let a := floats m
@@ -305,6 +427,7 @@ def run : IO Unit := do
     hostView s!"size {m} + 3 bytes" (Buffer.ofByteArray (bytesWithTrailing a 3))
   runReplicate
   runPushPop
+  runCopy
   IO.println "OpenCLTests.CLBuffer: ok"
 
 end OpenCLTests.CLBuffer

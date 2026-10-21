@@ -426,3 +426,105 @@ LEAN_EXPORT lean_obj_res numleanopencl_buffer_pop(b_lean_obj_arg n, b_lean_obj_a
     lean_dec(xs);
     return numleanopencl_buffer_box(mem, eb, count - 1, bytes);
 }
+
+// ---------------------------------------------------------------------------------------------
+// `append`, `extract`
+// ---------------------------------------------------------------------------------------------
+
+static cl_int copy_range(cl_mem src, size_t src_off, cl_mem dst, size_t dst_off, size_t bytes) {
+    return clEnqueueCopyBuffer(numleanopencl_queue(), src, dst, src_off, dst_off, bytes, 0, NULL, NULL);
+}
+
+// Writes the elements of `v` (`count * elem_bytes` bytes) to `dst` at byte offset `dst_off`: a
+// device copy for a buffer object, a staged non-blocking write for a host view.
+static cl_int place_view(const numleanopencl_view* v, cl_mem dst, size_t dst_off) {
+    size_t bytes = v->count * v->elem_bytes;
+    if (v->is_host) return numleanopencl_write_staged(dst, dst_off, v->host, bytes);
+    return copy_range(v->mem, 0, dst, dst_off, bytes);
+}
+
+// `CLBuffer.append (xs : CLBuffer K) (ys : @& CLBuffer K) : CLBuffer K`. `xs` is owned.
+// * `ys` empty: `xs`; `xs` empty: `ys` itself (shared, so never mutated in place): no OpenCL call.
+// * `xs` an exclusive buffer object other than `ys` whose capacity holds both: `ys` is copied
+//   behind it on the device (a host view: a staged write), the count is bumped and `xs` returned:
+//   no allocation.
+// * Otherwise a new buffer of `max(total, 2 * |xs| + 1)` elements (the policy of `push`: a push is
+//   the case `|ys| = 1`) is allocated and both operands are placed in it (device copies, staged
+//   writes for host views): 1 allocation, no sync. `append xs xs` takes this path, since `xs` is
+//   shared. No copy has overlapping ranges: source and destination are different `cl_mem`s.
+// On failure it panics and returns `xs`.
+LEAN_EXPORT lean_obj_res numleanopencl_buffer_append(b_lean_obj_arg n, b_lean_obj_arg inst,
+                                                     lean_obj_arg xs, b_lean_obj_arg ys) {
+    (void)inst;
+    numleanopencl_view vx, vy;
+    numleanopencl_view_of(n, xs, &vx);
+    numleanopencl_view_of(n, ys, &vy);
+    size_t eb = vx.elem_bytes;
+    size_t cx = vx.count, cy = vy.count;
+    if (cy == 0) return xs;
+    if (cx == 0) {
+        lean_dec(xs);
+        lean_inc(ys);
+        return ys;
+    }
+    if (cx > SIZE_MAX - cy) lean_internal_panic_out_of_memory();
+    size_t total = cx + cy;
+    cl_int e;
+    if (!vx.is_host && xs != ys && lean_is_exclusive(xs)) {
+        numleanopencl_buffer* b = (numleanopencl_buffer*)lean_get_external_data(xs);
+        if (total <= SIZE_MAX / eb && total * eb <= b->capacity) {
+            e = place_view(&vy, b->mem, cx * eb);
+            if (e != CL_SUCCESS) return numleanopencl_panic_cl(xs, "append copy", e);
+            b->count = total;
+            return xs;
+        }
+    }
+    if (!numleanopencl_ensure_init()) return numleanopencl_panic_init(xs);
+    size_t cap = grown_capacity(cx);
+    if (cap < total) cap = total;
+    if (cap > SIZE_MAX / eb) lean_internal_panic_out_of_memory();
+    size_t cap_bytes = cap * eb;
+    cl_mem mem = numleanopencl_alloc(cap_bytes, CL_MEM_READ_WRITE, NULL, &e);
+    if (!mem) return numleanopencl_panic_cl(xs, "clCreateBuffer", e);
+    if ((e = place_view(&vx, mem, 0)) != CL_SUCCESS || (e = place_view(&vy, mem, cx * eb)) != CL_SUCCESS) {
+        clReleaseMemObject(mem);
+        return numleanopencl_panic_cl(xs, "append copy", e);
+    }
+    lean_dec(xs);
+    return numleanopencl_buffer_box(mem, eb, total, cap_bytes);
+}
+
+// `CLBuffer.extract (xs : @& CLBuffer K) (start stop : @& Nat) : CLBuffer K`, as `Array.extract`:
+// `stop` is clamped to the size; the result is empty (no OpenCL call) when `start >= min stop size`.
+// Otherwise one allocation of exactly the result and one copy (a host view: one allocation that
+// uploads the range), no sync.
+LEAN_EXPORT lean_obj_res numleanopencl_buffer_extract(b_lean_obj_arg n, b_lean_obj_arg inst, b_lean_obj_arg xs,
+                                                      b_lean_obj_arg start, b_lean_obj_arg stop) {
+    (void)inst;
+    numleanopencl_view v;
+    numleanopencl_view_of(n, xs, &v);
+    size_t eb = v.elem_bytes;
+    size_t count = v.count;
+    // A `Nat` that is not a scalar is larger than any size.
+    size_t s = lean_is_scalar(start) ? lean_unbox(start) : SIZE_MAX;
+    size_t t = lean_is_scalar(stop) ? lean_unbox(stop) : SIZE_MAX;
+    if (t > count) t = count;
+    if (s >= t) return numleanopencl_buffer_box(NULL, eb, 0, 0);
+    size_t len = t - s;
+    size_t bytes = len * eb;
+    if (!numleanopencl_ensure_init()) return numleanopencl_panic_init(host_default());
+    cl_int e;
+    cl_mem mem;
+    if (v.is_host) {
+        mem = numleanopencl_alloc(bytes, CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR, (void*)(v.host + s * eb), &e);
+        if (mem) numleanopencl_count_bytes_up(bytes);
+    } else {
+        mem = numleanopencl_alloc(bytes, CL_MEM_READ_WRITE, NULL, &e);
+        if (mem && (e = copy_range(v.mem, s * eb, mem, 0, bytes)) != CL_SUCCESS) {
+            clReleaseMemObject(mem);
+            return numleanopencl_panic_cl(host_default(), "clEnqueueCopyBuffer", e);
+        }
+    }
+    if (!mem) return numleanopencl_panic_cl(host_default(), "clCreateBuffer", e);
+    return numleanopencl_buffer_box(mem, eb, len, bytes);
+}
