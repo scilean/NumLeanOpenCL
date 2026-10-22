@@ -607,7 +607,7 @@ Exit criterion: the probe result and the generated-C findings are recorded here.
 `lake test` are green with no `sorry`/axioms. Every `CLBuffer` function that runs is an extern or
 `implemented_by` (reviewer: grep the module for definitions without either).
 
-## Phase 2: Device scalars and the `CL` gadget
+## Phase 2: Device scalars and the `CL` gadget [done]
 
 - `OpenCLType` and `abbrev CL` (rule 2). Device scalars `CLFloat32` and `CLComplex32` as one-element
   buffers. Instances `OpenCLType Float32 CLFloat32` etc., and
@@ -988,6 +988,108 @@ allocation and 1 launch, 0 syncs, 0 bytes up; nothing for `m = 0`.
   match the host (0 launches on host scalars, one launch per operation with a pending operand, 0
   bytes up, 0 syncs); `le`/`lt` cost one sync (8 bytes down) per pending operand and none on host
   operands.
+
+#### Phase 2 closing summary (2026-10-23)
+
+**API as built** (namespace `NumLean`, modules `NumLeanOpenCL.Data.Scalar.*`, precompiled in the lib
+`NumLeanOpenCL.Data.Scalar`; C in `c/numleanopencl_scalar.c`, kernels in `opencl/scalar.cl`):
+
+| module | contents |
+|---|---|
+| `Scalar/Basic` | `class OpenCLType K KCL`, `abbrev CL`; `structure CLFloat32`/`CLComplex32` (private `ofModel`, `model`, `tag`); externs `toDevice`, `toHost`, `ofElem` (both types); `Inhabited`, `OpenCLType` instances, `ext`, injectivity, `toHost_*`; host-data instances `LT LE Decidable BEq ToString Repr`; literals `OfNat OfScientific Zero One` |
+| `Scalar/Float32` | `isHost`, `devUnop`, `devBinop` (externs); dispatching defs (`@[implemented_by *Impl]`) `add sub mul div neg inv abs sqrt exp log sin cos tan sinh cosh tanh asin acos atan asinh acosh atanh exp2 log2 log10 cbrt floor ceil round carg pow atan2 max min`; `Add Sub Mul Div Neg Inv`; `toHost_*` |
+| `Scalar/Float32Algebra` | casts, `AddGroupOps GroupOps FieldOps Star RNorm RCOps ROps`, `NatPow`, `Pow Int`, `Axpy`, `SMul Float32` |
+| `Scalar/Complex32` | `devUnop devBinop devToReal devMake devOfReal devRsmul devNpow devZpow`; dispatching defs `add sub mul div neg inv star make re im rsmul algebraMap npow zpow`; `Add Sub Mul Div Neg Inv Star` |
+| `Scalar/Complex32Functions` | `abs arg log exp sqrt sin cos tan sinh cosh tanh pow` (dispatching) |
+| `Scalar/Complex32Algebra` | casts, `AddGroupOps GroupOps FieldOps RNorm RCOps ComplexPairOps`, both `Axpy`, `SMul Float32`, `SMul Complex32` |
+| `Scalar/Replicate` | `CLFloat32.replicate`, `CLComplex32.replicate` (externs; `toBuffer_replicate`, `size_replicate`) |
+
+Runtime (the C side): `numleanopencl_scalar_{host,is_host,read,of_elem,set_args,apply,unop,binop,replicate}`;
+the kernel `scalar.cl` is built per scalar type (`-DT=float -DR=float -DIS_COMPLEX=0`, `-DT=float2
+-DR=float -DIS_COMPLEX=1`).
+
+**What each operation counts** (`OpenCL.Counters`; "alloc" = `allocations`; none of them uploads):
+
+| operation | counted |
+|---|---|
+| op, all operands host (arithmetic, functions, casts, `npow`, `rsmul`, ...) | nothing: the host op runs |
+| op with a pending operand | 1 launch, 1 alloc, 0 syncs |
+| the same, with an exclusive pending operand of the result's size (the first, else the second) | 1 launch, 0 alloc: the result overwrites it in place (a shared, host or persistent operand is never written) |
+| `abs`, `arg`, `re`, `im` of a complex; `make`, `algebraMap` | 1 launch, 1 alloc (the result's element size differs: never in place) |
+| host factor of `nsmul zsmul nnqsmul qsmul •`, `npow`, `zpow` | a kernel argument by value: the cost of the op above |
+| `toHost` of a host scalar | nothing |
+| `toHost` of a pending scalar | 1 sync, 4 or 8 bytes down, 1 scalar transfer; never memoized |
+| `<`, `≤`, `==`, `isNaN`, `isFinite`, `isInf`, `floorInt`, `cellIndex`, `toString`, `repr` | nothing on host operands; one `toHost` per pending operand |
+| literals, casts, `toDevice`, `Inhabited` | nothing (host scalars) |
+| `ofElem xs i` | device buffer: 1 alloc and one copy, 0 syncs, 0 launches; host view: nothing |
+| `replicate m x` | 1 alloc, 1 launch, 0 syncs, 0 bytes up for a host or a pending `x`; nothing for `m = 0` |
+
+**Classes from "Settled in Phase 2", (b), instantiated** (all found through `CL Float32` and `CL
+Complex32`; `example`s in `Tests/OpenCLTests/ScalarAlgebra.lean` and `Scalar.lean`):
+- `CLFloat32`, `Scalar/Float32Algebra.lean`: `ROps` with its parents `FieldOps` (so `RingOps`,
+  `GroupOps`, casts, `OfScientific`), `RCOps CLFloat32 CLFloat32` (so `NormedFieldOps`, `RNorm`,
+  `NormedAlgebraOps`), `Star`, `BEq` (`Basic`), `Axpy CLFloat32 CLFloat32`, `OfNat`, `Inhabited`,
+  `ToString`, `Repr`, `LT`/`LE` with decidability (`Basic`), `SMul Float32 CLFloat32`.
+- `CLComplex32`, `Scalar/Complex32Algebra.lean`: `RCOps CLFloat32 CLComplex32` (so `FieldOps`,
+  `RNorm CLComplex32 CLFloat32`, `NormedAlgebraOps CLFloat32 CLComplex32`, `Star`), `BEq` (`Basic`),
+  `ComplexPairOps`, `Axpy CLComplex32 CLComplex32`, `Axpy CLFloat32 CLComplex32`, `SMul Float32
+  CLComplex32`, `SMul Complex32 CLComplex32`, literals, `Inhabited`, `ToString`, `Repr` (`Basic`).
+- Not done, as planned: `ToReal`, `Lawful*`, `LawfulRounding*`, storage (Phase 3), `Inner Float32 Complex32`.
+
+**Tolerances** (the tests fail outside them; the tables are in the test modules, (h), (k), (m), (n)):
+real `+ - *` and negation 0 ulp (bit for bit), `/` 3 ulp; the elementary functions the OpenCL 3.0
+single-precision ulp bound plus 2 (sqrt, exp*, log* 5; sin, cos, sinh, cosh, asin, acos, asinh, acosh 6;
+tan, tanh, atan, atanh 7; cbrt 4; inv 5; pow 18; atan2 8); exact ops (`abs floor ceil round carg max min`)
+0. Complex: `add sub neg star re im make rsmul algebraMap` 0; `mul`, `npow` 1; `inv` 5; `div` and negative
+`zpow` normwise 1e-5; functions: abs 6, arg 8, log exp sqrt sin cos sinh cosh 16 ulp or 1e-6 of the
+result's size, tan tanh 32, pow 16 / 1e-5.
+
+**Bitwise report on the local Intel Iris Xe** (no correctly rounded divide/sqrt; mismatches are printed
+and never fail): bit-identical to the host for real `+ - *`, negation, `abs`, `cbrt`, `floor`, `ceil`,
+`carg`, `max`, `min`, and complex add, sub, mul, neg, star, re, im, make, rsmul, algebraMap, abs. Differ by
+at most 1 ulp: `/` (75 of 1200), sqrt, exp, log, sin, cos, sinh, tanh, asin, acos, atan, asinh, acosh,
+atanh, exp2, log2, log10, inv; at most 2 ulp: tan, cosh, pow (63 of 867), atan2 (336 of 867). Complex:
+inv 2 of 28 (1 ulp), div 57 of 1176, npow/zpow 3 of 154 (1 ulp); functions at most 3 ulp componentwise
+(exp, tanh), pow up to 5.2 ε of the result's size. The device returns `+0` for `sin(-0)`, `atan(-0)` and
+`round(-0)`. No result is outside its tolerance.
+
+**Findings worth keeping.**
+- A host `ByteArray` is the host state of a scalar and the buffer object the pending one, so
+  `toDevice`/literals/host ops never reach OpenCL, and the two states meet only in the C helpers.
+- Closed terms in a test: a call whose operands are all closed (`replicate 10 (toDevice 0.75)`) is
+  evaluated once by the compiler and the object is persistent, so a second run does not repeat its
+  device work and its counters differ. Test inputs come through `inside`.
+- `inside` keeps its argument in an `IO.Ref`, so it is shared and never reused in place; exclusive
+  operands are taken out of a ref with `modifyGet` (`inReuse`).
+- NumLean has no `ToString`/`Repr`/`Inhabited Complex32` and no general `OfNat Complex32 n`
+  (`NUMLEAN_GAPS.md`).
+- Under the module system, laws of externs are proved by `simp` with the `toHost_*` lemmas, not `rfl`.
+- Test counts: `lake test` runs the groups Runtime, CLBuffer, CLBufferMatrix, Scalar, ScalarOps,
+  ScalarAlgebra, ScalarComplex, ScalarPhase (and the Audit at build time).
+
+**Determinism and the phase's counts** (`Tests/OpenCLTests/ScalarPhase.lean`): a program mixing host
+and pending `CLFloat32`/`CLComplex32` (arithmetic, elementary functions, `make`/`re`/`im`/`rsmul`/`abs`,
+`npow`, `replicate` from a pending and a host scalar, comparisons) runs twice; the result bits and the
+counter deltas (34 launches, 20 syncs, 0 bytes up, 20 allocations) are identical, a hard check. The
+group "counts" asserts: chain of 10 host ops 0 launches/syncs/bytes up; `decide (a < tol)` on a host
+scalar 0 syncs; chain of 10 from a pending start 10 launches and 0 syncs; `toHost` 1 sync, twice 2;
+`decide (s < tol)` on a pending `s` 1 sync; and calls `ScalarOps.chainCounts`.
+
+**Audit** (`Tests/OpenCLTests/Audit.lean`): over `NumLeanOpenCL.Data.Scalar.*`, only the assumptions
+`propext`, `Classical.choice` and `Quot.sound` are used; no definition that is neither `@[extern]` nor
+`@[implemented_by]` uses `model`, `ofModel`, `tag`, `casesOn`/`rec`/..., a `match` on the structures or a
+projection of them; every `unsafe` def is an `implemented_by` target or its helper. It passes (the build
+of `tests` runs it). By grep, `model` and `ofModel` occur in `Scalar/*.lean` only in the structure
+declarations and the logical bodies of the externs `toHost`/`toDevice` (`Basic.lean`), and in docstrings;
+the proof-escape grep of the scalar modules and tests is empty, and there are no heartbeat overrides.
+
+**Exit criterion: met.** `example : CL Float32 = CLFloat32 := rfl` and `example : CL Complex32 =
+CLComplex32 := rfl` are in `Tests/OpenCLTests/Scalar.lean` (section `ExitCriterion`, with
+`inferInstance` for `Inhabited`, `OpenCLType`, `LT`, `LE`, `Decidable`, `BEq`, `ToString`, `Repr`,
+`OfNat`, `OfScientific`, `Zero`, `One` through `CL Float32`/`CL Complex32`); the class instances through
+`CL` (`ROps`, `RCOps`, `ComplexPairOps`, `Axpy`, `SMul`, ...) are in `Tests/OpenCLTests/ScalarAlgebra.lean`.
+The scalar classes needed by the tensor algebra are listed above and instantiated; `lake build
+NumLeanOpenCL tests` and `lake test` are green without new warnings.
 
 ## Phase 3: GPU tensors: `ArrayType`, flat representation, transfers
 

@@ -19,6 +19,24 @@ lake build
 lake test        # lists the OpenCL devices and runs the tests
 ```
 
+## Device scalars
+
+`CL K` is the device type of a host scalar `K` (`CL Float32 = CLFloat32`, `CL Complex32 = CLComplex32`);
+`toDevice`/`toHost` convert, and logically a device scalar is the host value. At run time it is in one
+of two states:
+
+- **host**: the value is known on the host. Literals, casts, `toDevice` and every operation whose
+  operands are all host give a host scalar: no kernel, no sync, no bytes up.
+- **pending**: the result of a device command (`ofElem` of a device buffer, or any operation with a
+  pending operand, which launches a one-work-item kernel). Nothing waits for it.
+
+Only observing a pending scalar syncs: `toHost`, comparisons, `==`, `isNaN`, `toString`, ... each cost
+one blocking read, counted, and never memoized (observing twice syncs twice). A scalar can be a kernel
+argument without a sync: `CLFloat32.replicate m x` fills a device buffer from a host or a pending `x`.
+The C runtime counts kernel launches, syncs, bytes up and down and allocations
+(`OpenCL.withCounters`); the tests assert exact counts. Details: `ai/notes/opencl_backend_plan.md`,
+"Phase 2 closing summary".
+
 ## Limitations
 
 - **Device float semantics are taken to be the host's.** The logical model of a device scalar is
