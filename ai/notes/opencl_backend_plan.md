@@ -784,6 +784,29 @@ with no fast-math options. Bitwise host comparisons are printed and never fail, 
   syncs), `ofElem` of a host view (nothing counted), `<`/`≤`/`==`/`toString`/`repr` with 0 syncs on
   host operands and one per pending operand, literals without device traffic.
 
+#### (h) Step s3 findings: scalar kernel and `+ - * /`, negation on `CLFloat32` (2026-10-22)
+
+- `opencl/scalar.cl` (`T`, `R`, `IS_COMPLEX` required; real only so far): `scalar_unop` and
+  `scalar_binop`, one work item, operands as the rule-2 triple, all read before `out[0]` is
+  written, no `restrict`. Op codes `SCALAR_OP_*` equal `CLFloat32.Op.*`. The real program options
+  are `-DT=float -DR=float -DIS_COMPLEX=0` (also built by `Tests/OpenCLTests/Runtime.lean`).
+- C: `numleanopencl_scalar_set_args` is the one helper that sets a scalar's three kernel arguments
+  (host: bytes by value, `NULL`, 0; pending: zeros, its `cl_mem`, 1); `numleanopencl_scalar_{un,bin}op`
+  build the program through the cache, allocate the one-element result (1 allocation), launch with
+  global size 1, and release the owned operands. No in-place reuse of an exclusive pending operand
+  yet. Lean: `NumLeanOpenCL/Data/Scalar/Float32.lean`, each op `@[implemented_by]` an `unsafe`
+  implementation that tests `isHost` and either runs the logical body or calls `devUnop`/`devBinop`.
+  The instances point to the `*Impl` functions in the generated C.
+- Test results on the Iris Xe (no correctly rounded divide/sqrt): host-host is bit-identical to the
+  host op with all counters zero; every pending combination costs 1 launch + 1 allocation, 0 syncs,
+  0 bytes up. Over 20 values (±0, subnormals, ±∞, NaN, extremes): `+ - *` and negation are
+  bit-identical to the host in all 1200/1200/1200/20 pending results; `/` has 75 of 1200 bitwise
+  mismatches, at most 1 ulp (the device result is one ulp smaller in magnitude, e.g. `1 / -3.75`).
+  Tolerances that fail a test: NaN iff NaN, 1 ulp for `+ - *`, 3 ulp for `/`, or both of magnitude
+  at most the smallest normal. A chain of 10 ops: 0 launches on host scalars; with a pending start 10
+  launches, 10 allocations, 0 syncs, 0 bytes up; `toHost` 1 sync each time (2 for two reads);
+  `decide (s < 0.5)` on a pending `s` 1 sync; the chain run twice gives the same bits and counters.
+
 ## Phase 3: GPU tensors: `ArrayType`, flat representation, transfers
 
 - `ArrayType (CLBuffer K) (CL K)` (rule 3). `get`/`uget` enqueue a device-side copy of one

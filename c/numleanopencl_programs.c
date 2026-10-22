@@ -1,6 +1,6 @@
 // The program cache (plan rule 6): programs are built from the embedded sources once per
 // (source, options), kernels are created once per program, and launches are serialised per kernel.
-// The scalar kernels (`opencl/scalar.cl`, later in Phase 2) are built and launched through it.
+// The scalar kernels (`opencl/scalar.cl`, `numleanopencl_scalar.c`) are built and launched through it.
 #include "numleanopencl.h"
 
 #include <pthread.h>

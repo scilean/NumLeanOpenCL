@@ -16,7 +16,7 @@ lean_obj_res numleanopencl_scalar_host(const void* bytes, size_t eb) {
     return r;
 }
 
-int numleanopencl_scalar_is_host(b_lean_obj_arg x) {
+uint8_t numleanopencl_scalar_is_host(b_lean_obj_arg x) {
     return lean_is_sarray(x);
 }
 
@@ -65,6 +65,78 @@ lean_obj_res numleanopencl_scalar_of_elem(b_lean_obj_arg xs, b_lean_obj_arg i, s
 }
 
 // ---------------------------------------------------------------------------------------------
+// Scalar kernels: `opencl/scalar.cl`
+// ---------------------------------------------------------------------------------------------
+
+void numleanopencl_scalar_set_args(b_lean_obj_arg x, size_t eb, numleanopencl_scalar_arg* st,
+                                   numleanopencl_arg out[3]) {
+    static const uint8_t zeros[16] = {0};
+    if (eb > sizeof zeros) lean_internal_panic("NumLeanOpenCL: a scalar is larger than 16 bytes");
+    numleanopencl_view v;
+    numleanopencl_view_of(lean_box(eb), x, &v);
+    if (v.is_host) {
+        if (lean_sarray_size(x) != eb) lean_internal_panic("NumLeanOpenCL: a host scalar has the wrong byte size");
+        out[0].size = eb;
+        out[0].value = v.host;
+        st->mem = NULL;
+        st->on_device = 0;
+    } else {
+        if (v.count != 1) lean_internal_panic("NumLeanOpenCL: a device scalar buffer does not have exactly one element");
+        out[0].size = eb;
+        out[0].value = zeros;
+        st->mem = v.mem;
+        st->on_device = 1;
+    }
+    out[1].size = sizeof st->mem;
+    out[1].value = &st->mem;
+    out[2].size = sizeof st->on_device;
+    out[2].value = &st->on_device;
+}
+
+// The op on the borrowed operands (`b == NULL` for a unary op). Returns the pending result.
+static lean_obj_res scalar_op_core(size_t eb, const char* options, int op, b_lean_obj_arg a,
+                                   b_lean_obj_arg b) {
+    if (!numleanopencl_ensure_init()) return numleanopencl_panic_init(zero_scalar(eb));
+    char err[4096];
+    numleanopencl_kernel* k =
+        numleanopencl_get_kernel("scalar", options, b ? "scalar_binop" : "scalar_unop", err, sizeof err);
+    if (!k) return numleanopencl_panic_msg(zero_scalar(eb), err);
+    cl_int e;
+    cl_mem mem = numleanopencl_alloc(eb, CL_MEM_READ_WRITE, NULL, &e);
+    if (!mem) return numleanopencl_panic_cl(zero_scalar(eb), "clCreateBuffer", e);
+    cl_int cop = op;
+    numleanopencl_scalar_arg sa, sb;
+    numleanopencl_arg args[8];
+    args[0].size = sizeof cop;
+    args[0].value = &cop;
+    args[1].size = sizeof mem;
+    args[1].value = &mem;
+    numleanopencl_scalar_set_args(a, eb, &sa, args + 2);
+    if (b) numleanopencl_scalar_set_args(b, eb, &sb, args + 5);
+    size_t global = 1;
+    e = numleanopencl_launch(k, b ? 8 : 5, args, 1, &global, NULL);
+    if (e != CL_SUCCESS) {
+        clReleaseMemObject(mem);
+        return numleanopencl_panic_cl(zero_scalar(eb), "scalar kernel", e);
+    }
+    return numleanopencl_buffer_box(mem, eb, 1, eb);
+}
+
+lean_obj_res numleanopencl_scalar_unop(size_t eb, const char* options, int op, lean_obj_arg a) {
+    lean_object* r = scalar_op_core(eb, options, op, a, NULL);
+    lean_dec(a);
+    return r;
+}
+
+lean_obj_res numleanopencl_scalar_binop(size_t eb, const char* options, int op, lean_obj_arg a,
+                                        lean_obj_arg b) {
+    lean_object* r = scalar_op_core(eb, options, op, a, b);
+    lean_dec(a);
+    lean_dec(b);
+    return r;
+}
+
+// ---------------------------------------------------------------------------------------------
 // `CLFloat32`: 4 bytes, the bytes of the `float`.
 // ---------------------------------------------------------------------------------------------
 
@@ -109,4 +181,20 @@ LEAN_EXPORT lean_obj_res numleanopencl_complex32_to_host(b_lean_obj_arg x) {
 // `CLComplex32.ofElem (xs : @& CLBuffer Complex32) (i : @& Nat) h : CLComplex32`.
 LEAN_EXPORT lean_obj_res numleanopencl_complex32_of_elem(b_lean_obj_arg xs, b_lean_obj_arg i) {
     return numleanopencl_scalar_of_elem(xs, i, 2 * sizeof(float));
+}
+
+// ---------------------------------------------------------------------------------------------
+// `CLFloat32` ops with a pending result: `opencl/scalar.cl` with T = R = float.
+// ---------------------------------------------------------------------------------------------
+
+#define F32_OPTIONS "-DT=float -DR=float -DIS_COMPLEX=0"
+
+// `CLFloat32.devUnop (op : UInt32) (a : CLFloat32) : CLFloat32`; the op codes are `CLFloat32.Op.*`.
+LEAN_EXPORT lean_obj_res numleanopencl_f32_unop(uint32_t op, lean_obj_arg a) {
+    return numleanopencl_scalar_unop(sizeof(float), F32_OPTIONS, (int)op, a);
+}
+
+// `CLFloat32.devBinop (op : UInt32) (a b : CLFloat32) : CLFloat32`.
+LEAN_EXPORT lean_obj_res numleanopencl_f32_binop(uint32_t op, lean_obj_arg a, lean_obj_arg b) {
+    return numleanopencl_scalar_binop(sizeof(float), F32_OPTIONS, (int)op, a, b);
 }

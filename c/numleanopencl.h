@@ -199,8 +199,8 @@ cl_int numleanopencl_write_staged(cl_mem mem, size_t offset, const void* src, si
 // A new host scalar holding the `eb` bytes at `bytes`. No OpenCL call, nothing counted.
 lean_obj_res numleanopencl_scalar_host(const void* bytes, size_t eb);
 
-// Whether the (borrowed) scalar is in the host state.
-int numleanopencl_scalar_is_host(b_lean_obj_arg x);
+// Whether the (borrowed) scalar is in the host state (`lean_is_sarray`).
+uint8_t numleanopencl_scalar_is_host(b_lean_obj_arg x);
 
 // Copies the `eb` bytes of the (borrowed) scalar to `out`. Host: a copy, nothing counted.
 // Pending: a blocking `clEnqueueReadBuffer`, counted as 1 host sync, `eb` bytes down and 1 scalar
@@ -213,6 +213,29 @@ void numleanopencl_scalar_read(b_lean_obj_arg x, size_t eb, void* out);
 // a host scalar with that element's bytes, no OpenCL call. `i` must be below the size (internal
 // panic otherwise).
 lean_obj_res numleanopencl_scalar_of_elem(b_lean_obj_arg xs, b_lean_obj_arg i, size_t eb);
+
+// The three kernel arguments of a scalar operand (plan rule 2: `(T val, __global const T* buf, int
+// on_device)`), set by `numleanopencl_scalar_set_args`. The state must outlive the launch.
+typedef struct {
+    cl_mem mem;
+    cl_int on_device;
+} numleanopencl_scalar_arg;
+
+// The one place that sets a scalar kernel argument triple: `out[0..2]` for the (borrowed) scalar
+// `x` of element size `eb` (at most 16). A host scalar gives `(its bytes by value, NULL, 0)`, 0
+// bytes up; a pending scalar gives `(zeros, its cl_mem, 1)`. Anything else is an internal panic.
+// Every kernel with a scalar argument uses it; `st` and `x` must stay alive until the launch.
+void numleanopencl_scalar_set_args(b_lean_obj_arg x, size_t eb, numleanopencl_scalar_arg* st,
+                                   numleanopencl_arg out[3]);
+
+// A scalar op with a pending result (`opencl/scalar.cl`, program options `options`): builds the
+// program through the cache, allocates a one-element result buffer (1 allocation), launches
+// `scalar_unop` / `scalar_binop` with global size 1 and returns the pending scalar: one launch, no
+// sync, 0 bytes up. The operands are owned and released after the enqueue (safe with pending
+// commands). Errors panic and return a host scalar of zero bytes.
+lean_obj_res numleanopencl_scalar_unop(size_t eb, const char* options, int op, lean_obj_arg a);
+lean_obj_res numleanopencl_scalar_binop(size_t eb, const char* options, int op, lean_obj_arg a,
+                                        lean_obj_arg b);
 
 // ---------------------------------------------------------------------------------------------
 // Counters (plan rule 9). Process-wide, atomic, relaxed.

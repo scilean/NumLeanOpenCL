@@ -4,6 +4,7 @@ import OpenCLTests.Runtime
 import OpenCLTests.CLBuffer
 import OpenCLTests.CLBufferMatrix
 import OpenCLTests.Scalar
+import OpenCLTests.ScalarOps
 import OpenCLTests.Audit
 
 open NumLean
@@ -32,4 +33,5 @@ def main (args : List String) : IO UInt32 := do
   let ok₂ ← runGroup "CLBuffer" OpenCLTests.CLBuffer.run
   let ok₃ ← runGroup "CLBufferMatrix" OpenCLTests.CLBufferMatrix.run
   let ok₄ ← runGroup "Scalar" OpenCLTests.Scalar.run
-  return if ok₁ && ok₂ && ok₃ && ok₄ then 0 else 1
+  let ok₅ ← runGroup "ScalarOps" OpenCLTests.ScalarOps.run
+  return if ok₁ && ok₂ && ok₃ && ok₄ && ok₅ then 0 else 1

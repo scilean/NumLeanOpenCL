@@ -6,7 +6,7 @@
 // ByteRepr K n]`), so they are never `lean_dec`ed here. A `CLBuffer K` argument is the buffer
 // external object or, by rule 1, a host `ByteArray`; `numleanopencl_view_of` is the only place
 // that tells them apart. The device scalars of `numleanopencl_scalar.c` are one-element buffers of
-// this kind, or host `ByteArray`s.
+// this kind, or host `ByteArray`s; scalar kernel results are such buffers too.
 #include "numleanopencl.h"
 
 #include <pthread.h>
