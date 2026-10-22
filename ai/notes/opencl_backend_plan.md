@@ -55,7 +55,11 @@ added later).
     summary"). State after Phase 2 (2026-10-23): the device scalars `CLFloat32`/`CLComplex32` with
     `OpenCLType`, `CL`, the scalar kernel `opencl/scalar.cl`, NumLean's scalar classes on both and
     `replicate` from a scalar, in `NumLeanOpenCL/Data/Scalar/` (see "Phase 2 closing summary").
-    No kernels other than `fill` and `scalar`, no tensors yet.
+    State after Phase 3 (2026-10-23): GPU tensors `(CL K)^[I]` build, index and transfer:
+    `ArrayType (CLBuffer K) (CL K)`, the class `CLScalar`, `Tensor.ofHost`/`toHost` and
+    `OpenCLType (Tensor X I) (Tensor XCL I)` in `NumLeanOpenCL/Data/Tensor/` (see "Phase 3 closing
+    summary"). No kernels other than `fill` and `scalar`; the tensor algebra still runs through
+    NumLean's generic per-element instances.
   - `lake-manifest.json` lists NumLean's packages (inherited). `.lake/packages` is a hard-linked
     copy of NumLean's, so Mathlib is prebuilt.
 - Modules use the module system (`module`, `public import`, `public section`) like NumLean.
@@ -1102,7 +1106,7 @@ CLComplex32 := rfl` are in `Tests/OpenCLTests/Scalar.lean` (section `ExitCriteri
 The scalar classes needed by the tensor algebra are listed above and instantiated; `lake build
 NumLeanOpenCL tests` and `lake test` are green without new warnings.
 
-## Phase 3: GPU tensors: `ArrayType`, flat representation, transfers
+## Phase 3: GPU tensors: `ArrayType`, flat representation, transfers [done]
 
 - `ArrayType (CLBuffer K) (CL K)` (rule 3). `get`/`uget` enqueue a device-side copy of one
   element into a new device scalar, and `set`/`uset` copy a device scalar into the buffer (in place
@@ -1378,6 +1382,63 @@ the host tensor:
 So an index into a nested GPU tensor costs a handful of allocations and copies and no sync, and
 `ofFn`/`set` on nested tensors are per-element paths (correct but slow, like every `ArrayType.ofFn`);
 `ofHost`/`toHost` are the fast path.
+
+#### Phase 3 closing summary (2026-10-23)
+
+**API as built** (namespace `NumLean`; modules `NumLeanOpenCL.Data.Tensor.*` have no externs, the new
+externs are in the CLBuffer and Scalar libraries):
+
+| module | contents |
+|---|---|
+| `CLBuffer/Copy` (C in `c/numleanopencl_buffer.c`) | extern `CLBuffer.swap` (3 device copies through a one-element temporary; `i = j` is a no-op) |
+| `CLBuffer/PushPop` (same C file) | extern `CLBuffer.emptyWithCapacity`; an exclusive empty buffer with capacity is used in place by `push` and `append` |
+| `Scalar/Elem` | externs `CLFloat32.setElem`/`pushElem`, `CLComplex32.setElem`/`pushElem` (device scalar into a buffer: host scalar a staged write, pending scalar a `clEnqueueCopyBuffer`); laws `size_*`, `toBuffer_*` |
+| `Tensor/ArrayType` | `class CLScalar K KCL` (`ofElem setElem pushElem replicate` + laws), instances for `Float32` and `Complex32`; `CLScalar.ofFn`/`ofFnBlocks` (`implemented_by` a per-element push loop); `instance ArrayType (CLBuffer K) KCL` with all laws; `HasDefaultFlatRepr` for `CLFloat32`/`CLComplex32` (`HasFlatRepr … 1` is NumLean's generic instance) |
+| `Tensor/Transfer` | `Tensor.toHost`, `Tensor.ofHost` (one bulk transfer each), laws `data_*`, `toHost_ofHost`, `ofHost_toHost`, `getComp_*`, `getElem_*`; `OpenCLType (Tensor X I) (Tensor XCL I)` (needs `[OpenCLType X XCL]`) |
+
+**What each operation counts** (`OpenCL.Counters`; tests in `TensorArrayType`, `TensorTransfer`,
+`TensorNested`, `ScalarElem`, `CLBuffer`):
+
+| operation | counted |
+|---|---|
+| `Tensor.ofHost` (n elements of `eb` bytes) | 1 alloc, `n*eb` up, 0 syncs, 0 launches (nothing at `n = 0`) |
+| `Tensor.toHost` | 1 sync, `n*eb` down, 0 scalar transfers (nothing at `n = 0`); two calls: 2 syncs |
+| `x[i]` / `uget` | 1 alloc, 0 syncs (pending scalar; reading it back: 1 sync) |
+| `x[i]` on nested rows / pairs | 4 / 2 allocs, 0 syncs |
+| `set`/`uset`, exclusive | 0 allocs; `eb` up for a host scalar, 0 for a pending one |
+| `set`, shared / host view | 1 alloc (copy; original intact) / 1 alloc plus the upload |
+| `push` | in place with room (0 allocs), else growth `2*size+1`; exclusive empty with capacity: 0 allocs |
+| `swap` | exclusive 1 alloc (the temporary), 0 syncs, 0 up; shared 2 allocs; host view 2 allocs plus upload |
+| `replicate` | 1 alloc, 1 launch, 0 up, host or pending `x` |
+| `Tensor.ofFn` | 1 alloc plus one `pushElem` per element (host: `eb` up each; pending: 0 up); `ofFnBlocks`: `m` launches, `1 + m` allocs for pending blocks |
+
+**Generated C** (scratch files, `lake env lean --stdin -c`): `x[i]` is the single call
+`numleanopencl_float32_of_elem` (complex32 likewise); `x.set i v` the single `…_set_elem`;
+`Tensor.toHost`/`ofHost` the single `numleanopencl_buffer_to_buffer`/`of_buffer`, also for nested
+tensors and `OpenCLType.toDevice`. The `ofFn` loop is `empty_with_capacity` once and one `push_elem`
+per element; `CLScalar.ofFn` is `@[noinline]` so that `emptyWithCapacity m` does not become a
+persistent closed term (never exclusive).
+
+**Findings worth keeping:**
+- NumLean's generic `instTensorType` and the low-priority `TensorRingOps`/`TensorScatterAddOps`
+  instances already resolve on `CLBuffer`, so `x + y` on `(CL Float32)^[n]` compiles but runs element
+  by element until Phases 4 and 5.
+- `OpenCLType (Tensor X I) (Tensor XCL I)` needs the extra `[OpenCLType X XCL]` argument, else
+  instance search reports "cannot find synthesization order". Products have no `OpenCLType` yet.
+- NumLean @5c09e15 has no `HasDefaultFlatRepr (X × Y) Ks`: the tests declare it for the pair of
+  `Float32` (see `NUMLEAN_GAPS.md`).
+- Under the module system extern bodies are invisible across modules: laws of extern-backed
+  operations are proved through `toHost_*` lemmas and injectivity; the `ofFnBlocks` laws are separate
+  theorems from NumLean's `*_default` lemmas.
+- `ofFn`/`ofFnBlocks`/`set` on nested tensors are per-element paths: correct but slow.
+
+**Exit-criterion check:** GPU tensors build (`#synth` and `rfl` checks at `(CL Float32)^[n]`,
+`(CL Complex32)^[n]`, nested), index (`x[i]` is a device scalar with 0 syncs) and transfer (bulk, at
+`n = 0, 1, 4096, 10^6`, exact counters, bitwise including NaN payloads, ±0, ±∞, subnormals). All laws
+are proved (a grep of the repository finds no unfinished-proof markers, extra postulates, `native`
+evaluation or heartbeat overrides; the
+audit covers `NumLeanOpenCL.Data.Tensor` with `tensorTarget`). `lake build NumLeanOpenCL tests` and
+`lake test` are green without new warnings.
 
 ## Phase 4: `TensorType` kernels (data movement)
 

@@ -37,6 +37,19 @@ The C runtime counts kernel launches, syncs, bytes up and down and allocations
 (`OpenCL.withCounters`); the tests assert exact counts. Details: `ai/notes/opencl_backend_plan.md`,
 "Phase 2 closing summary".
 
+## GPU tensors
+
+`(CL Float32)^[n]` (and `(CL Complex32)^[n]`, nested tensors) is a `Tensor` over `CLBuffer`, with
+`ArrayType (CLBuffer K) (CL K)`.
+
+- `Tensor.ofHost` and `Tensor.toHost` are one bulk transfer each (one upload, resp. one blocking
+  download): the fast path. `OpenCLType (Float32^[n]) ((CL Float32)^[n])` uses them.
+- `x[i]` gives a device scalar (a device-side copy of one element) without a sync; reading it syncs.
+- `ofFn`/`Tensor.ofFn` call `f` per element and copy each scalar into the buffer: correct but slow.
+  Build the host tensor and `ofHost` it instead.
+- The tensor algebra (`+`, `•`, slicing, ...) still runs through NumLean's generic per-element
+  instances until Phases 4 and 5 add kernels.
+
 ## Limitations
 
 - **Device float semantics are taken to be the host's.** The logical model of a device scalar is
