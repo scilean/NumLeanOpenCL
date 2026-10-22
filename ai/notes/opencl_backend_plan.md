@@ -1263,6 +1263,48 @@ lib and not a precompiled one; the lakefile is unchanged.
   (`Tests/OpenCLTests/Audit.lean`) has a non-strict target for `NumLeanOpenCL.Data.Tensor` with the
   structures `CLBuffer`, `CLFloat32`, `CLComplex32`.
 
+#### (d) `ArrayType (CLBuffer K) (CL K)`: the observed counts
+
+`Tests/OpenCLTests/TensorArrayType.lean`, for `CLFloat32` and `CLComplex32`. Every operation is written
+once over an arbitrary storage (`gget`, `gset`, `ArrayType.push`, ...) and run on `CLBuffer K` and on
+`Buffer K`; contents are compared bitwise (NaN, -0, infinity as host and as pending scalars). Pending
+scalars come from `ofElem` of a device buffer. Exclusive storage is taken out of an `IO.Ref`; shared
+storage is used again afterwards; a host view is `debugHostView`. All rows have 0 syncs and 0 launches
+unless stated; `n` is the element size, `s` the size, `xUp` is `n` for a host scalar and 0 for a pending
+one.
+
+| operation | allocations | bytes up | other |
+|---|---|---|---|
+| `get`/`uget`, device buffer | 1 | 0 | reading the result: 1 sync, `n` down, 1 scalar transfer |
+| `get`/`uget`, host view | 0 | 0 | a host scalar: reading it counts nothing |
+| `set`/`uset`, exclusive | 0 | `xUp` | in place |
+| `set`/`uset`, shared | 1 | `xUp` | the original is unchanged |
+| `set`/`uset`, host view | 1 | `s * n + xUp` | |
+| `push`, exclusive | by the growth policy `2 * size + 1` | `xUp` per push | |
+| `push`, shared / host view | 1 | `xUp` / `s * n + xUp` | |
+| `pop`, exclusive / shared / host view | 0 / 1 / 1 | 0 / 0 / `(s - 1) * n` | |
+| `append` with an empty operand | 0 | 0 | returns the other operand |
+| `append`, both non-empty | 1 | `n` times the length of each host-view operand | |
+| `append` of 700 elements into `emptyWithCapacity 1000` | 0 | 0 | in place |
+| `swap`, `i = j` / exclusive / shared / host view | 0 / 1 / 2 / 2 | 0 / 0 / 0 / `s * n` | |
+| `replicate m x`, host or pending `x` | 1 | 0 | 1 launch (0 and no allocation for `m = 0`) |
+| `emptyWithCapacity m` | 1 (0 for `m = 0`) | 0 | |
+| `ofArray` of `m` elements | 1 (0 for `m = 0`) | `m * n` | |
+| `toArray` | 0 | 0 | 1 sync and `m * n` down (nothing on a host view and for `m = 0`) |
+| `size` | 0 | 0 | |
+| `ofFn m f`, host scalars | 1 | `m * n` | one staged write per element |
+| `ofFn m f`, pending scalars | 1 | 0 | one device copy per element |
+| `ofFnBlocks m w f g`, `f i` a device op on a pending scalar | `1 + m` | 0 | `m` launches (one per block, not `m * w`) |
+| `ofFnBlocks`, `f i` a host op on host scalars | 1 | `m * w * n` | no launch |
+| `Tensor.replicate x`, host or pending `x` | 1 | 0 | 1 launch |
+| `x.set i p` with a pending `p` on `(CL K)^[m]`, exclusive | 0 | 0 | |
+| `x[i]` on `(CL K)^[m]` | 1 | 0 | 0 syncs, pending (reading it: 1 sync) |
+
+The `ofFnBlocks` row is the check that `f` is evaluated once per block (it was verified to fail with
+`m * w` launches). `ofFn` and `ofFnBlocks` are tested up to 1000 elements only, since they enqueue one
+command per element (the fast path from host data is `Tensor.ofHost`). The full test run takes about
+40 seconds.
+
 ## Phase 4: `TensorType` kernels (data movement)
 
 - OpenCL kernels for `copySlice`, `copySliceSelf`, `swapSliceSelf` and `copyGather`. They are
