@@ -1195,6 +1195,74 @@ All with 0 syncs and 0 launches. Tests: `Tests/OpenCLTests/ScalarElem.lean` (bot
 value including NaN and -0, host and pending `x`, exclusive, shared and host-view `xs`), exact counter
 deltas, contents compared bitwise with `Buffer.set` and `Buffer.push`.
 
+#### (c) `CLScalar`, `ArrayType (CLBuffer K) (CL K)` and `HasDefaultFlatRepr`
+
+Module `NumLeanOpenCL/Data/Tensor/ArrayType.lean` (aggregator `NumLeanOpenCL/Data/Tensor.lean`,
+imported by `NumLeanOpenCL.lean`). It declares no externs, so it is in the default `NumLeanOpenCL`
+lib and not a precompiled one; the lakefile is unchanged.
+
+- **`class CLScalar (K) {n} [ByteRepr K n] [NeZero n] (KCL : outParam Type) [OpenCLType K KCL]`**
+  makes the `ArrayType` instance generic in the scalar type. Its fields are the four operations
+  between a buffer and a device scalar that are per scalar type in C (a device scalar is a host
+  `ByteArray` or a one-element `CLBuffer K`): `ofElem`, `setElem`, `pushElem`, `replicate`, with
+  the laws `ofElem_eq` (`= toDevice (xs.toBuffer.get i _)`), `toBuffer_setElem`,
+  `toBuffer_pushElem`, `toBuffer_replicate` (against `Buffer.set`/`push`/`replicate` of `toHost x`).
+  `CLScalar Float32 ?KCL` resolves to `CLFloat32` (the instance argument depending on the outParam
+  is no obstacle). `@[inline]` instances for `Float32`/`CLFloat32` and `Complex32`/`CLComplex32`
+  are the Phase 2 and s2 externs; `ofElem_eq` is proved through `toHost_ofElem` and injectivity,
+  since extern bodies are not visible across modules.
+- **`CLScalar.ofFn m f`**, logical body `ofBuffer (Buffer.ofFn m (toHost ∘ f))`, is
+  `@[implemented_by ofFnImpl]`: `emptyWithCapacity m`, then `pushElem` of `f 0, …, f (m - 1)` in
+  order on the threaded (exclusive) buffer. `ofFnImpl` is `@[noinline, specialize]`: not inlined, so
+  that `emptyWithCapacity m` never becomes a closed term at a call site with a literal `m` (a
+  persistent object is never exclusive, and every push would copy). Costs: 1 allocation (0 for
+  `m = 0`), then per element a staged write of `n` bytes (host scalar) or a device copy (pending
+  scalar), 0 syncs, 0 launches; tested exactly. Correct but slow (`m` enqueued commands); the
+  docstring names `Tensor.ofHost` as the fast path. **`CLScalar.ofFnBlocks m w f g`**, logical body
+  `ofFn (m * w) (ArrayType.flatten f g)`, runs `ofFnBlocksImpl`, which evaluates `f i` once per block
+  and pushes `g (f i) j`.
+- **`instance [OpenCLType K KCL] [CLScalar K KCL] : ArrayType (CLBuffer K) KCL`** (`@[inline]`):
+  `toArray xs = xs.toBuffer.toArray.map toDevice` (one sync, specification only), `ofArray a =
+  ofBuffer (Buffer.ofArray (a.map toHost))`, `size = CLBuffer.size`, `get = ofElem`, `uget` through
+  `i.toNat`, `set = setElem`, `uset` through `i.toNat`, `push = pushElem`, `pop`, `append`, `swap`,
+  `emptyWithCapacity` the byte-generic `CLBuffer` externs, `replicate = CLScalar.replicate`, `ofFn`
+  and `ofFnBlocks` as above. Every law is proved from the logical bodies (`toBuffer_*`,
+  `Buffer.toArray_*`, `Array.map_*`, `toHost_toDevice`/`toDevice_toHost`; `Array.map` over `swap` by
+  a local lemma `CLScalar.map_swap`). The `ofFnBlocks` laws are `toArray_size_ofFnBlocks_default`
+  and `getElem_toArray_ofFnBlocks_default`, stated as separate theorems
+  (`CLScalar.toArray_size_ofFnBlocks`, `CLScalar.getElem_toArray_ofFnBlocks`): the instance body is
+  exposed under the module system and cannot unfold the non-exposed `CLScalar.ofFnBlocks`, a theorem
+  can. For the transfer laws: `CLScalar.arraySize_eq` (`ArrayType.size xs = xs.size`, `rfl`) and
+  `CLScalar.arrayGet_eq` (`ArrayType.get xs i h = toDevice (xs.toBuffer.get i _)`).
+- **`HasDefaultFlatRepr CLFloat32 (CLBuffer Float32)`** and the same for `CLComplex32`: per type,
+  because the storage is an `outParam` of `HasDefaultFlatRepr` and a generic instance could not
+  recover `K` from `KCL`. **`HasFlatRepr (CL K) (CLBuffer K) 1` is NumLean's generic scalar instance**
+  (`#synth` gives `HasFlatRepr.instOfNatNat`); no instance is added.
+- **Generated C** (scratch `/tmp/clts3/Probe.lean`, outside the repository, `lake env lean --stdin
+  -c`): `x[i]` on `(CL Float32)^[n]` compiles to the single call
+  `numleanopencl_float32_of_elem(x, i)` (and `numleanopencl_complex32_of_elem` for `CL Complex32`):
+  the tensor is the buffer object, the instances are inlined, no `toBuffer`/`toArray` on the path.
+  `x.set i v` is the single call `numleanopencl_float32_set_elem(x, i, v)`. `Tensor.ofFn f` is
+  `numleanopencl_buffer_empty_with_capacity(4, inst, m)` and a loop whose body per element is
+  `lean_apply_1(f, i)` and `numleanopencl_float32_push_elem(xs, x)`; when `f` is known (here
+  `fun i => toDevice (k + i)`) the specialization inlines it to `numleanopencl_float32_to_device` and
+  the push. No other extern per element.
+- **NumLean's generic instances now apply to `CLBuffer`.** With `ArrayType (CLBuffer K) (CL K)` and
+  `HasDefaultFlatRepr`, `TensorType (CLBuffer Float32)` resolves to NumLean's generic `instTensorType`
+  (default priority) and `TensorRingOps`/`TensorScatterAddOps` on `CLBuffer Float32`/`Complex32`
+  to the low-priority `instTensorRingOpsOfArrayType`/`instTensorScatterAddOpsOfArrayType`, so `x + y`
+  and `a • x` on `(CL Float32)^[n]` already elaborate. They work element by element through
+  `get`/`set`/`ofFn` (one device copy or scalar kernel per element): correct but slow, and not to
+  be selected on the algebra paths (rule 9). Phases 4 and 5 replace them by kernel instances.
+- NumLean @ 5c09e15 has no `HasDefaultFlatRepr` for products (`(CL Float32 × CL Float32)^[n]` does
+  not elaborate yet; only `HasFlatRepr` of `X × Y`): for the step on nested and product elements.
+- Tests: `Tests/OpenCLTests/TensorArrayType.lean` (`#synth`/`example` checks through `CL Float32`
+  and `CL Complex32`; the smoke run at `n = 0, 1, 2, 1000`: `Tensor.ofFn` of host and of pending
+  scalars, `x[i]` pending with 1 allocation and 0 syncs, `set` in place on an exclusive tensor with
+  `n` bytes up, all bitwise against the host `Tensor`; `ofFnBlocks` contents). The audit
+  (`Tests/OpenCLTests/Audit.lean`) has a non-strict target for `NumLeanOpenCL.Data.Tensor` with the
+  structures `CLBuffer`, `CLFloat32`, `CLComplex32`.
+
 ## Phase 4: `TensorType` kernels (data movement)
 
 - OpenCL kernels for `copySlice`, `copySliceSelf`, `swapSliceSelf` and `copyGather`. They are

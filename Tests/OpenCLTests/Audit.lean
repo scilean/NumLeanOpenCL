@@ -2,7 +2,7 @@ import Lean
 import NumLeanOpenCL
 
 /-!
-# Audit of `NumLeanOpenCL.Data.CLBuffer.*` and `NumLeanOpenCL.Data.Scalar.*` (checked at build time)
+# Audit of `NumLeanOpenCL.Data.CLBuffer.*`, `NumLeanOpenCL.Data.Scalar.*` and `NumLeanOpenCL.Data.Tensor.*` (checked at build time)
 
 `run_cmd` below fails the build unless, for every constant of those modules:
 
@@ -10,11 +10,11 @@ import NumLeanOpenCL
    `Quot.sound` (`Lean.collectAxioms`);
 2. no definition other than an `@[extern]` or `@[implemented_by]` one (and the `unsafe`
    implementations) uses the model: the private constructor, fields and `tag` of the structure
-   (`CLBuffer`; `CLFloat32`, `CLComplex32`), its `casesOn`/`rec`/`noConfusion`, a `match`
+   (`CLBuffer`; `CLFloat32`, `CLComplex32`; all three for the tensor modules), its `casesOn`/`rec`/`noConfusion`, a `match`
    auxiliary on it or a primitive projection of it. Their logical bodies and proofs may. For
    `CLBuffer` every runnable definition must moreover be `@[extern]` or `@[implemented_by]`; the
-   scalar modules also allow instances and host-data definitions through `toHost`, which are
-   plain definitions that do not use the model;
+   scalar and tensor modules also allow instances and host-data definitions through `toHost`,
+   which are plain definitions that do not use the model;
 3. every `unsafe` definition is the target of an `@[implemented_by]` or a helper used by one, and
    mentions none of those constants.
 
@@ -128,8 +128,17 @@ def scalarTarget : Target :=
   { modPrefix := `NumLeanOpenCL.Data.Scalar, structs := [`NumLean.CLFloat32, `NumLean.CLComplex32],
     strict := false, minConstants := 30 }
 
+/-- Tensor storage modules (`ArrayType (CLBuffer K) (CL K)`, `CLScalar`): instances are allowed;
+the runnable definitions (`CLScalar.ofFn`, `ofFnBlocks`) are `@[implemented_by]` loops of externs. -/
+def tensorTarget : Target :=
+  { modPrefix := `NumLeanOpenCL.Data.Tensor,
+    structs := [`NumLean.CLBuffer, `NumLean.CLFloat32, `NumLean.CLComplex32], strict := false,
+    minConstants := 40 }
+
 run_cmd audit clBufferTarget
 
 run_cmd audit scalarTarget
+
+run_cmd audit tensorTarget
 
 end OpenCLTests.Audit
