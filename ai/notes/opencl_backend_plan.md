@@ -1322,6 +1322,11 @@ Module `NumLeanOpenCL/Data/Tensor/Transfer.lean` (in the aggregator `Data/Tensor
   work; `ofHost`: 1 allocation and the bytes up (nothing for size 0), 0 syncs. The tests assert these
   counters exactly at `n = 0, 1, 4096, 10^6` for `Float32^[n]` and `Complex32^[n]`, and at `n = 0, 1,
   100` for `(Float32^[3])^[n]`.
+  Observed (s6, whole-record equality, so every other counter is 0): `ofHost` = 1 allocation and
+  `n * eb` bytes up; `toHost` = 1 sync and `n * eb` bytes down; two `toHost` = 2 syncs and twice the
+  bytes; all nothing at `n = 0`; 0 launches and 0 scalar transfers throughout. Data include ±0,
+  ±∞, subnormals, NaN with payloads. `x[i]` after `ofHost` is 1 allocation, 0 syncs, and its `toHost`
+  1 sync; `getElem_toHost`/`getElem_ofHost` are checked at the first, middle and last index.
 - **Laws:** `data_toHost`, `data_ofHost` (`rfl`), `toHost_ofHost`, `ofHost_toHost` (simp),
   `getComp_toHost : (toHost x).getComp i j hj = OpenCLType.toHost (x.getComp i j hj)`,
   `getComp_ofHost`, and for scalar elements `getElem_toHost : (toHost x)[i] = OpenCLType.toHost
