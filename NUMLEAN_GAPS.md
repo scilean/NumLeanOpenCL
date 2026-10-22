@@ -52,3 +52,26 @@ instance : ToString Complex32 := ⟨fun z => s!"({z.re}, {z.im})"⟩
 instance : Repr Complex32 where
   reprPrec z _ := "⟨" ++ repr z.re ++ ", " ++ repr z.im ++ "⟩"
 ```
+
+## `HasDefaultFlatRepr (X × Y) Ks`
+
+**Missing.** NumLean has the generic `HasFlatRepr (X × Y) Ks (nX + nY)` (`Interfaces/HasFlatRepr/Prod.lean`)
+and the generic `HasDefaultFlatRepr (Tensor X I) Ks`, but no `HasDefaultFlatRepr (X × Y) Ks`. A
+`Tensor (X × Y) I` therefore does not elaborate until a default storage is declared for that pair
+type; NumLean's own `Tests/Gather.lean` declares `instance : HasDefaultFlatRepr (Float × Float) (Buffer
+Float) where` locally.
+
+**Local workaround.** `Tests/OpenCLTests/TensorNested.lean` declares the two it needs,
+`HasDefaultFlatRepr (CL Float32 × CL Float32) (CLBuffer Float32)` and `HasDefaultFlatRepr (Float32 ×
+Float32) (Buffer Float32)`. They are not part of the library: a library instance per pair type would
+overlap with whatever NumLean decides.
+
+**Suggested API.** A generic instance that takes the storage of the components when both agree:
+
+```lean
+instance [HasDefaultFlatRepr X Ks] [HasDefaultFlatRepr Y Ks] : HasDefaultFlatRepr (X × Y) Ks where
+```
+
+(`Ks` is an `outParam`, so the two components must resolve to the same storage; the instance is then
+the pair of the two defaults). With it, `(CL Float32 × CL Float32)^[n]` and `(Float32 × Float32)^[n]`
+need no local declaration.

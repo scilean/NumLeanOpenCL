@@ -1347,6 +1347,38 @@ Module `NumLeanOpenCL/Data/Tensor/Transfer.lean` (in the aggregator `Data/Tensor
   `Complex32^[n]`) the single call `numleanopencl_buffer_of_buffer(n, inst, x)`; nothing else is
   emitted for the transfer.
 
+#### (f) Nested and product elements
+
+`Tests/OpenCLTests/TensorNested.lean`. Both go through NumLean's generic instances with no
+instance added to the library: `HasFlatRepr (Tensor X I) Ks (nI * nX)` (`Tensor.instHasFlatReprTensor`,
+with `Tensor.instHasDefaultFlatReprTensor`) and `HasFlatRepr (X × Y) Ks (nX + nY)`
+(`HasFlatRepr.instProdHAddNat`), over `ArrayType (CLBuffer Float32) (CL Float32)`. `#synth` resolves
+`HasFlatRepr ((CL Float32)^[3]) (CLBuffer Float32) _`, `HasFlatRepr (CL Float32 × CL Float32) (CLBuffer
+Float32) _` and `OpenCLType ((Float32^[3])^[n]) _` to them. NumLean @5c09e15 has no generic
+`HasDefaultFlatRepr (X × Y) Ks`, so the test module declares `HasDefaultFlatRepr (CL Float32 × CL
+Float32) (CLBuffer Float32)` and the host `HasDefaultFlatRepr (Float32 × Float32) (Buffer Float32)`
+itself, like NumLean's `Tests/Gather.lean`; the gap and a generic instance are in `NUMLEAN_GAPS.md`.
+Products have no `OpenCLType`, so `Tensor.ofHost`/`toHost` are called with the types given.
+
+Observed counts (all with 0 syncs and 0 launches unless stated), at `n = 0, 1, 1000`, bitwise against
+the host tensor:
+
+| operation | allocations | bytes up | other |
+|---|---|---|---|
+| `Tensor.ofHost`, rows `((CL Float32)^[3])^[n]` | 1 (0 for `n = 0`) | `12 n` | one `ofBuffer` |
+| `Tensor.toHost`, rows | 0 | 0 | 1 sync, `12 n` down (none for `n = 0`) |
+| `Tensor.ofHost` / `toHost`, pairs | as above | `8 n` | as above, `8 n` down |
+| `x[i]` on rows | 4 | 0 | 1 `emptyWithCapacity 3`, 3 pending scalars from `uget`, copied in by `pushElem`; `toHost` of the row: 1 sync, 12 down, equals the host row |
+| `x[i]` on pairs | 2 | 0 | two pending scalars; reading them back: 2 syncs, 8 down, 2 scalar transfers |
+| `Tensor.ofFn` of host rows (`ofFnBlocks`) | `1 + 4 n` (0 for `n = 0`) | `12 n` | per block the row is built once (1 allocation, 12 up) and each component is read by `ofElem` (1 allocation) |
+| `Tensor.ofFn` of host pairs | not asserted | `8 n` | 0 syncs, 0 launches |
+| `x.set i row`, exclusive, rows | not asserted | 0 | `writeBlock`/`uset`: one pending component read from the row per element, written in place; 0 syncs, 0 launches |
+| `x.set i pair`, exclusive, pairs | 0 | 8 | host components, in place |
+
+So an index into a nested GPU tensor costs a handful of allocations and copies and no sync, and
+`ofFn`/`set` on nested tensors are per-element paths (correct but slow, like every `ArrayType.ofFn`);
+`ofHost`/`toHost` are the fast path.
+
 ## Phase 4: `TensorType` kernels (data movement)
 
 - OpenCL kernels for `copySlice`, `copySliceSelf`, `swapSliceSelf` and `copyGather`. They are
