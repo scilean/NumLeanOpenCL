@@ -2,18 +2,21 @@ import Lean
 import NumLeanOpenCL
 
 /-!
-# Audit of `NumLeanOpenCL.Data.CLBuffer.*` (checked at build time)
+# Audit of `NumLeanOpenCL.Data.CLBuffer.*` and `NumLeanOpenCL.Data.Scalar.*` (checked at build time)
 
-`run_cmd` below fails the build unless, for every constant of the modules
-`NumLeanOpenCL.Data.CLBuffer.*`:
+`run_cmd` below fails the build unless, for every constant of those modules:
 
 1. its dependencies outside definitions and theorems are only `propext`, `Classical.choice` and
    `Quot.sound` (`Lean.collectAxioms`);
-2. every runnable definition (a `def`, other than the compiler's auxiliary ones, the private
-   `model`/`ofModel` and the `unsafe` implementations) is `@[extern]` or `@[implemented_by]`, and
-   every `unsafe` definition is the target of an `@[implemented_by]`;
-3. no `unsafe` implementation mentions `model` or `ofModel` (they appear only in logical bodies
-   and proofs).
+2. no definition other than an `@[extern]` or `@[implemented_by]` one (and the `unsafe`
+   implementations) uses the model: the private constructor, fields and `tag` of the structure
+   (`CLBuffer`; `CLFloat32`, `CLComplex32`), its `casesOn`/`rec`/`noConfusion`, a `match`
+   auxiliary on it or a primitive projection of it. Their logical bodies and proofs may. For
+   `CLBuffer` every runnable definition must moreover be `@[extern]` or `@[implemented_by]`; the
+   scalar modules also allow instances and host-data definitions through `toHost`, which are
+   plain definitions that do not use the model;
+3. every `unsafe` definition is the target of an `@[implemented_by]` or a helper used by one, and
+   mentions none of those constants.
 
 An unfinished proof would be a fourth dependency, so it fails the first check.
 -/
@@ -24,54 +27,109 @@ namespace OpenCLTests.Audit
 
 def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 
-/-- The constants of `NumLeanOpenCL.Data.CLBuffer.*` modules. -/
-def clBufferConstants (env : Environment) : Array (Name × ConstantInfo) := Id.run do
+/-- The modules audited under one rule set. -/
+structure Target where
+  /-- The audited modules: this name and its submodules. -/
+  modPrefix : Name
+  /-- The structures whose model must not leak into runnable code. -/
+  structs : List Name
+  /-- Every runnable definition must be `@[extern]` or `@[implemented_by]`. -/
+  strict : Bool
+  /-- A lower bound on the number of constants found, so that a wrong prefix cannot pass. -/
+  minConstants : Nat
+
+/-- The constants of the modules of `t`. -/
+def targetConstants (env : Environment) (t : Target) : Array (Name × ConstantInfo) := Id.run do
   let mods := env.header.moduleNames
   let mut out := #[]
   for (n, ci) in env.constants.map₁ do
     if let some idx := env.getModuleIdxFor? n then
-      if `NumLeanOpenCL.Data.CLBuffer |>.isPrefixOf mods[idx.toNat]! then
+      if t.modPrefix.isPrefixOf mods[idx.toNat]! then
         out := out.push (n, ci)
   return out
 
-/-- Compiler-generated definitions of the structure `CLBuffer` and equation lemmas etc. -/
+/-- Compiler-generated definitions of the structures and equation lemmas etc. -/
 def isAuxiliary (env : Environment) (n : Name) : Bool :=
   let user := (privateToUserName? n).getD n
   user.isInternalDetail || isAuxRecursor env n || isNoConfusion env n ||
     ["ctorIdx", "casesOn", "recOn", "noConfusion", "noConfusionType", "rec"].contains user.getString!
 
-/-- The private field and constructor of `CLBuffer`. -/
-def isModelName (n : Name) : Bool :=
+/-- The constants that make up the model of `s`: its private constructor and fields, and the
+eliminators. -/
+def isModelName (structs : List Name) (n : Name) : Bool :=
   let user := (privateToUserName? n).getD n
-  user == `NumLean.CLBuffer.model || user == `NumLean.CLBuffer.ofModel
+  structs.any fun s =>
+    s == user.getPrefix &&
+      ["model", "ofModel", "tag", "mk", "casesOn", "recOn", "rec", "noConfusion", "noConfusionType",
+        "ctorIdx", "brecOn", "below", "binductionOn"].contains user.getString!
 
-run_cmd do
+/-- What in `e` touches the model of one of `structs`: a constant of the model, a `match`
+auxiliary on such a structure (its type mentions it), or a primitive projection of it. -/
+def modelUses (env : Environment) (structs : List Name) (e : Expr) : Array String := Id.run do
+  let mut out := #[]
+  for c in e.getUsedConstants do
+    if isModelName structs c then out := out.push s!"{c}"
+    else if Meta.isMatcherCore env c then
+      if let some ci := env.find? c then
+        if ci.type.getUsedConstants.any structs.contains then out := out.push s!"{c} (match)"
+  if (e.find? fun | .proj s _ _ => structs.contains s | _ => false).isSome then
+    out := out.push "a primitive projection"
+  return out
+
+def audit (t : Target) : CommandElabM Unit := do
   let env ← getEnv
-  let cs := clBufferConstants env
-  if cs.size < 30 then throwError "audit: only {cs.size} constants found in NumLeanOpenCL.Data.CLBuffer.*"
+  let cs := targetConstants env t
+  if cs.size < t.minConstants then
+    throwError "audit: only {cs.size} constants found in {t.modPrefix}.*"
   let mut errors : Array String := #[]
-  -- the `@[implemented_by]` targets
-  let mut targets : Array Name := #[]
+  -- the `@[implemented_by]` targets, and the unsafe helpers they use (transitively)
+  let mut reached : Array Name := #[]
   for (n, _) in cs do
-    if let some t := Compiler.getImplementedBy? env n then targets := targets.push t
+    if let some tgt := Compiler.getImplementedBy? env n then reached := reached.push tgt
+  let mut i := 0
+  while h : i < reached.size do
+    if let some (.defnInfo d) := env.find? reached[i] then
+      for c in d.value.getUsedConstants do
+        if !reached.contains c then
+          if let some (.defnInfo d') := env.find? c then
+            if d'.safety == .unsafe then reached := reached.push c
+    i := i + 1
   for (n, ci) in cs do
     -- 1. foundations
     let axs ← liftCoreM (collectAxioms n)
     for a in axs do
       unless allowedAxioms.contains a do
         errors := errors.push s!"{n} depends on {a}, which is not one of the three standard ones"
-    -- 2. runnable definitions
     if let .defnInfo d := ci then
       if d.safety == .unsafe then
-        unless targets.contains n do
-          errors := errors.push s!"unsafe definition {n} is not an implemented_by target"
-        -- 3. the implementations never touch the model
-        for c in d.value.getUsedConstants do
-          if isModelName c then errors := errors.push s!"unsafe {n} mentions {c}"
-      else if !isAuxiliary env n && !isModelName n then
-        unless isExtern env n || (Compiler.getImplementedBy? env n).isSome do
+        -- 3. unsafe definitions are implementations or their helpers, and never use the model
+        unless reached.contains n do
+          errors := errors.push s!"unsafe definition {n} is neither an implemented_by target nor used by one"
+        for u in modelUses env t.structs d.value do
+          errors := errors.push s!"unsafe {n} mentions {u}"
+      else if !isAuxiliary env n && !isModelName t.structs n then
+        let runs := isExtern env n || (Compiler.getImplementedBy? env n).isSome
+        -- 2. runnable definitions
+        if t.strict && !runs then
           errors := errors.push s!"definition {n} is neither @[extern] nor @[implemented_by]"
+        if !runs then
+          for u in modelUses env t.structs d.value do
+            errors := errors.push s!"definition {n} is neither @[extern] nor @[implemented_by] and uses {u}"
   unless errors.isEmpty do
-    throwError "NumLeanOpenCL.Data.CLBuffer audit failed:\n{"\n".intercalate errors.toList}"
+    throwError "{t.modPrefix} audit failed:\n{"\n".intercalate errors.toList}"
+
+/-- `CLBuffer` modules: every runnable definition is an extern or `implemented_by`. -/
+def clBufferTarget : Target :=
+  { modPrefix := `NumLeanOpenCL.Data.CLBuffer, structs := [`NumLean.CLBuffer], strict := true,
+    minConstants := 30 }
+
+/-- Device scalar modules: instances and host-data definitions through `toHost` are allowed. -/
+def scalarTarget : Target :=
+  { modPrefix := `NumLeanOpenCL.Data.Scalar, structs := [`NumLean.CLFloat32, `NumLean.CLComplex32],
+    strict := false, minConstants := 30 }
+
+run_cmd audit clBufferTarget
+
+run_cmd audit scalarTarget
 
 end OpenCLTests.Audit

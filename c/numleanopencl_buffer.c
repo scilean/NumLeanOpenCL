@@ -5,7 +5,8 @@
 // boxed `Nat`) and `inst` the `ByteRepr K n` instance, both borrowed (`{n : @& Nat} [inst : @&
 // ByteRepr K n]`), so they are never `lean_dec`ed here. A `CLBuffer K` argument is the buffer
 // external object or, by rule 1, a host `ByteArray`; `numleanopencl_view_of` is the only place
-// that tells them apart.
+// that tells them apart. The device scalars of `numleanopencl_scalar.c` are one-element buffers of
+// this kind, or host `ByteArray`s.
 #include "numleanopencl.h"
 
 #include <pthread.h>

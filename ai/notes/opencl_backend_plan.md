@@ -753,6 +753,37 @@ as the host CPU does; hardware deviations are a later plan. No device is refused
 when the device reports it (the program cache already behaves this way). `FP_CONTRACT OFF` stays,
 with no fast-math options. Bitwise host comparisons are printed and never fail, for every op.
 
+#### (g) Step s2 findings: `NumLeanOpenCL/Data/Scalar/Basic.lean` (2026-10-22)
+
+- Done as specified in (a)-(e): `OpenCLType`, `abbrev CL`, `CLFloat32`/`CLComplex32` with the private
+  `model`/`tag`, the externs of `c/numleanopencl_scalar.c` (byte-generic helpers
+  `numleanopencl_scalar_{host,is_host,read,of_elem}` in `c/numleanopencl.h`), `Inhabited` from the
+  `toDevice 0` extern, `OpenCLType` instances (round trips `by rfl`), `ext`/injectivity, `ofElem`
+  with `toHost_ofElem`, host-data ops through `toHost`, host-scalar literals. Lake library
+  `NumLeanOpenCL.Data.Scalar`, aggregator `NumLeanOpenCL/Data/Scalar.lean`.
+- Generated C (`.lake/build/ir/.../Scalar/Basic.c`): `float numleanopencl_float32_to_host(lean_object*)`,
+  `lean_object* numleanopencl_float32_to_device(float)`, `ofElem` takes `(lean_object*, lean_object*)`
+  (the proof argument is erased), `CLComplex32.toDevice` takes the borrowed `Complex32` object.
+- NumLean has no `ToString`/`Repr`/`Inhabited Complex32` and no general `OfNat Complex32 n`
+  (`NUMLEAN_GAPS.md`); `OfNat CLComplex32 n` is `toDevice (Nat.cast n)`.
+- Audit (`Tests/OpenCLTests/Audit.lean`) now covers `NumLeanOpenCL.Data.Scalar.*` with the rules of
+  (e): axioms; a definition that is neither extern nor `implemented_by` uses none of `model`,
+  `ofModel`, `tag`, the structure's `casesOn`/`rec`/..., a `match` auxiliary on it or a primitive
+  projection of it; `unsafe` definitions are `implemented_by` targets or helpers they use (closure
+  over `unsafe` definitions) and mention none of those. `CLBuffer` keeps the strict rule that every
+  runnable definition is an extern or `implemented_by`.
+- **Mutation check (done, reverted):** adding to `Scalar/Basic.lean` plain definitions
+  `def badModel (x : CLFloat32) := x.model`, one using `x.tag`, one with `⟨x, ()⟩` (`ofModel`), one
+  with `CLFloat32.casesOn`, one with `match x with | ⟨a, _⟩ => a`, and an `unsafe def` projecting
+  `CLComplex32.model` made `lake build tests` fail in `OpenCLTests.Audit`, naming each of the six
+  (the first version of the audit missed the four plain ones because it skipped every definition in
+  the structure's namespace; fixed by skipping only the model names themselves).
+- Tests (`Tests/OpenCLTests/Scalar.lean`): exit-criterion `example`s, host round trips (normal
+  values, ±0, ±∞, subnormals, NaN, complex parts) with zero counters, `ofElem` of a device buffer
+  (1 allocation; `toHost`: 1 sync, 4 or 8 bytes down, 1 scalar transfer; twice in two actions: 2
+  syncs), `ofElem` of a host view (nothing counted), `<`/`≤`/`==`/`toString`/`repr` with 0 syncs on
+  host operands and one per pending operand, literals without device traffic.
+
 ## Phase 3: GPU tensors: `ArrayType`, flat representation, transfers
 
 - `ArrayType (CLBuffer K) (CL K)` (rule 3). `get`/`uget` enqueue a device-side copy of one

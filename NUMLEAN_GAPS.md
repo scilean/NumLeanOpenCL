@@ -31,3 +31,23 @@ implemented by a byte copy of `ByteArray.extract (start * n) (min stop size * n)
 decoding), with the same logical definition through the representing bytes as `push`/`pop`. With it
 the `CLBuffer.extract` body becomes `ofBuffer (xs.toBuffer.extract start stop)` and the law is
 `Buffer.toArray_extract`.
+
+## `ToString`, `Repr` and `Inhabited` for `Complex32`
+
+**Missing.** NumLean's `Complex32` (`NumLean/Data/Scalars/Complex32/`) has `BEq`, `Zero`, `One`,
+`NatCast` and `OfScientific`, but no `ToString`, `Repr` or `Inhabited` instance, and no `OfNat
+Complex32 n` for `n ≥ 2` (only through `NatCast`, when Mathlib's `instOfNat` applies).
+
+**Local workaround.** `CLComplex32` (`NumLeanOpenCL/Data/Scalar/Basic.lean`) defines its own
+`ToString` (`"(re, im)"`) and `Repr` (`⟨re, im⟩`) by formatting the two parts of `toHost`, and
+`OfNat CLComplex32 n` as `toDevice (Nat.cast n)`. `Inhabited CLComplex32` is the host scalar `0`.
+The tests write `getD` instead of `[i]!` on `Array Complex32`.
+
+**Suggested API.**
+
+```lean
+instance : Inhabited Complex32 := ⟨⟨0, 0⟩⟩
+instance : ToString Complex32 := ⟨fun z => s!"({z.re}, {z.im})"⟩
+instance : Repr Complex32 where
+  reprPrec z _ := "⟨" ++ repr z.re ++ ", " ++ repr z.im ++ "⟩"
+```

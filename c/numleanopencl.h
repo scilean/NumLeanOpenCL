@@ -187,6 +187,34 @@ cl_int numleanopencl_fill(cl_mem dst, size_t elem_bytes, size_t count, const voi
 cl_int numleanopencl_write_staged(cl_mem mem, size_t offset, const void* src, size_t len);
 
 // ---------------------------------------------------------------------------------------------
+// Device scalars (`NumLeanOpenCL/Data/Scalar/Basic.lean`): `CLFloat32`, `CLComplex32` at run time.
+// ---------------------------------------------------------------------------------------------
+
+// A device scalar is a `lean_object*` in one of two states (plan note, "Settled in Phase 2"):
+// * host: a `ByteArray` of the `elem_bytes` bytes of the value (the `ByteRepr` encoding);
+// * pending: the buffer external object with `elem_bytes` per element and count 1.
+// The helpers are byte-generic in the element size, shared by `CLFloat32` (4) and `CLComplex32`
+// (8). Scalars are little-endian in the bytes, as `ByteRepr` writes them on the host.
+
+// A new host scalar holding the `eb` bytes at `bytes`. No OpenCL call, nothing counted.
+lean_obj_res numleanopencl_scalar_host(const void* bytes, size_t eb);
+
+// Whether the (borrowed) scalar is in the host state.
+int numleanopencl_scalar_is_host(b_lean_obj_arg x);
+
+// Copies the `eb` bytes of the (borrowed) scalar to `out`. Host: a copy, nothing counted.
+// Pending: a blocking `clEnqueueReadBuffer`, counted as 1 host sync, `eb` bytes down and 1 scalar
+// transfer; never memoized. Anything else is an internal panic. On an OpenCL error it panics and
+// zeroes `out`.
+void numleanopencl_scalar_read(b_lean_obj_arg x, size_t eb, void* out);
+
+// Element `i` of the (borrowed) buffer `xs` as a scalar. A device buffer: one allocation of `eb`
+// bytes and one `clEnqueueCopyBuffer`, no launch, no sync: a pending scalar. A host view (rule 1):
+// a host scalar with that element's bytes, no OpenCL call. `i` must be below the size (internal
+// panic otherwise).
+lean_obj_res numleanopencl_scalar_of_elem(b_lean_obj_arg xs, b_lean_obj_arg i, size_t eb);
+
+// ---------------------------------------------------------------------------------------------
 // Counters (plan rule 9). Process-wide, atomic, relaxed.
 // ---------------------------------------------------------------------------------------------
 

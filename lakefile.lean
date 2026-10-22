@@ -79,6 +79,13 @@ lean_lib NumLeanOpenCL.Data.CLBuffer where
   precompileModules := true
   moreLinkLibs := #[libNumLeanOpenCLNative]
 
+/-- Device scalars `CLFloat32`/`CLComplex32`, the `OpenCLType` class and the `CL` gadget: externs,
+precompiled like `NumLeanOpenCL.Data.CLBuffer`. -/
+lean_lib NumLeanOpenCL.Data.Scalar where
+  globs := #[.andSubmodules `NumLeanOpenCL.Data.Scalar]
+  precompileModules := true
+  moreLinkLibs := #[libNumLeanOpenCLNative]
+
 /-- The test modules. Not `Tests.*`: NumLean has `Tests` libraries, which capture that prefix. -/
 lean_lib OpenCLTests where
   srcDir := "Tests"
