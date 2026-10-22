@@ -189,6 +189,17 @@ cl_int numleanopencl_fill(cl_mem dst, size_t elem_bytes, size_t count, const voi
 // write (one counted host sync) and frees the block.
 cl_int numleanopencl_write_staged(cl_mem mem, size_t offset, const void* src, size_t len);
 
+// Writes a device scalar into a buffer, byte-generic in the element size `eb` (the scalar wrappers
+// in `numleanopencl_scalar.c` give the sizes). The scalar `x` is borrowed: a host `ByteArray` of `eb`
+// bytes (a staged non-blocking write, `eb` bytes up) or a one-element buffer object (a device
+// copy: 0 bytes up, no sync). Neither launches a kernel or syncs. `xs` is owned.
+// * `push_elem`: as `pushPattern`: in place when `xs` is an exclusive buffer object with room
+//   (also an empty one with capacity), else a new buffer of `2 * size + 1` elements.
+// * `set_elem`: element `i` (a borrowed `Nat` below the size) is replaced: in place when `xs` is an
+//   exclusive buffer object, else a copy of `xs` is allocated first (the original is intact).
+lean_obj_res numleanopencl_buffer_push_elem(lean_obj_arg xs, b_lean_obj_arg x, size_t eb);
+lean_obj_res numleanopencl_buffer_set_elem(lean_obj_arg xs, b_lean_obj_arg i, b_lean_obj_arg x, size_t eb);
+
 // ---------------------------------------------------------------------------------------------
 // Device scalars (`NumLeanOpenCL/Data/Scalar/Basic.lean`): `CLFloat32`, `CLComplex32` at run time.
 // ---------------------------------------------------------------------------------------------

@@ -1165,6 +1165,36 @@ Both are byte-generic externs (`NumLeanOpenCL/Data/CLBuffer/Copy.lean`, `PushPop
   deltas. Note for test writers: two `CLBuffer.ofBuffer b` of the same `b` in one `do` block are
   merged by the compiler (common subexpression), so the "exclusive" one must be made by `inside`.
 
+#### (b) `setElem` and `pushElem`: a device scalar into a buffer
+
+`CLFloat32.setElem xs i x h`, `CLFloat32.pushElem xs x` and the same for `CLComplex32`
+(`NumLeanOpenCL/Data/Scalar/Elem.lean`) for `ArrayType.set`, `uset` and `push` of `CLBuffer K`. The C is
+byte-generic (`numleanopencl_buffer_set_elem`, `numleanopencl_buffer_push_elem` in
+`c/numleanopencl_buffer.c`, declared in `numleanopencl.h`), with thin per-type wrappers in
+`c/numleanopencl_scalar.c`. `xs` is owned, `x` borrowed. A device scalar is a host `ByteArray` or a
+one-element buffer object, and is placed like a one-element view (`place_elem`): a host scalar is a
+staged non-blocking write of `n` bytes; a pending one is a `clEnqueueCopyBuffer` from its `cl_mem`
+(0 bytes up, no sync: the in-order queue orders it after the command that wrote the scalar). Neither
+function launches a kernel or syncs. `pushPattern` and `pushElem` share one body (`push_view`) whose
+element source is a view, so both write into an exclusive buffer with room, including the empty
+objects with capacity from `emptyWithCapacity`; `append`'s empty-`xs` shortcut is not used (it would
+return the scalar itself and drop the capacity).
+
+| call | allocations | bytes up |
+|---|---|---|
+| `setElem`, exclusive `xs`, host `x` | 0 | `n` |
+| `setElem`, exclusive `xs`, pending `x` | 0 | 0 |
+| `setElem`, shared `xs` (original intact) | 1 (a device copy of `size` elements) | as above |
+| `setElem`, host-view `xs` | 1 (the upload) | `size * n`, plus `n` for a host `x` |
+| `pushElem`, exclusive with room (also an empty buffer with capacity) | 0 | `n` (host `x`), 0 (pending) |
+| `pushElem`, exclusive without room | 1, capacity `2 * size + 1` | as above |
+| `pushElem`, shared `xs` | 1 (capacity `2 * size + 1`, original intact) | as above |
+| `pushElem`, host-view `xs` | 1 | `size * n`, plus `n` for a host `x` |
+
+All with 0 syncs and 0 launches. Tests: `Tests/OpenCLTests/ScalarElem.lean` (both types, every special
+value including NaN and -0, host and pending `x`, exclusive, shared and host-view `xs`), exact counter
+deltas, contents compared bitwise with `Buffer.set` and `Buffer.push`.
+
 ## Phase 4: `TensorType` kernels (data movement)
 
 - OpenCL kernels for `copySlice`, `copySliceSelf`, `swapSliceSelf` and `copyGather`. They are

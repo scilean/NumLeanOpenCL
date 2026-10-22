@@ -8,6 +8,7 @@ import OpenCLTests.ScalarOps
 import OpenCLTests.ScalarAlgebra
 import OpenCLTests.ScalarComplex
 import OpenCLTests.ScalarPhase
+import OpenCLTests.ScalarElem
 import OpenCLTests.Audit
 
 open NumLean
@@ -40,4 +41,5 @@ def main (args : List String) : IO UInt32 := do
   let ok₆ ← runGroup "ScalarAlgebra" OpenCLTests.ScalarAlgebra.run
   let ok₇ ← runGroup "ScalarComplex" OpenCLTests.ScalarComplex.run
   let ok₈ ← runGroup "ScalarPhase" OpenCLTests.ScalarPhase.run
-  return if ok₁ && ok₂ && ok₃ && ok₄ && ok₅ && ok₆ && ok₇ && ok₈ then 0 else 1
+  let ok₉ ← runGroup "ScalarElem" OpenCLTests.ScalarElem.run
+  return if ok₁ && ok₂ && ok₃ && ok₄ && ok₅ && ok₆ && ok₇ && ok₈ && ok₉ then 0 else 1

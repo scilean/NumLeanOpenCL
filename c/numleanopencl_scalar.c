@@ -64,6 +64,24 @@ lean_obj_res numleanopencl_scalar_of_elem(b_lean_obj_arg xs, b_lean_obj_arg i, s
     return numleanopencl_buffer_box(mem, eb, 1, eb);
 }
 
+// `CLFloat32.setElem (xs : CLBuffer Float32) (i : @& Nat) (x : @& CLFloat32) h` and `pushElem`.
+LEAN_EXPORT lean_obj_res numleanopencl_float32_set_elem(lean_obj_arg xs, b_lean_obj_arg i, b_lean_obj_arg x) {
+    return numleanopencl_buffer_set_elem(xs, i, x, sizeof(float));
+}
+
+LEAN_EXPORT lean_obj_res numleanopencl_float32_push_elem(lean_obj_arg xs, b_lean_obj_arg x) {
+    return numleanopencl_buffer_push_elem(xs, x, sizeof(float));
+}
+
+// `CLComplex32.setElem` and `pushElem`.
+LEAN_EXPORT lean_obj_res numleanopencl_complex32_set_elem(lean_obj_arg xs, b_lean_obj_arg i, b_lean_obj_arg x) {
+    return numleanopencl_buffer_set_elem(xs, i, x, 2 * sizeof(float));
+}
+
+LEAN_EXPORT lean_obj_res numleanopencl_complex32_push_elem(lean_obj_arg xs, b_lean_obj_arg x) {
+    return numleanopencl_buffer_push_elem(xs, x, 2 * sizeof(float));
+}
+
 // ---------------------------------------------------------------------------------------------
 // Scalar kernels: `opencl/scalar.cl`
 // ---------------------------------------------------------------------------------------------

@@ -338,30 +338,45 @@ static size_t grown_capacity(size_t count) {
     return 2 * count + 1;
 }
 
-// `CLBuffer.pushPattern (xs : CLBuffer K) (pattern : @& Buffer K) h`: appends the one element of
-// `pattern`. `xs` is owned.
-// * Exclusive buffer object with room (`(count + 1) * n <= capacity`): the element is written at
-//   offset `count * n` (a non-blocking staged write), the count is bumped and `xs` is returned:
-//   no allocation, no copy.
+// The element source of a push or a set: a view with at least one element, whose first element is
+// placed in the destination. Host: its bytes; device: the first element of its `cl_mem`.
+// Writes `elem_bytes` bytes at byte offset `off` of `dst`: a staged non-blocking write for host
+// bytes (`elem_bytes` bytes up), a `clEnqueueCopyBuffer` for device memory (0 bytes up, no sync: the
+// in-order queue orders it after the command that wrote the source).
+static cl_int place_elem(const numleanopencl_view* e, cl_mem dst, size_t off) {
+    if (e->is_host) return numleanopencl_write_staged(dst, off, e->host, e->elem_bytes);
+    return clEnqueueCopyBuffer(numleanopencl_queue(), e->mem, dst, 0, off, e->elem_bytes, 0, NULL, NULL);
+}
+
+// The view of a (borrowed) scalar object `x` of element size `eb`: a host `ByteArray` of exactly
+// `eb` bytes or a buffer object with exactly one element. Anything else is an internal panic.
+static void scalar_view_of(size_t eb, b_lean_obj_arg x, numleanopencl_view* e) {
+    numleanopencl_view_of(lean_box(eb), x, e);
+    if (e->is_host ? lean_sarray_size(x) != eb : e->count != 1)
+        lean_internal_panic("NumLeanOpenCL: a device scalar is not exactly one element");
+}
+
+// The body of `pushPattern` and `pushElem`: appends the first element of the view `e`. `xs` is
+// owned.
+// * Exclusive buffer object with room (`(count + 1) * n <= capacity`; an empty one with capacity
+//   from `emptyWithCapacity` or `pop` counts): the element is placed at offset `count * n`, the
+//   count is bumped and `xs` is returned: no allocation, no copy.
 // * Otherwise a new buffer of `2 * count + 1` elements is allocated, the old contents are copied
 //   on the device (`clEnqueueCopyBuffer`; the old `cl_mem` is released with `xs`, which is safe with
-//   pending commands) and the element is written: 1 allocation. A host view (rule 1) is first
+//   pending commands) and the element is placed: 1 allocation. A host view (rule 1) is first
 //   written to the new buffer by a staged write instead of the copy.
 // On failure it panics and returns `xs`.
-LEAN_EXPORT lean_obj_res numleanopencl_buffer_push_pattern(b_lean_obj_arg n, b_lean_obj_arg inst,
-                                                           lean_obj_arg xs, b_lean_obj_arg pattern) {
-    (void)inst;
+static lean_obj_res push_view(lean_obj_arg xs, const numleanopencl_view* e) {
     numleanopencl_view v;
-    numleanopencl_view_of(n, xs, &v);
+    numleanopencl_view_of(lean_box(e->elem_bytes), xs, &v);
     size_t eb = v.elem_bytes;
     size_t count = v.count;
-    if (lean_sarray_size(pattern) < eb) lean_internal_panic("NumLeanOpenCL: pushPattern: pattern shorter than an element");
-    cl_int e;
+    cl_int err;
     if (!v.is_host && lean_is_exclusive(xs)) {
         numleanopencl_buffer* b = (numleanopencl_buffer*)lean_get_external_data(xs);
-        if ((count + 1) * eb <= b->capacity) {
-            e = numleanopencl_write_staged(b->mem, count * eb, lean_sarray_cptr(pattern), eb);
-            if (e != CL_SUCCESS) return numleanopencl_panic_cl(xs, "clEnqueueWriteBuffer", e);
+        if ((count + 1) * eb <= b->capacity && (e->is_host || e->mem != b->mem)) {
+            err = place_elem(e, b->mem, count * eb);
+            if (err != CL_SUCCESS) return numleanopencl_panic_cl(xs, "pushing an element", err);
             b->count = count + 1;
             return xs;
         }
@@ -370,22 +385,39 @@ LEAN_EXPORT lean_obj_res numleanopencl_buffer_push_pattern(b_lean_obj_arg n, b_l
     size_t cap = grown_capacity(count);
     if (cap > SIZE_MAX / eb) lean_internal_panic_out_of_memory();
     size_t cap_bytes = cap * eb;
-    cl_mem mem = numleanopencl_alloc(cap_bytes, CL_MEM_READ_WRITE, NULL, &e);
-    if (!mem) return numleanopencl_panic_cl(xs, "clCreateBuffer", e);
+    cl_mem mem = numleanopencl_alloc(cap_bytes, CL_MEM_READ_WRITE, NULL, &err);
+    if (!mem) return numleanopencl_panic_cl(xs, "clCreateBuffer", err);
     if (count > 0) {
-        e = v.is_host ? numleanopencl_write_staged(mem, 0, v.host, count * eb) : copy_buffer(v.mem, mem, count * eb);
-        if (e != CL_SUCCESS) {
+        err = v.is_host ? numleanopencl_write_staged(mem, 0, v.host, count * eb) : copy_buffer(v.mem, mem, count * eb);
+        if (err != CL_SUCCESS) {
             clReleaseMemObject(mem);
-            return numleanopencl_panic_cl(xs, v.is_host ? "clEnqueueWriteBuffer" : "clEnqueueCopyBuffer", e);
+            return numleanopencl_panic_cl(xs, v.is_host ? "clEnqueueWriteBuffer" : "clEnqueueCopyBuffer", err);
         }
     }
-    e = numleanopencl_write_staged(mem, count * eb, lean_sarray_cptr(pattern), eb);
-    if (e != CL_SUCCESS) {
+    err = place_elem(e, mem, count * eb);
+    if (err != CL_SUCCESS) {
         clReleaseMemObject(mem);
-        return numleanopencl_panic_cl(xs, "clEnqueueWriteBuffer", e);
+        return numleanopencl_panic_cl(xs, "pushing an element", err);
     }
     lean_dec(xs);
     return numleanopencl_buffer_box(mem, eb, count + 1, cap_bytes);
+}
+
+// `CLBuffer.pushPattern (xs : CLBuffer K) (pattern : @& Buffer K) h`: appends the one element of
+// `pattern` (see `push_view`). `xs` is owned.
+LEAN_EXPORT lean_obj_res numleanopencl_buffer_push_pattern(b_lean_obj_arg n, b_lean_obj_arg inst,
+                                                           lean_obj_arg xs, b_lean_obj_arg pattern) {
+    (void)inst;
+    numleanopencl_view e;
+    numleanopencl_view_of(n, pattern, &e);
+    if (lean_sarray_size(pattern) < e.elem_bytes) lean_internal_panic("NumLeanOpenCL: pushPattern: pattern shorter than an element");
+    return push_view(xs, &e);
+}
+
+lean_obj_res numleanopencl_buffer_push_elem(lean_obj_arg xs, b_lean_obj_arg x, size_t eb) {
+    numleanopencl_view e;
+    scalar_view_of(eb, x, &e);
+    return push_view(xs, &e);
 }
 
 // `CLBuffer.pop (xs : CLBuffer K) : CLBuffer K`. `xs` is owned.
@@ -615,4 +647,49 @@ LEAN_EXPORT lean_obj_res numleanopencl_buffer_empty_with_capacity(b_lean_obj_arg
     cl_mem mem = numleanopencl_alloc(bytes, CL_MEM_READ_WRITE, NULL, &err);
     if (!mem) return numleanopencl_buffer_box(NULL, eb, 0, 0);
     return numleanopencl_buffer_box(mem, eb, 0, bytes);
+}
+
+// `setElem`: `xs` with element `i` replaced by the (borrowed) device scalar `x` of element size
+// `eb`. `xs` is owned.
+// * Exclusive buffer object: the scalar is placed at offset `i * n` in place: 0 allocations. A host
+//   `x` is a staged non-blocking write (`eb` bytes up), a pending `x` a device copy (0 bytes up).
+// * Shared buffer object: a new buffer of `count` elements is allocated and the contents copied on
+//   the device (1 allocation), then the scalar is placed in it; the original is intact. A host view
+//   of `xs` (rule 1) is uploaded to the new buffer instead (1 allocation, `count * n` bytes up).
+// No kernel, no sync. On failure it panics and returns `xs`.
+lean_obj_res numleanopencl_buffer_set_elem(lean_obj_arg xs, b_lean_obj_arg i, b_lean_obj_arg x, size_t eb) {
+    numleanopencl_view e;
+    scalar_view_of(eb, x, &e);
+    numleanopencl_view v;
+    numleanopencl_view_of(lean_box(eb), xs, &v);
+    size_t count = v.count;
+    if (!lean_is_scalar(i) || lean_unbox(i) >= count) lean_internal_panic("NumLeanOpenCL: setElem: index out of range");
+    size_t off = lean_unbox(i) * eb;
+    cl_int err;
+    if (!v.is_host && lean_is_exclusive(xs) && (e.is_host || e.mem != v.mem)) {
+        err = place_elem(&e, v.mem, off);
+        if (err != CL_SUCCESS) return numleanopencl_panic_cl(xs, "setting an element", err);
+        return xs;
+    }
+    if (!numleanopencl_ensure_init()) return numleanopencl_panic_init(xs);
+    size_t bytes = count * eb;
+    cl_mem mem;
+    if (v.is_host) {
+        mem = numleanopencl_alloc(bytes, CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR, (void*)v.host, &err);
+        if (mem) numleanopencl_count_bytes_up(bytes);
+    } else {
+        mem = numleanopencl_alloc(bytes, CL_MEM_READ_WRITE, NULL, &err);
+        if (mem && (err = copy_buffer(v.mem, mem, bytes)) != CL_SUCCESS) {
+            clReleaseMemObject(mem);
+            return numleanopencl_panic_cl(xs, "clEnqueueCopyBuffer", err);
+        }
+    }
+    if (!mem) return numleanopencl_panic_cl(xs, "clCreateBuffer", err);
+    err = place_elem(&e, mem, off);
+    if (err != CL_SUCCESS) {
+        clReleaseMemObject(mem);
+        return numleanopencl_panic_cl(xs, "setting an element", err);
+    }
+    lean_dec(xs);
+    return numleanopencl_buffer_box(mem, eb, count, bytes);
 }
