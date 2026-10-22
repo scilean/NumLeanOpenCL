@@ -895,6 +895,34 @@ allocation and 1 launch, 0 syncs, 0 bytes up; nothing for `m = 0`.
   data, class functions). A unary op on a pending operand passed through the test helper `inside`
   may consume it in place, so the tests accept 0 or 1 allocations there.
 
+#### (m) Step s8: `CLComplex32` arithmetic on the device (2026-10-22)
+
+- **Kernels** (`opencl/scalar.cl`, program `-DT=float2 -DR=float -DIS_COMPLEX=1`; `.x` is `re`, `.y`
+  is `im`): `scalar_unop` (neg, inv, star), `scalar_binop` (add, sub, mul, div), and the cross-type
+  `scalar_c2r` (re, im), `scalar_rr2c` (make), `scalar_r2c` (algebraMap), `scalar_rc2c` (real
+  action), `scalar_cpow` (`npowRec`: `acc = 1; n times acc = acc * z`, a `ulong` count and a flag for
+  the inverse of `zpow` on `negSucc`). The operations follow NumLean's `Complex32` definitions one
+  float operation at a time (`Mul`: `⟨a*c - b*d, a*d + b*c⟩`; `Inv`: `d = a*a + b*b; ⟨a/d, -b/d⟩`;
+  `Div`: the inverse, then the product). Op codes `SCALAR_OP_*` = `CLComplex32.Op.*`. The Runtime
+  test builds both programs.
+- **C.** `numleanopencl_scalar_apply` generalises `numleanopencl_scalar_unop/binop`: any kernel of
+  the program, a result element size and operand element sizes of their own, extra by-value
+  arguments. The in-place rule reuses an exclusive operand **of the result's element size** only
+  (so `rsmul` may reuse its complex operand, `re`/`make`/`algebraMap` never reuse). Externs
+  `numleanopencl_c32_{unop,binop,to_real,make,of_real,rsmul,npow,zpow}`; `npow`/`zpow` take the
+  exponent borrowed and panic (returning a host zero) when it is not a scalar `Nat`/`Int`.
+- **Lean** (`Scalar/Complex32.lean`): dispatching defs `add sub mul div neg inv star make re im
+  rsmul algebraMap npow zpow` (logical bodies the host `Complex32` ops on `toHost`; host path when
+  every operand is host), instances `Add Sub Mul Div Neg Inv Star`, `@[simp] toHost_*` lemmas.
+- **Observed on the Iris Xe** (`Tests/OpenCLTests/ScalarComplex.lean`: 14 complex and 10 real values,
+  all host/pending combinations; host-host bit-identical with zero counters; pending 1 launch, at most
+  1 allocation, 0 syncs, 0 bytes up). Tolerances (ulp per component): add, sub, neg, star, re, im,
+  make, algebraMap, rsmul 0; mul 1; inv 5; npow and nonnegative zpow 1; div and negative zpow
+  normwise (each component within `1e-5` of the larger host component). No bitwise mismatch for
+  add, sub, mul, neg, star, re, im, make, rsmul, algebraMap; inv 2 of 28 (1 ulp); div 57 of 1176
+  (the inverse's division rounds differently and the product amplifies it where components cancel,
+  hence the normwise bound); npow/zpow 3 of 154 (1 ulp, all negative exponents).
+
 ## Phase 3: GPU tensors: `ArrayType`, flat representation, transfers
 
 - `ArrayType (CLBuffer K) (CL K)` (rule 3). `get`/`uget` enqueue a device-side copy of one

@@ -93,14 +93,14 @@ void numleanopencl_scalar_set_args(b_lean_obj_arg x, size_t eb, numleanopencl_sc
     out[2].value = &st->on_device;
 }
 
-// Whether the owned operand `x` is a pending scalar whose buffer the result may be written into:
-// a buffer object (never a host `ByteArray`) of the result's element size, with one element, that
-// is exclusive. A shared object, and a persistent one (reference count 0, e.g. a closed term), are
-// never exclusive.
-static int can_reuse(lean_object* x, size_t eb) {
-    if (!lean_is_exclusive(x) || lean_is_sarray(x)) return 0;
+// Whether the owned operand `x` (of element size `eb_x`) is a pending scalar whose buffer the result
+// (of element size `eb_out`) may be written into: a buffer object (never a host `ByteArray`) of the
+// result's element size, with one element, that is exclusive. A shared object, and a persistent one
+// (reference count 0, e.g. a closed term), are never exclusive.
+static int can_reuse(lean_object* x, size_t eb_x, size_t eb_out) {
+    if (eb_x != eb_out || !lean_is_exclusive(x) || lean_is_sarray(x)) return 0;
     numleanopencl_view v;
-    numleanopencl_view_of(lean_box(eb), x, &v);
+    numleanopencl_view_of(lean_box(eb_x), x, &v);
     return !v.is_host && v.count == 1 && v.mem != NULL;
 }
 
@@ -109,50 +109,51 @@ static cl_mem reuse_mem(lean_object* x) {
     return ((numleanopencl_buffer*)lean_get_external_data(x))->mem;
 }
 
-// The op on the owned operands (`b == NULL` for a unary op); consumes them and returns the pending
-// result. In place (plan rule 4): if the first operand, else the second, can be reused, the kernel
-// writes the result into its `cl_mem` and that object is returned: no allocation. This is legal
-// because `scalar.cl` reads every operand before it writes `out[0]` and has no `restrict`, so `out`
-// may be the buffer of an operand (the same `cl_mem` is passed as `out` and as that operand's
-// buffer). Otherwise one allocation. On an error the operands are released and a host scalar is
-// returned after the panic.
-static lean_obj_res scalar_op(size_t eb, const char* options, int op, lean_obj_arg a, lean_obj_arg b) {
+lean_obj_res numleanopencl_scalar_apply(const char* options, const char* kernel, size_t eb_out, int op,
+                                        lean_obj_arg a, size_t eb_a, lean_obj_arg b, size_t eb_b,
+                                        const numleanopencl_arg* extra, cl_uint n_extra) {
     lean_object* fail = NULL;
     lean_object* reuse = NULL;
     cl_mem mem = NULL;
     char err[4096];
     cl_int e;
+    if (n_extra > 4) lean_internal_panic("NumLeanOpenCL: too many extra scalar kernel arguments");
     if (!numleanopencl_ensure_init()) {
-        fail = numleanopencl_panic_init(zero_scalar(eb));
+        fail = numleanopencl_panic_init(zero_scalar(eb_out));
     } else {
-        numleanopencl_kernel* k =
-            numleanopencl_get_kernel("scalar", options, b ? "scalar_binop" : "scalar_unop", err, sizeof err);
+        numleanopencl_kernel* k = numleanopencl_get_kernel("scalar", options, kernel, err, sizeof err);
         if (!k) {
-            fail = numleanopencl_panic_msg(zero_scalar(eb), err);
+            fail = numleanopencl_panic_msg(zero_scalar(eb_out), err);
         } else {
-            if (can_reuse(a, eb)) reuse = a;
-            else if (b && can_reuse(b, eb)) reuse = b;
+            if (can_reuse(a, eb_a, eb_out)) reuse = a;
+            else if (b && can_reuse(b, eb_b, eb_out)) reuse = b;
             if (reuse) {
                 mem = reuse_mem(reuse);
             } else {
-                mem = numleanopencl_alloc(eb, CL_MEM_READ_WRITE, NULL, &e);
-                if (!mem) fail = numleanopencl_panic_cl(zero_scalar(eb), "clCreateBuffer", e);
+                mem = numleanopencl_alloc(eb_out, CL_MEM_READ_WRITE, NULL, &e);
+                if (!mem) fail = numleanopencl_panic_cl(zero_scalar(eb_out), "clCreateBuffer", e);
             }
             if (!fail) {
                 cl_int cop = op;
                 numleanopencl_scalar_arg sa, sb;
-                numleanopencl_arg args[8];
-                args[0].size = sizeof cop;
-                args[0].value = &cop;
-                args[1].size = sizeof mem;
-                args[1].value = &mem;
-                numleanopencl_scalar_set_args(a, eb, &sa, args + 2);
-                if (b) numleanopencl_scalar_set_args(b, eb, &sb, args + 5);
+                numleanopencl_arg args[12];
+                cl_uint n = 0;
+                args[n].size = sizeof cop;
+                args[n++].value = &cop;
+                args[n].size = sizeof mem;
+                args[n++].value = &mem;
+                numleanopencl_scalar_set_args(a, eb_a, &sa, args + n);
+                n += 3;
+                if (b) {
+                    numleanopencl_scalar_set_args(b, eb_b, &sb, args + n);
+                    n += 3;
+                }
+                for (cl_uint i = 0; i < n_extra; i++) args[n++] = extra[i];
                 size_t global = 1;
-                e = numleanopencl_launch(k, b ? 8 : 5, args, 1, &global, NULL);
+                e = numleanopencl_launch(k, n, args, 1, &global, NULL);
                 if (e != CL_SUCCESS) {
                     if (!reuse) clReleaseMemObject(mem);
-                    fail = numleanopencl_panic_cl(zero_scalar(eb), "scalar kernel", e);
+                    fail = numleanopencl_panic_cl(zero_scalar(eb_out), "scalar kernel", e);
                 }
             }
         }
@@ -173,16 +174,16 @@ static lean_obj_res scalar_op(size_t eb, const char* options, int op, lean_obj_a
     }
     lean_dec(a);
     if (b) lean_dec(b);
-    return numleanopencl_buffer_box(mem, eb, 1, eb);
+    return numleanopencl_buffer_box(mem, eb_out, 1, eb_out);
 }
 
 lean_obj_res numleanopencl_scalar_unop(size_t eb, const char* options, int op, lean_obj_arg a) {
-    return scalar_op(eb, options, op, a, NULL);
+    return numleanopencl_scalar_apply(options, "scalar_unop", eb, op, a, eb, NULL, 0, NULL, 0);
 }
 
 lean_obj_res numleanopencl_scalar_binop(size_t eb, const char* options, int op, lean_obj_arg a,
                                         lean_obj_arg b) {
-    return scalar_op(eb, options, op, a, b);
+    return numleanopencl_scalar_apply(options, "scalar_binop", eb, op, a, eb, b, eb, NULL, 0);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -292,4 +293,68 @@ LEAN_EXPORT lean_obj_res numleanopencl_f32_unop(uint32_t op, lean_obj_arg a) {
 // `CLFloat32.devBinop (op : UInt32) (a b : CLFloat32) : CLFloat32`.
 LEAN_EXPORT lean_obj_res numleanopencl_f32_binop(uint32_t op, lean_obj_arg a, lean_obj_arg b) {
     return numleanopencl_scalar_binop(sizeof(float), F32_OPTIONS, (int)op, a, b);
+}
+
+// ---------------------------------------------------------------------------------------------
+// `CLComplex32` ops with a pending result: `opencl/scalar.cl` with T = float2, R = float.
+// ---------------------------------------------------------------------------------------------
+
+#define C32_OPTIONS "-DT=float2 -DR=float -DIS_COMPLEX=1"
+#define F4 sizeof(float)
+#define C8 (2 * sizeof(float))
+
+// `CLComplex32.devUnop (op : UInt32) (a : CLComplex32) : CLComplex32`: neg, inv, star.
+LEAN_EXPORT lean_obj_res numleanopencl_c32_unop(uint32_t op, lean_obj_arg a) {
+    return numleanopencl_scalar_unop(C8, C32_OPTIONS, (int)op, a);
+}
+
+// `CLComplex32.devBinop (op : UInt32) (a b : CLComplex32) : CLComplex32`: add, sub, mul, div.
+LEAN_EXPORT lean_obj_res numleanopencl_c32_binop(uint32_t op, lean_obj_arg a, lean_obj_arg b) {
+    return numleanopencl_scalar_binop(C8, C32_OPTIONS, (int)op, a, b);
+}
+
+// `CLComplex32.devToReal (op : UInt32) (a : CLComplex32) : CLFloat32`: `re`, `im`.
+LEAN_EXPORT lean_obj_res numleanopencl_c32_to_real(uint32_t op, lean_obj_arg a) {
+    return numleanopencl_scalar_apply(C32_OPTIONS, "scalar_c2r", F4, (int)op, a, C8, NULL, 0, NULL, 0);
+}
+
+// `CLComplex32.devMake (a b : CLFloat32) : CLComplex32`.
+LEAN_EXPORT lean_obj_res numleanopencl_c32_make(lean_obj_arg a, lean_obj_arg b) {
+    return numleanopencl_scalar_apply(C32_OPTIONS, "scalar_rr2c", C8, 0, a, F4, b, F4, NULL, 0);
+}
+
+// `CLComplex32.devOfReal (r : CLFloat32) : CLComplex32` (`algebraMap`): `⟨r, 0⟩`.
+LEAN_EXPORT lean_obj_res numleanopencl_c32_of_real(lean_obj_arg r) {
+    return numleanopencl_scalar_apply(C32_OPTIONS, "scalar_r2c", C8, 0, r, F4, NULL, 0, NULL, 0);
+}
+
+// `CLComplex32.devRsmul (r : CLFloat32) (z : CLComplex32) : CLComplex32`: `⟨r * re z, r * im z⟩`.
+LEAN_EXPORT lean_obj_res numleanopencl_c32_rsmul(lean_obj_arg r, lean_obj_arg z) {
+    return numleanopencl_scalar_apply(C32_OPTIONS, "scalar_rc2c", C8, 0, r, F4, z, C8, NULL, 0);
+}
+
+static lean_obj_res cpow_apply(lean_obj_arg z, cl_ulong count, cl_int negative) {
+    numleanopencl_arg extra[2] = {{sizeof count, &count}, {sizeof negative, &negative}};
+    return numleanopencl_scalar_apply(C32_OPTIONS, "scalar_cpow", C8, 0, z, C8, NULL, 0, extra, 2);
+}
+
+// `CLComplex32.devNpow (n : @& Nat) (z : CLComplex32) : CLComplex32`: `npowRec z n` by a loop of
+// `n` products in the kernel. A count that is not a scalar `Nat` panics (returning a host zero).
+LEAN_EXPORT lean_obj_res numleanopencl_c32_npow(b_lean_obj_arg n, lean_obj_arg z) {
+    if (!lean_is_scalar(n)) {
+        lean_dec(z);
+        return numleanopencl_panic_msg(zero_scalar(C8), "NumLeanOpenCL: CLComplex32.npow: the exponent is not a scalar Nat");
+    }
+    return cpow_apply(z, (cl_ulong)lean_unbox(n), 0);
+}
+
+// `CLComplex32.devZpow (n : @& Int) (z : CLComplex32) : CLComplex32`: `zpowRec z n`: `npowRec z n`
+// for `n ≥ 0`, else the inverse of `npowRec z |n|`. A big `Int` panics.
+LEAN_EXPORT lean_obj_res numleanopencl_c32_zpow(b_lean_obj_arg n, lean_obj_arg z) {
+    if (!lean_is_scalar(n)) {
+        lean_dec(z);
+        return numleanopencl_panic_msg(zero_scalar(C8), "NumLeanOpenCL: CLComplex32.zpow: the exponent is not a scalar Int");
+    }
+    int64_t v = lean_scalar_to_int64(n);
+    return cpow_apply(z, (cl_ulong)(v < 0 ? -v : v), v < 0 ? 1 : 0);
 }

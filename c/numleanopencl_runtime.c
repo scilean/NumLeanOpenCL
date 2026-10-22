@@ -1,7 +1,7 @@
 // Runtime core of the OpenCL backend (plan rules 4 and 9): the process-wide context, device and
 // in-order queue created lazily, device selection, error names and panics, the counters, and the
 // IO entry points `init`, `deviceInfo`, `deviceNames`, `counters`, `resetCounters`. The counters
-// are also bumped by the device scalar externs and scalar kernels (`numleanopencl_scalar.c`; an in-place result allocates nothing).
+// are also bumped by the device scalar externs and scalar kernels (`numleanopencl_scalar.c`, real and complex; an in-place result allocates nothing).
 #define _GNU_SOURCE
 #include "numleanopencl.h"
 

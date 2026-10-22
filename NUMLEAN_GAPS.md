@@ -41,7 +41,8 @@ Complex32 n` for `n ≥ 2` (only through `NatCast`, when Mathlib's `instOfNat` a
 **Local workaround.** `CLComplex32` (`NumLeanOpenCL/Data/Scalar/Basic.lean`) defines its own
 `ToString` (`"(re, im)"`) and `Repr` (`⟨re, im⟩`) by formatting the two parts of `toHost`, and
 `OfNat CLComplex32 n` as `toDevice (Nat.cast n)`. `Inhabited CLComplex32` is the host scalar `0`.
-The tests write `getD` instead of `[i]!` on `Array Complex32`.
+The tests write `getD` instead of `[i]!` on `Array Complex32`, or declare a test-local
+`Inhabited Complex32`.
 
 **Suggested API.**
 

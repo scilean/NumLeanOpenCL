@@ -228,6 +228,15 @@ typedef struct {
 void numleanopencl_scalar_set_args(b_lean_obj_arg x, size_t eb, numleanopencl_scalar_arg* st,
                                    numleanopencl_arg out[3]);
 
+// The general scalar op (all kernels of `opencl/scalar.cl` take `(int op, __global OUT* out, operand
+// triples…, extra arguments…)`): the kernel `kernel` of the program `options`, the result of
+// element size `eb_out`, the owned operands `a` (element size `eb_a`) and `b` (`NULL` for none;
+// `eb_b`), and `n_extra <= 4` extra by-value arguments after the operands (`extra` points to
+// descriptors that must stay alive during the call). The in-place rule applies to an exclusive
+// operand whose element size is `eb_out`. Operands of different element sizes are fine.
+lean_obj_res numleanopencl_scalar_apply(const char* options, const char* kernel, size_t eb_out, int op,
+                                        lean_obj_arg a, size_t eb_a, lean_obj_arg b, size_t eb_b,
+                                        const numleanopencl_arg* extra, cl_uint n_extra);
 // A scalar op with a pending result (`opencl/scalar.cl`, program options `options`): builds the
 // program through the cache, allocates a one-element result buffer (1 allocation), launches
 // `scalar_unop` / `scalar_binop` with global size 1 and returns the pending scalar: one launch, no
