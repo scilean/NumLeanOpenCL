@@ -11,13 +11,17 @@ device buffer), on normal values, ±0, subnormals, ±∞, NaN and extreme magnit
 
 * **host-host** results equal the Lean host operation bit for bit (hard check), with all counters
   zero;
-* **pending** combinations cost exactly 1 launch and 1 allocation (0 syncs, 0 bytes up). The
+* **pending** combinations cost exactly 1 launch and 1 allocation (0 syncs, 0 bytes up), since
+  their operands are shared (`inReuse` below tests the in-place reuse of exclusive ones). The
   results must be within the documented tolerance, which fails the test: NaN iff NaN, otherwise at
   most 1 ulp (`+ - *`) or 3 ulp (`/`, which OpenCL need not round correctly: 2.5 ulp), or both
   results of magnitude at most the smallest normal (a device may flush subnormals). Bitwise
   mismatches are printed (count, maximal ulp distance, the first few) and never fail the test;
 * the phase's counts: chains of 10 operations on host and pending scalars, `toHost` and
-  `decide (s < tol)`, and determinism of a repeated chain.
+  `decide (s < tol)`, and determinism of a repeated chain;
+* in-place reuse (plan rule 4): an exclusive pending operand (the first, else the second) is
+  overwritten by the result: 0 allocations; a shared one is never written (1 allocation, and it
+  reads back unchanged); results equal the non-in-place results bitwise.
 
 Inputs of the measured calls are read from an `IO.Ref` inside the action (`inside`), so that the
 compiler can neither hoist nor share the calls.
@@ -161,7 +165,9 @@ def chainCounts : IO Unit := do
   let xs ← inside CLBuffer.ofBuffer (Buffer.ofArray #[x0])
   let s0 ← inside (fun p : CLBuffer Float32 × Nat => ofElemAt p.1 p.2) (xs, 0)
   let (s, d) ← OpenCL.withCounters (inside chain10 s0)
-  check (d == { kernelLaunches := 10, allocations := 10 }) s!"chain with a pending operand: counters {repr d}"
+  -- `s0` is shared (it is used again below), so the first operation allocates; the later ones
+  -- reuse the exclusive intermediate in place
+  check (d == { kernelLaunches := 10, allocations := 1 }) s!"chain with a pending operand: counters {repr d}"
   -- observing: one sync each time, no memoization
   let (v1, d1) ← OpenCL.withCounters (inside CLFloat32.toHost s)
   let (v2, d2) ← OpenCL.withCounters (inside CLFloat32.toHost s)
@@ -175,10 +181,129 @@ def chainCounts : IO Unit := do
   check (d == read4 && b == decide (0.5 < expected)) s!"decide (literal < pending): {b}, {repr d}"
   -- determinism: the same program twice gives the same bits and the same counters
   let (s', d') ← OpenCL.withCounters (inside chain10 s0)
-  check (d' == { kernelLaunches := 10, allocations := 10 }) s!"second chain: counters {repr d'}"
+  check (d' == { kernelLaunches := 10, allocations := 1 }) s!"second chain: counters {repr d'}"
+  -- `s0` is still used here, hence shared above: neither chain wrote into it
+  let (v0, _) ← OpenCL.withCounters (inside CLFloat32.toHost s0)
+  check (v0.toBits == x0.toBits) s!"the chains changed their shared operand: {v0}"
   let (v3, d3) ← OpenCL.withCounters (inside CLFloat32.toHost s')
   check (d3 == read4 && v3.toBits == v1.toBits) s!"second chain: result {v3}, first {v1}, {repr d3}"
   IO.println s!"OpenCLTests.ScalarOps: chain of 10 ops: host {expected}, pending {v1}"
+
+/-- How an operand is held while an operation runs. -/
+inductive Mode where
+  /-- A host scalar. -/
+  | host
+  /-- A pending scalar that the test also keeps (so it is shared) and reads back afterwards. -/
+  | shared
+  /-- A pending scalar whose only reference is consumed by the operation. -/
+  | excl
+  deriving BEq
+
+def Mode.noExcl : Mode → Mode
+  | .excl => .shared
+  | m => m
+
+/-- A pending scalar holding `x` (one allocation: `ofElem` of a device buffer). -/
+def pendingOf (x : Float32) : IO CLFloat32 := do
+  let xs ← inside CLBuffer.ofBuffer (Buffer.ofArray #[x])
+  inside (fun p : CLBuffer Float32 × Nat => ofElemAt p.1 p.2) (xs, 0)
+
+/-- The kept handle of an operand (a placeholder for an exclusive one) and the reference that holds
+the only reference of an exclusive one. -/
+def operand (m : Mode) (x : Float32) : IO (CLFloat32 × IO.Ref (Option CLFloat32)) := do
+  match m with
+  | .host => return (CLFloat32.toDevice x, ← IO.mkRef none)
+  | .shared => return (← pendingOf x, ← IO.mkRef none)
+  | .excl =>
+    let p ← pendingOf x
+    return (default, ← IO.mkRef (some p))
+
+/-- The operand as passed to the operation: an exclusive one is taken out of its reference, as
+Phase 1's in-place tests do. -/
+def fetch (m : Mode) (h : CLFloat32) (r : IO.Ref (Option CLFloat32)) : IO CLFloat32 :=
+  match m with
+  | .excl => r.modifyGet fun o => (o.getD default, none)
+  | _ => pure h
+
+def unchanged (label : String) (m : Mode) (h : CLFloat32) (x : Float32) : IO Unit := do
+  if m == .shared then
+    let (v, _) ← OpenCL.withCounters (inside CLFloat32.toHost h)
+    check (v.toBits == x.toBits) s!"{label}: a shared operand changed from {x} to {v}"
+
+/-- Runs `f` on one operand of the given mode: the result bits and the counters of the operation. -/
+def runUn (label : String) (f : CLFloat32 → CLFloat32) (x : Float32) (m : Mode) :
+    IO (UInt32 × OpenCL.Counters) := do
+  let (h, r) ← operand m x
+  let (res, d) ← OpenCL.withCounters do
+    let a ← fetch m h r
+    pure (f a)
+  let (v, _) ← OpenCL.withCounters (inside CLFloat32.toHost res)
+  unchanged label m h x
+  return (v.toBits, d)
+
+def runBin (label : String) (f : CLFloat32 → CLFloat32 → CLFloat32) (x y : Float32) (ma mb : Mode) :
+    IO (UInt32 × OpenCL.Counters) := do
+  let (ha, ra) ← operand ma x
+  let (hb, rb) ← operand mb y
+  let (res, d) ← OpenCL.withCounters do
+    let a ← fetch ma ha ra
+    let b ← fetch mb hb rb
+    pure (f a b)
+  let (v, _) ← OpenCL.withCounters (inside CLFloat32.toHost res)
+  unchanged label ma ha x
+  unchanged label mb hb y
+  return (v.toBits, d)
+
+/-- A unary operation: `allocs` allocations in the given mode, and the result equals the one with
+the operand shared (never in place). -/
+def unCase (label : String) (f : CLFloat32 → CLFloat32) (x : Float32) (m : Mode)
+    (launches allocs : Nat) : IO Unit := do
+  let (bits, d) ← runUn label f x m
+  check (d == { kernelLaunches := launches, allocations := allocs })
+    s!"{label}: counters {repr d}, expected {launches} launches and {allocs} allocations"
+  let (bits', _) ← runUn label f x m.noExcl
+  check (bits == bits') s!"{label}: in place result {bits}, not in place {bits'}"
+
+def binCase (label : String) (f : CLFloat32 → CLFloat32 → CLFloat32) (x y : Float32)
+    (ma mb : Mode) (allocs : Nat) : IO Unit := do
+  let (bits, d) ← runBin label f x y ma mb
+  check (d == { kernelLaunches := 1, allocations := allocs })
+    s!"{label}: counters {repr d}, expected 1 launch and {allocs} allocations"
+  let (bits', d') ← runBin label f x y ma.noExcl mb.noExcl
+  check (bits == bits') s!"{label}: in place result {bits}, not in place {bits'}"
+  check (d' == { kernelLaunches := 1, allocations := 1 }) s!"{label}: not in place counters {repr d'}"
+
+/-- In-place reuse of an exclusive pending operand. -/
+def inReuse : IO Unit := do
+  let x : Float32 := 3.75
+  let y : Float32 := -0.1
+  -- a chain of 10 ops from an exclusive pending scalar: no allocation at all
+  unCase "chain10 (exclusive)" (fun a => chain10 a) x .excl 10 0
+  unCase "chain10 (shared)" (fun a => chain10 a) x .shared 10 1
+  unCase "neg (exclusive)" (fun a => -a) x .excl 1 0
+  unCase "neg (shared)" (fun a => -a) x .shared 1 1
+  -- both operands the same object: it is shared with itself
+  unCase "p + p (exclusive)" (fun a => a + a) x .excl 1 1
+  unCase "p + p (shared)" (fun a => a + a) x .shared 1 1
+  -- a host scalar is never written
+  unCase "neg (host)" (fun a => -a) x .host 0 0
+  for (name, f) in [("+", (· + ·)), ("-", (· - ·)), ("*", (· * ·)), ("/", (· / ·))] do
+    -- `1 - p`: a host first operand with an exclusive pending second one
+    binCase s!"host {name} excl" f x y .host .excl 0
+    binCase s!"excl {name} host" f x y .excl .host 0
+    -- the first exclusive operand is preferred
+    binCase s!"excl {name} excl" f x y .excl .excl 0
+    -- the second one is reused when the first is shared
+    binCase s!"shared {name} excl" f x y .shared .excl 0
+    binCase s!"excl {name} shared" f x y .excl .shared 0
+    -- shared and host operands are never written
+    binCase s!"shared {name} shared" f x y .shared .shared 1
+    binCase s!"shared {name} host" f x y .shared .host 1
+    binCase s!"host {name} shared" f x y .host .shared 1
+  -- the in-place results equal the host results
+  let (b, _) ← runBin "1 - p" (· - ·) 1 y .host .excl
+  check (b == (1 - y).toBits) s!"1 - p in place: {b}"
+  IO.println "OpenCLTests.ScalarOps: in-place reuse: ok"
 
 def run : IO Unit := do
   let ops ← mkOperands
@@ -188,6 +313,7 @@ def run : IO Unit := do
   binopTests ops "div" 3 (· / ·) (· / ·)
   unopTests ops "neg" 0 (- ·) (- ·)
   chainCounts
+  inReuse
   IO.println "OpenCLTests.ScalarOps: ok"
 
 end OpenCLTests.ScalarOps

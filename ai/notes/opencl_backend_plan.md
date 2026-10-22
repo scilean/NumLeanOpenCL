@@ -807,6 +807,28 @@ with no fast-math options. Bitwise host comparisons are printed and never fail, 
   launches, 10 allocations, 0 syncs, 0 bytes up; `toHost` 1 sync each time (2 for two reads);
   `decide (s < 0.5)` on a pending `s` 1 sync; the chain run twice gives the same bits and counters.
 
+#### (i) Step s4: in-place reuse of an exclusive pending operand (2026-10-22)
+
+- **Rule (rule 4 applied to the scalar kernels).** `numleanopencl_scalar_unop/binop` consume their
+  operands. If the first operand, else the second, is a buffer object (never a host `ByteArray`)
+  of the result's element size with one element and `lean_is_exclusive`, the kernel writes the
+  result into that operand's `cl_mem` and that object is returned: 0 allocations. The same `cl_mem`
+  is passed as `out` and as that operand's buffer; this is legal because `scalar.cl` reads every
+  operand before it writes `out[0]` and has no `restrict`. A shared operand, a host scalar and a
+  persistent object (reference count 0) are never written; then the result is a new buffer (1
+  allocation). The other operand is released after the enqueue. Lean is unchanged.
+- **Counts (tests in `OpenCLTests.ScalarOps`, `inReuse`).** A chain of 10 ops from an exclusive
+  pending scalar: 10 launches, 0 allocations; from a shared one: 10 launches, 1 allocation (the
+  first op). `-p`: 0 allocations exclusive, 1 shared. `host ∘ excl`, `excl ∘ host`, `excl ∘ excl`
+  (first preferred), `shared ∘ excl` and `excl ∘ shared` (the exclusive one reused): 0
+  allocations; `shared ∘ shared`, `shared ∘ host`, `host ∘ shared`, and `p + p` (one object used
+  twice is shared with itself): 1 allocation. Shared originals read back unchanged, and every
+  in-place result equals the non-in-place one bitwise. Note that the test helper `inside` keeps a
+  reference in its `IO.Ref`, so an argument passed through it is shared; exclusive operands are
+  taken out of a ref with `modifyGet`.
+- **Mutation check (done, reverted).** Removing `lean_is_exclusive` from `can_reuse` made the
+  ScalarOps group fail on its first pending binary case (0 allocations on a shared operand).
+
 ## Phase 3: GPU tensors: `ArrayType`, flat representation, transfers
 
 - `ArrayType (CLBuffer K) (CL K)` (rule 3). `get`/`uget` enqueue a device-side copy of one

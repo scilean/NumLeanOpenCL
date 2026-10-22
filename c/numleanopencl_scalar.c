@@ -93,47 +93,96 @@ void numleanopencl_scalar_set_args(b_lean_obj_arg x, size_t eb, numleanopencl_sc
     out[2].value = &st->on_device;
 }
 
-// The op on the borrowed operands (`b == NULL` for a unary op). Returns the pending result.
-static lean_obj_res scalar_op_core(size_t eb, const char* options, int op, b_lean_obj_arg a,
-                                   b_lean_obj_arg b) {
-    if (!numleanopencl_ensure_init()) return numleanopencl_panic_init(zero_scalar(eb));
+// Whether the owned operand `x` is a pending scalar whose buffer the result may be written into:
+// a buffer object (never a host `ByteArray`) of the result's element size, with one element, that
+// is exclusive. A shared object, and a persistent one (reference count 0, e.g. a closed term), are
+// never exclusive.
+static int can_reuse(lean_object* x, size_t eb) {
+    if (!lean_is_exclusive(x) || lean_is_sarray(x)) return 0;
+    numleanopencl_view v;
+    numleanopencl_view_of(lean_box(eb), x, &v);
+    return !v.is_host && v.count == 1 && v.mem != NULL;
+}
+
+// The device memory of a buffer object checked by `can_reuse`.
+static cl_mem reuse_mem(lean_object* x) {
+    return ((numleanopencl_buffer*)lean_get_external_data(x))->mem;
+}
+
+// The op on the owned operands (`b == NULL` for a unary op); consumes them and returns the pending
+// result. In place (plan rule 4): if the first operand, else the second, can be reused, the kernel
+// writes the result into its `cl_mem` and that object is returned: no allocation. This is legal
+// because `scalar.cl` reads every operand before it writes `out[0]` and has no `restrict`, so `out`
+// may be the buffer of an operand (the same `cl_mem` is passed as `out` and as that operand's
+// buffer). Otherwise one allocation. On an error the operands are released and a host scalar is
+// returned after the panic.
+static lean_obj_res scalar_op(size_t eb, const char* options, int op, lean_obj_arg a, lean_obj_arg b) {
+    lean_object* fail = NULL;
+    lean_object* reuse = NULL;
+    cl_mem mem = NULL;
     char err[4096];
-    numleanopencl_kernel* k =
-        numleanopencl_get_kernel("scalar", options, b ? "scalar_binop" : "scalar_unop", err, sizeof err);
-    if (!k) return numleanopencl_panic_msg(zero_scalar(eb), err);
     cl_int e;
-    cl_mem mem = numleanopencl_alloc(eb, CL_MEM_READ_WRITE, NULL, &e);
-    if (!mem) return numleanopencl_panic_cl(zero_scalar(eb), "clCreateBuffer", e);
-    cl_int cop = op;
-    numleanopencl_scalar_arg sa, sb;
-    numleanopencl_arg args[8];
-    args[0].size = sizeof cop;
-    args[0].value = &cop;
-    args[1].size = sizeof mem;
-    args[1].value = &mem;
-    numleanopencl_scalar_set_args(a, eb, &sa, args + 2);
-    if (b) numleanopencl_scalar_set_args(b, eb, &sb, args + 5);
-    size_t global = 1;
-    e = numleanopencl_launch(k, b ? 8 : 5, args, 1, &global, NULL);
-    if (e != CL_SUCCESS) {
-        clReleaseMemObject(mem);
-        return numleanopencl_panic_cl(zero_scalar(eb), "scalar kernel", e);
+    if (!numleanopencl_ensure_init()) {
+        fail = numleanopencl_panic_init(zero_scalar(eb));
+    } else {
+        numleanopencl_kernel* k =
+            numleanopencl_get_kernel("scalar", options, b ? "scalar_binop" : "scalar_unop", err, sizeof err);
+        if (!k) {
+            fail = numleanopencl_panic_msg(zero_scalar(eb), err);
+        } else {
+            if (can_reuse(a, eb)) reuse = a;
+            else if (b && can_reuse(b, eb)) reuse = b;
+            if (reuse) {
+                mem = reuse_mem(reuse);
+            } else {
+                mem = numleanopencl_alloc(eb, CL_MEM_READ_WRITE, NULL, &e);
+                if (!mem) fail = numleanopencl_panic_cl(zero_scalar(eb), "clCreateBuffer", e);
+            }
+            if (!fail) {
+                cl_int cop = op;
+                numleanopencl_scalar_arg sa, sb;
+                numleanopencl_arg args[8];
+                args[0].size = sizeof cop;
+                args[0].value = &cop;
+                args[1].size = sizeof mem;
+                args[1].value = &mem;
+                numleanopencl_scalar_set_args(a, eb, &sa, args + 2);
+                if (b) numleanopencl_scalar_set_args(b, eb, &sb, args + 5);
+                size_t global = 1;
+                e = numleanopencl_launch(k, b ? 8 : 5, args, 1, &global, NULL);
+                if (e != CL_SUCCESS) {
+                    if (!reuse) clReleaseMemObject(mem);
+                    fail = numleanopencl_panic_cl(zero_scalar(eb), "scalar kernel", e);
+                }
+            }
+        }
     }
+    if (fail) {
+        lean_dec(a);
+        if (b) lean_dec(b);
+        return fail;
+    }
+    // Releasing the operands is safe with pending commands.
+    if (reuse) {
+        if (reuse == a) {
+            if (b) lean_dec(b);
+        } else {
+            lean_dec(a);
+        }
+        return reuse;
+    }
+    lean_dec(a);
+    if (b) lean_dec(b);
     return numleanopencl_buffer_box(mem, eb, 1, eb);
 }
 
 lean_obj_res numleanopencl_scalar_unop(size_t eb, const char* options, int op, lean_obj_arg a) {
-    lean_object* r = scalar_op_core(eb, options, op, a, NULL);
-    lean_dec(a);
-    return r;
+    return scalar_op(eb, options, op, a, NULL);
 }
 
 lean_obj_res numleanopencl_scalar_binop(size_t eb, const char* options, int op, lean_obj_arg a,
                                         lean_obj_arg b) {
-    lean_object* r = scalar_op_core(eb, options, op, a, b);
-    lean_dec(a);
-    lean_dec(b);
-    return r;
+    return scalar_op(eb, options, op, a, b);
 }
 
 // ---------------------------------------------------------------------------------------------

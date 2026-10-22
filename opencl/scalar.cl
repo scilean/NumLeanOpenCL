@@ -6,7 +6,9 @@
 // Every operand is the triple of plan rule 2: `on_device ? buf[0] : val` (the branch is uniform;
 // a host operand is a kernel argument by value, a pending one is read from its buffer). All
 // operands are read before `out[0]` is written and there is no `restrict`, because `out` may
-// alias an operand. One work item, so the result depends on nothing but the operands. No atomics.
+// alias an operand: the C side passes the `cl_mem` of an exclusive pending operand as `out` and as
+// that operand's buffer (in-place reuse, plan rule 4). One work item, so the result depends on nothing but the
+// operands. No atomics.
 #pragma OPENCL FP_CONTRACT OFF
 
 #ifndef T

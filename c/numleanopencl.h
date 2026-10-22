@@ -232,7 +232,10 @@ void numleanopencl_scalar_set_args(b_lean_obj_arg x, size_t eb, numleanopencl_sc
 // program through the cache, allocates a one-element result buffer (1 allocation), launches
 // `scalar_unop` / `scalar_binop` with global size 1 and returns the pending scalar: one launch, no
 // sync, 0 bytes up. The operands are owned and released after the enqueue (safe with pending
-// commands). Errors panic and return a host scalar of zero bytes.
+// commands). An exclusive pending operand of the result's element size (the first, else the
+// second) is reused: the kernel writes the result into its `cl_mem` and that object is returned,
+// with no allocation; host scalars, shared and persistent objects are never written. Errors panic
+// and return a host scalar of zero bytes.
 lean_obj_res numleanopencl_scalar_unop(size_t eb, const char* options, int op, lean_obj_arg a);
 lean_obj_res numleanopencl_scalar_binop(size_t eb, const char* options, int op, lean_obj_arg a,
                                         lean_obj_arg b);
