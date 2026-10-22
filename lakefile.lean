@@ -7,7 +7,7 @@ package NumLeanOpenCL where
     ⟨`backward.do.legacy, false⟩
   ]
 
-require NumLean from git "git@github.com:scilean/NumLean.git" @ "2be7e9cdfd887a811f348a308843fb7e91cf9792"
+require NumLean from git "git@github.com:scilean/NumLean.git" @ "5c09e15078de0f4ecc22ac0dc8b20f02a84396f7"
 
 /-- NumLean's native library (built in `.lake/packages/NumLean`), needed by executables that use NumLean's externs. -/
 def numLeanNativeLinkArgs : Array String :=
