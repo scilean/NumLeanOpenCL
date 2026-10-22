@@ -1118,12 +1118,15 @@ NumLeanOpenCL tests` and `lake test` are green without new warnings.
   into a scalar, 1 allocation, 0 syncs) for `get`/`uget`, `replicate` from a scalar for
   `ArrayType.replicate`, and `toDevice`/`toHost` (host scalars, no upload) for element transfers.
 - `HasDefaultFlatRepr (CL K) (CLBuffer K)` and `HasFlatRepr (CL K) (CLBuffer K) 1` (check whether
-  NumLean's generic scalar instance already covers it).
+  NumLean's generic scalar instance already covers it). Settled: `HasFlatRepr … 1` is NumLean's generic
+  instance; `HasDefaultFlatRepr` is per type (`CLFloat32`, `CLComplex32`), see (c).
 - `Tensor.toHost : (CL X)^[I] → X^[I]` and `Tensor.ofHost` as one bulk transfer each (not through
   per-element `ArrayType` operations). Laws against `toDevice`/`toHost` element-wise. Complete
   `OpenCLType (Tensor X I) (Tensor (CL X) I)`.
 - Nested and product elements (`(CL Float32 × CL Float32)^[n]`, `((CL Float32)^[3])^[n]`) go
-  through NumLean's generic `HasFlatRepr` instances. Check that they build and round trip.
+  through NumLean's generic `HasFlatRepr` instances. Check that they build and round trip. Settled:
+  they do, but NumLean @5c09e15 has no `HasDefaultFlatRepr` for products, so the tests declare the
+  pair defaults themselves and the gap is in `NUMLEAN_GAPS.md`; products have no `OpenCLType`, see (f).
 - Tests: transfers at `n = 0, 1, 4096, 10^6`; `x[i]` returns a device scalar with 0 syncs; `#synth`
   checks of the instances at `(CL Float32)^[n]`.
 
@@ -1449,7 +1452,10 @@ audit covers `NumLeanOpenCL.Data.Tensor` with `tensorTarget`). `lake build NumLe
   logical definition does. Read the spec's order and reproduce it, using a temporary buffer where
   overlap requires it.
 - `instance : TensorType (CLBuffer K)` at default priority. Logical bodies are NumLean's generic
-  definitions, so the laws are NumLean's.
+  definitions, so the laws are NumLean's. Since Phase 3, NumLean's generic `instTensorType` (also at
+  default priority) already resolves on `CLBuffer`; the kernel instance, declared later at the same
+  priority, is tried first, and a `#synth` test must show that it is the one selected (as for
+  Phase 5).
 - Tests against the host `Buffer` instance, bit for bit (data movement is exact): random layouts
   (offsets, strides, rank 1–4, transposes, broadcasts where allowed), overlapping self copies,
   `n = 0`, element sizes 1, 2, 4, 8, 16 and the 8-byte padded product. Also: slicing, `gather`,
