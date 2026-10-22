@@ -3,6 +3,7 @@ import NumLeanOpenCL
 import OpenCLTests.CLBuffer
 import OpenCLTests.Scalar
 import OpenCLTests.ScalarOps
+import OpenCLTests.ScalarComplex
 
 /-!
 # NumLean's scalar classes on `CLFloat32`
@@ -43,6 +44,29 @@ example (x : CL Float32) : RCOps.cabs x = ROps.abs x := ROps.cabs_eq_abs x
 example (x : CL Float32) : RCOps.cexp x = ROps.exp x := ROps.cexp_eq_exp x
 example (x : CL Float32) : RCOps.re (RCOps.make (R := CL Float32) (K := CL Float32) x 0) = x :=
   RCOps.re_make _ _
+
+-- the complex scalar
+example : FieldOps (CL Complex32) := inferInstance
+example : RingOps (CL Complex32) := inferInstance
+example : Star (CL Complex32) := inferInstance
+example : RNorm (CL Complex32) (CL Float32) := inferInstance
+example : NormedFieldOps (CL Float32) (CL Complex32) := inferInstance
+example : NormedAlgebraOps (CL Float32) (CL Complex32) := inferInstance
+example : RCOps (CL Float32) (CL Complex32) := inferInstance
+example : ComplexPairOps (CL Float32) (CL Complex32) := inferInstance
+example : Axpy (CL Complex32) (CL Complex32) := inferInstance
+example : Axpy (CL Float32) (CL Complex32) := inferInstance
+example : HSMul Float32 (CL Complex32) (CL Complex32) := inferInstance
+example : HSMul Complex32 (CL Complex32) (CL Complex32) := inferInstance
+example : OfScientific (CL Complex32) := inferInstance
+example : NatCast (CL Complex32) := inferInstance
+
+-- the literal laws of `RCOps` and `ComplexPairOps`, found through `CL`
+example (a b : CL Float32) : RCOps.re (RCOps.make (R := CL Float32) (K := CL Complex32) a b) = a :=
+  RCOps.re_make a b
+example (a b : CL Float32) : RCOps.im (RCOps.make (R := CL Float32) (K := CL Complex32) a b) = b :=
+  ComplexPairOps.im_make a b
+example (z : CL Complex32) : RCOps.make (RCOps.re z) (RCOps.im z) = z := RCOps.make_re_im z
 
 end Instances
 
@@ -189,12 +213,143 @@ def classTests : IO Unit := do
   check (vs == 2.5) s!"star: {vs}"
   unCase "RCOps.cexp" 5 (fun a => RCOps.cexp a) Float32.exp host
 
+/-! ### `CLComplex32` -/
+
+def cOperandOf (pending : Bool) (z : Complex32) : IO CLComplex32 :=
+  if pending then do
+    let xs ← inside CLBuffer.ofBuffer (Buffer.ofArray #[z])
+    inside (fun p : CLBuffer Complex32 × Nat => OpenCLTests.Scalar.ofElemAtC p.1 p.2) (xs, 0)
+  else pure (CLComplex32.toDevice z)
+
+/-- One device operation `f` on one complex operand against the host operation (`tol` is the
+componentwise comparison): nothing on a host operand (bit for bit), one launch and at most one
+allocation, no upload and no sync on a pending one. -/
+def cCase (label : String) (tol : Complex32 → Complex32 → Bool) (f : CLComplex32 → CLComplex32)
+    (host : Complex32 → Complex32) (z : Complex32) : IO Unit := do
+  for pending in [false, true] do
+    let a ← cOperandOf pending z
+    let (r, d) ← OpenCL.withCounters (inside f a)
+    let (v, dr) ← OpenCL.withCounters (inside CLComplex32.toHost r)
+    let tag := s!"{label} ({z.re}, {z.im}) pending={pending}"
+    let e := host z
+    if pending then
+      check (d.kernelLaunches == 1 && d.allocations ≤ 1 && d.hostSyncs == 0 && d.bytesUp == 0 &&
+        d.bytesDown == 0 && d.scalarTransfers == 0) s!"{tag}: counters {repr d}"
+      check (dr == OpenCLTests.Scalar.read8) s!"{tag}: toHost counters {repr dr}"
+      check (tol e v) s!"{tag}: ({v.re}, {v.im}), host ({e.re}, {e.im})"
+    else
+      check (d == {} && dr == {}) s!"{tag}: counters {repr d} {repr dr}"
+      check (OpenCLTests.ScalarComplex.sameC e v) s!"{tag}: ({v.re}, {v.im}), host ({e.re}, {e.im})"
+
+def complexCastTests : IO Unit := do
+  let same := OpenCLTests.ScalarComplex.sameC
+  for n in [0, 1, 7, 123456789] do
+    let (v, d) ← OpenCL.withCounters (inside (fun n : Nat => (Nat.cast n : CLComplex32).toHost) n)
+    check (d == {} && same v (Nat.cast n)) s!"complex Nat.cast {n}: {repr d}"
+    let (v, d) ← OpenCL.withCounters (inside (fun n : Nat => (OfNat.ofNat n : CLComplex32).toHost) n)
+    check (d == {} && same v (Nat.cast n)) s!"complex OfNat {n}: {repr d}"
+  for n in [0, 5, -5, -123456789] do
+    let (v, d) ← OpenCL.withCounters (inside (fun n : Int => (Int.cast n : CLComplex32).toHost) n)
+    check (d == {} && same v (Int.cast n)) s!"complex Int.cast {n}: {repr d}"
+  for q in [(0 : ℚ), 1 / 3, -22 / 7] do
+    let (v, d) ← OpenCL.withCounters (inside (fun q : ℚ => (Rat.cast q : CLComplex32).toHost) q)
+    check (d == {} && same v (Rat.cast q)) s!"complex Rat.cast {q}: {repr d}"
+  for q in [(0 : ℚ≥0), 1 / 3, 22 / 7] do
+    let (v, d) ← OpenCL.withCounters (inside (fun q : ℚ≥0 => (NNRat.cast q : CLComplex32).toHost) q)
+    check (d == {} && same v (NNRat.cast q)) s!"complex NNRat.cast {(q : ℚ)}: {repr d}"
+  let (v, d) ← OpenCL.withCounters (inside (fun (m : Nat) =>
+    ((FieldOps.toOfScientific : OfScientific CLComplex32).ofScientific m true 3).toHost) 12345)
+  check (d == {} && same v ⟨12.345, 0⟩) s!"complex ofScientific: {repr d}"
+  let (v, d) ← OpenCL.withCounters (inside (fun (_ : Unit) =>
+    ((RCOps.I (R := CLFloat32) (K := CLComplex32)).toHost,
+      (RCOps.machinePrec (K := CLComplex32)).toHost, (0 : CLComplex32).toHost, (1 : CLComplex32).toHost)) ())
+  check (d == {} && same v.1 ⟨0, 1⟩ && v.2.1.toBits == (1.1920929e-7 : Float32).toBits && same v.2.2.1 ⟨0, 0⟩ &&
+    same v.2.2.2 ⟨1, 0⟩) s!"I, machinePrec, 0, 1: {repr d}"
+
+def complexFactorTests : IO Unit := do
+  let acc := OpenCLTests.ScalarComplex.accC
+  for z in [(⟨1, 2⟩ : Complex32), ⟨-3.5, 0.25⟩, ⟨0, 0⟩, ⟨1e30, 1e30⟩, ⟨Float32.ofBits 0x7f800000, 1⟩] do
+    for n in [0, 1, 3, 10] do
+      cCase s!"nsmul {n}" (acc 0) (fun a => n • a) (fun a => n • a) z
+    for n in [(0 : Int), 2, -3] do
+      cCase s!"zsmul {n}" (acc 0) (fun a => n • a) (fun a => n • a) z
+    for q in [(0 : ℚ≥0), 1 / 3, 22 / 7] do
+      cCase s!"nnqsmul {(q : ℚ)}" (acc 1) (fun a => q • a) (fun a => q • a) z
+    for q in [(0 : ℚ), -1 / 3, 22 / 7] do
+      cCase s!"qsmul {q}" (acc 1) (fun a => q • a) (fun a => q • a) z
+    for a in [(0 : Float32), 2.5, -0.1, Float32.ofBits 0x7fc00000] do
+      cCase s!"hsmul {a.toBits}" (acc 0) (fun y => a • y) (fun y => a • y) z
+    for a in [(⟨0, 0⟩ : Complex32), ⟨2.5, -1⟩, ⟨0.1, 0.2⟩] do
+      cCase s!"csmul ({a.re}, {a.im})" (acc 1) (fun y => a • y) (fun y => a * y) z
+  for z in OpenCLTests.ScalarComplex.pvals do
+    for n in [0, 1, 2, 7] do
+      cCase s!"npow {n}" (acc 1) (fun a => a ^ n) (fun a => npowRec a n) z
+    for n in [(-2 : Int), 0, 3] do
+      cCase s!"zpow {n}" (if n < 0 then OpenCLTests.ScalarComplex.accNorm else acc 1)
+        (fun a => a ^ n) (fun a => zpowRec a n) z
+
+/-- `Axpy` on complex scalars: `a * x + y` (two operations) and the real one `rsmul a x + y`. -/
+def complexAxpyTests : IO Unit := do
+  let (a0, x0, y0) : Complex32 × Complex32 × Complex32 := (⟨2.5, -1⟩, ⟨-3.75, 0.5⟩, ⟨0.1, 7⟩)
+  let r0 : Float32 := 2.5
+  for pa in [false, true] do
+    for px in [false, true] do
+      for py in [false, true] do
+        let tag := s!"axpy pending=({pa},{px},{py})"
+        let a ← cOperandOf pa a0
+        let x ← cOperandOf px x0
+        let y ← cOperandOf py y0
+        let (r, d) ← OpenCL.withCounters
+          (inside (fun p : CLComplex32 × CLComplex32 × CLComplex32 => Axpy.axpy p.1 p.2.1 p.2.2) (a, x, y))
+        let (v, dr) ← OpenCL.withCounters (inside CLComplex32.toHost r)
+        let mulPending := pa || px
+        let launches := (if mulPending then 1 else 0) + (if mulPending || py then 1 else 0)
+        check (d.kernelLaunches == launches && d.allocations ≤ launches && d.hostSyncs == 0 && d.bytesUp == 0 &&
+          d.bytesDown == 0) s!"complex {tag}: counters {repr d}, expected {launches} launches"
+        check (dr == (if launches == 0 then {} else OpenCLTests.Scalar.read8)) s!"complex {tag}: toHost {repr dr}"
+        check (OpenCLTests.ScalarComplex.accC 1 (a0 * x0 + y0) v) s!"complex {tag}: ({v.re}, {v.im})"
+        -- the real axpy
+        let ra ← operandOf pa r0
+        let x ← cOperandOf px x0
+        let y ← cOperandOf py y0
+        let (r, d) ← OpenCL.withCounters
+          (inside (fun p : CLFloat32 × CLComplex32 × CLComplex32 => Axpy.axpy p.1 p.2.1 p.2.2) (ra, x, y))
+        let (v, dr) ← OpenCL.withCounters (inside CLComplex32.toHost r)
+        check (d.kernelLaunches == launches && d.allocations ≤ launches && d.hostSyncs == 0 && d.bytesUp == 0 &&
+          d.bytesDown == 0) s!"real {tag}: counters {repr d}, expected {launches} launches"
+        check (dr == (if launches == 0 then {} else OpenCLTests.Scalar.read8)) s!"real {tag}: toHost {repr dr}"
+        let e : Complex32 := ⟨r0 * x0.re + y0.re, r0 * x0.im + y0.im⟩
+        check (OpenCLTests.ScalarComplex.accC 0 e v) s!"real {tag}: ({v.re}, {v.im}), expected ({e.re}, {e.im})"
+
+/-- `le`/`lt`: host data, one sync per pending operand. -/
+def complexCompareTests : IO Unit := do
+  let vs : List Complex32 := [⟨1, 2⟩, ⟨1, 3⟩, ⟨2, 2⟩, ⟨-1, 0⟩, ⟨0, 0⟩, ⟨Float32.ofBits 0x7fc00000, 0⟩]
+  for x in vs do
+    for y in vs do
+      for (pa, pb) in [(false, false), (false, true), (true, false), (true, true)] do
+        let a ← cOperandOf pa x
+        let b ← cOperandOf pb y
+        let tag := s!"({x.re}, {x.im}) vs ({y.re}, {y.im}) pending=({pa},{pb})"
+        let syncs := (if pa then 1 else 0) + (if pb then 1 else 0)
+        let expected : OpenCL.Counters :=
+          { hostSyncs := syncs, bytesDown := 8 * syncs, scalarTransfers := syncs }
+        let (le, d) ← OpenCL.withCounters
+          (inside (fun p : CLComplex32 × CLComplex32 => @decide (RCOps.le (R := CLFloat32) p.1 p.2) (RCOps.decLe (R := CLFloat32) p.1 p.2)) (a, b))
+        check (le == decide (CLComplex32.leHost x y) && d == expected) s!"le {tag}: {le}, {repr d}"
+        let (lt, d) ← OpenCL.withCounters
+          (inside (fun p : CLComplex32 × CLComplex32 => @decide (RCOps.lt (R := CLFloat32) p.1 p.2) (RCOps.decLt (R := CLFloat32) p.1 p.2)) (a, b))
+        check (lt == decide (CLComplex32.ltHost x y) && d == expected) s!"lt {tag}: {lt}, {repr d}"
+
 def run : IO Unit := do
   castTests
   factorTests
   axpyTests
   hostDataTests
   classTests
+  complexCastTests
+  complexFactorTests
+  complexAxpyTests
+  complexCompareTests
   IO.println "OpenCLTests.ScalarAlgebra: ok"
 
 end OpenCLTests.ScalarAlgebra

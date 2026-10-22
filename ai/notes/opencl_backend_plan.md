@@ -966,6 +966,29 @@ allocation and 1 launch, 0 syncs, 0 bytes up; nothing for `m = 0`.
   `c_copy_sign` without the sign made the group fail at `sqrt ⟨-4, -0⟩`. A changed `tan` threshold
   (`> 9`) is not detectable at `|y| = 10`: both branches agree there to working precision.
 
+#### (o) Step s10: NumLean's scalar classes on `CLComplex32` (2026-10-22)
+
+`NumLeanOpenCL/Data/Scalar/Complex32Algebra.lean`, following NumLean's `Complex32` instances:
+- Instantiated: `NatCast`, `IntCast`, `NNRatCast`, `RatCast` (host scalars; `OfNat`/`OfScientific`/
+  `Zero`/`One` are from `Scalar/Basic.lean`), `AddGroupOps`, `GroupOps` (`npow`/`zpow` of s8),
+  `FieldOps` (so `RingOps`), `RNorm CLComplex32 CLFloat32` (`abs`), `RCOps CLFloat32 CLComplex32`
+  (so `NormedFieldOps`, `NormedAlgebraOps CLFloat32 CLComplex32` with `rsmul` and `algebraMap`),
+  `ComplexPairOps`, `Axpy CLComplex32 CLComplex32` (`a * x + y`), `Axpy CLFloat32 CLComplex32`
+  (`rsmul a x + y`) and the mixed `SMul Float32 CLComplex32`, `SMul Complex32 CLComplex32`. All are
+  found through `CL`.
+- `nsmul`/`zsmul`/`hsmul` run as the real `rsmul` with the host factor, `nnqsmul`/`qsmul`/`csmul` as
+  the complex `mul` with the host scalar first; logical bodies `toDevice (op … (toHost z))`.
+  `le`/`lt` are `leHost`/`ltHost` (NumLean's definitions) through `toHost`: one sync per pending
+  operand. `I := toDevice ⟨0, 1⟩`, `machinePrec := toDevice 1.1920929e-7`.
+- Laws: the literal ones of `RCOps` and `ComplexPairOps`, proved by `apply CLComplex32.ext`/`CLFloat32.ext`
+  and `simp` with the `toHost_*` lemmas and `rfl` lemmas for `Complex32`'s `+ - neg star 0`. No other
+  laws, no `Lawful*` instances.
+- Tests (`ScalarAlgebra.lean`): instance `example`s and literal laws through `CL`; casts and
+  literals 0 counters; nsmul, zsmul, nnqsmul, qsmul, both mixed smuls, npow, zpow and both `Axpy`
+  match the host (0 launches on host scalars, one launch per operation with a pending operand, 0
+  bytes up, 0 syncs); `le`/`lt` cost one sync (8 bytes down) per pending operand and none on host
+  operands.
+
 ## Phase 3: GPU tensors: `ArrayType`, flat representation, transfers
 
 - `ArrayType (CLBuffer K) (CL K)` (rule 3). `get`/`uget` enqueue a device-side copy of one
