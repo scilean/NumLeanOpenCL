@@ -1125,6 +1125,46 @@ NumLeanOpenCL tests` and `lake test` are green without new warnings.
 
 Exit criterion: GPU tensors build, index and transfer. All laws are proved. Tests are green.
 
+### Settled in Phase 3
+
+#### (a) `CLBuffer.swap`, `CLBuffer.emptyWithCapacity` and the capacity of an empty buffer
+
+Both are byte-generic externs (`NumLeanOpenCL/Data/CLBuffer/Copy.lean`, `PushPop.lean`; C in
+`c/numleanopencl_buffer.c`) for `ArrayType.swap` and `ArrayType.emptyWithCapacity`.
+
+- **`swap xs i j`** (`xs` owned, `i`, `j` borrowed). `i = j`: `xs` itself, no OpenCL call. Otherwise
+  `xs` is made exclusive first and then the two elements are exchanged by three
+  `clEnqueueCopyBuffer` (`tmp ← xs[i]`, `xs[i] ← xs[j]`, `xs[j] ← tmp`) through a one-element
+  temporary, which is released right after the enqueue (safe with pending commands). The three
+  ranges are distinct elements, so no copy overlaps. Costs, always with 0 syncs, 0 launches:
+
+  | `xs` | allocations | bytes up | notes |
+  |---|---|---|---|
+  | `i = j` | 0 | 0 | no OpenCL call |
+  | exclusive buffer object | 1 (the temporary) | 0 | in place |
+  | shared buffer object | 2 (a copy of `size` elements, the temporary) | 0 | the original is intact |
+  | host `ByteArray` (rule 1) | 2 (the upload, the temporary) | `size * n` | the view is unchanged |
+
+- **`emptyWithCapacity c`**. `c = 0`: the empty object (no `cl_mem`, 0 allocations, no OpenCL
+  call). Otherwise one allocation of `c * n` bytes with count 0, nothing written, no sync. The
+  capacity is only a hint: a `c` that is not a scalar, a size overflow, a failed init or a failed
+  `clCreateBuffer` give the empty object without capacity, with no panic and no counter moving.
+- **In-place rule for the capacity of an empty buffer.** An empty buffer object may have capacity
+  (`mem != NULL`, `count = 0`): `emptyWithCapacity` makes one, and an exclusive `pop` down to empty has always left
+  one. An *exclusive* such object counts as a buffer with room. `pushPattern` writes into it (the
+  existing room test `(count + 1) * n <= capacity`; 0 allocations, `n` bytes up). `append xs ys` with
+  `xs` empty and exclusive, `xs != ys` and `|ys| * n <= capacity` copies `ys` into it (a device
+  operand: a device copy, 0 allocations, 0 bytes up; a host view: a staged write, `|ys| * n` bytes up)
+  instead of returning `ys`. When it does not fit, a shared empty buffer or an empty buffer without
+  capacity, `append` keeps the Phase 1 behaviour and returns `ys` (0 allocations), so every Phase 1
+  test is unchanged. A push that overflows follows the growth policy `2 * size + 1`:
+  `emptyWithCapacity 1000` takes 1000 pushes with no allocation, the 1001st allocates a capacity of
+  2001, the 2002nd allocates again (`predictAllocs 0 1000 2002 = 2` in the tests).
+- Tests: `swapTest` and `emptyCapTest` (`Tests/OpenCLTests/CLBuffer.lean`), run on 4 element types
+  there and on the whole type matrix (`CLBufferMatrix.lean`), with the counters above as exact
+  deltas. Note for test writers: two `CLBuffer.ofBuffer b` of the same `b` in one `do` block are
+  merged by the compiler (common subexpression), so the "exclusive" one must be made by `inside`.
+
 ## Phase 4: `TensorType` kernels (data movement)
 
 - OpenCL kernels for `copySlice`, `copySliceSelf`, `swapSliceSelf` and `copyGather`. They are

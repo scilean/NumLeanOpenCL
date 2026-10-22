@@ -126,9 +126,12 @@ cl_int numleanopencl_launch(numleanopencl_kernel* k, cl_uint nargs, const numlea
 // Buffers (plan rule 1): `CLBuffer K` at run time.
 // ---------------------------------------------------------------------------------------------
 
-// The payload of the buffer external object. An empty buffer has `mem == NULL` and `capacity ==
-// 0` (`clCreateBuffer` rejects size 0), so size-0 operations make no OpenCL call and do not
-// initialise OpenCL. Otherwise `count * elem_bytes <= capacity`, and `mem` holds `capacity` bytes.
+// The payload of the buffer external object. An empty buffer made without room has `mem == NULL`
+// and `capacity == 0` (`clCreateBuffer` rejects size 0), so size-0 operations make no OpenCL call
+// and do not initialise OpenCL. An empty buffer may also have capacity (`emptyWithCapacity`, or a
+// buffer popped to empty): `mem != NULL`, `count == 0`, and `push`/`append` fill it in place when
+// it is exclusive. In every case `count * elem_bytes <= capacity`, and `mem` holds `capacity`
+// bytes.
 typedef struct {
     cl_mem mem;
     size_t elem_bytes;  // `n` of `ByteRepr K n`

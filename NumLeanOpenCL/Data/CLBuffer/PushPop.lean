@@ -4,7 +4,7 @@ public import NumLeanOpenCL.Data.CLBuffer.Basic
 public import NumLean.Data.Buffer.Ops
 
 /-!
-# `CLBuffer`: `push` and `pop`
+# `CLBuffer`: `push`, `pop` and `emptyWithCapacity`
 
 Both consume the buffer and reuse its memory when it is exclusive (plan rule 4).
 
@@ -19,6 +19,12 @@ Both consume the buffer and reuse its memory when it is exclusive (plan rule 4).
 * `pop xs` on an exclusive buffer decrements the element count: no device command, no allocation.
   On a shared buffer it allocates `size - 1` elements and copies them on the device, leaving the
   original intact. A `cl_mem` is never shared between two buffer objects.
+
+* `emptyWithCapacity c` is an empty buffer with room for `c` elements: one allocation of `c * n`
+  bytes, count 0 (`c = 0`: no allocation). The capacity is a hint; if it cannot be allocated the
+  result is the empty buffer without capacity, with no panic. An exclusive empty buffer with
+  capacity is used in place: `pushPattern` writes into it, and `append` copies the second operand
+  into it when that fits (an empty buffer without capacity keeps returning the second operand).
 
 The logical bodies go through `ofBuffer`/`toBuffer` and NumLean's `Buffer.push`/`Buffer.pop`.
 -/
@@ -46,6 +52,20 @@ just loses an element (no device command, no allocation); a shared one is copied
 @[extern "numleanopencl_buffer_pop"]
 def pop {n : @& Nat} [inst : @& ByteRepr K n] [NeZero n] (xs : CLBuffer K) : CLBuffer K :=
   ofBuffer xs.toBuffer.pop
+
+/-- An empty buffer with room for `c` elements: one allocation of `c * n` bytes, nothing written,
+no sync (`c = 0`: no OpenCL call). Only a hint: when the allocation fails the result is the empty
+buffer without capacity. An exclusive one is filled in place by `push` and `append`. -/
+@[extern "numleanopencl_buffer_empty_with_capacity"]
+def emptyWithCapacity {n : @& Nat} [inst : @& ByteRepr K n] [NeZero n] (c : @& Nat) : CLBuffer K :=
+  ofBuffer (Buffer.emptyWithCapacity c)
+
+@[simp] theorem size_emptyWithCapacity (c : Nat) : (emptyWithCapacity (K := K) c).size = 0 := by
+  simp [emptyWithCapacity]
+
+theorem toBuffer_emptyWithCapacity (c : Nat) :
+    (emptyWithCapacity (K := K) c).toBuffer = Buffer.emptyWithCapacity c := by
+  simp [emptyWithCapacity]
 
 @[simp] theorem size_pushPattern (xs : CLBuffer K) (pattern : Buffer K) (h : pattern.size = 1) :
     (pushPattern xs pattern h).size = xs.size + 1 := by

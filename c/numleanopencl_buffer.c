@@ -445,10 +445,11 @@ static cl_int place_view(const numleanopencl_view* v, cl_mem dst, size_t dst_off
 }
 
 // `CLBuffer.append (xs : CLBuffer K) (ys : @& CLBuffer K) : CLBuffer K`. `xs` is owned.
-// * `ys` empty: `xs`; `xs` empty: `ys` itself (shared, so never mutated in place): no OpenCL call.
-// * `xs` an exclusive buffer object other than `ys` whose capacity holds both: `ys` is copied
-//   behind it on the device (a host view: a staged write), the count is bumped and `xs` returned:
-//   no allocation.
+// * `ys` empty: `xs`.
+// * `xs` an exclusive buffer object other than `ys` whose capacity holds both (an empty one with
+//   capacity, as made by `emptyWithCapacity` or by `pop`, counts): `ys` is copied behind it on the
+//   device (a host view: a staged write), the count is bumped and `xs` returned: no allocation.
+// * `xs` empty (no room for `ys`): `ys` itself (shared, so never mutated in place): no OpenCL call.
 // * Otherwise a new buffer of `max(total, 2 * |xs| + 1)` elements (the policy of `push`: a push is
 //   the case `|ys| = 1`) is allocated and both operands are placed in it (device copies, staged
 //   writes for host views): 1 allocation, no sync. `append xs xs` takes this path, since `xs` is
@@ -463,11 +464,6 @@ LEAN_EXPORT lean_obj_res numleanopencl_buffer_append(b_lean_obj_arg n, b_lean_ob
     size_t eb = vx.elem_bytes;
     size_t cx = vx.count, cy = vy.count;
     if (cy == 0) return xs;
-    if (cx == 0) {
-        lean_dec(xs);
-        lean_inc(ys);
-        return ys;
-    }
     if (cx > SIZE_MAX - cy) lean_internal_panic_out_of_memory();
     size_t total = cx + cy;
     cl_int e;
@@ -479,6 +475,11 @@ LEAN_EXPORT lean_obj_res numleanopencl_buffer_append(b_lean_obj_arg n, b_lean_ob
             b->count = total;
             return xs;
         }
+    }
+    if (cx == 0) {
+        lean_dec(xs);
+        lean_inc(ys);
+        return ys;
     }
     if (!numleanopencl_ensure_init()) return numleanopencl_panic_init(xs);
     size_t cap = grown_capacity(cx);
@@ -528,4 +529,90 @@ LEAN_EXPORT lean_obj_res numleanopencl_buffer_extract(b_lean_obj_arg n, b_lean_o
     }
     if (!mem) return numleanopencl_panic_cl(host_default(), "clCreateBuffer", e);
     return numleanopencl_buffer_box(mem, eb, len, bytes);
+}
+
+// ---------------------------------------------------------------------------------------------
+// `swap`, `emptyWithCapacity`
+// ---------------------------------------------------------------------------------------------
+
+// `CLBuffer.swap (xs : CLBuffer K) (i j : @& Nat) hi hj : CLBuffer K`. `xs` is owned.
+// * `i = j`: `xs`, no OpenCL call.
+// * Otherwise `xs` is first made exclusive: an exclusive buffer object is used in place; a shared
+//   one is copied to a new buffer of `count` elements on the device (1 allocation; the original is
+//   intact); a host view is uploaded to a new buffer (1 allocation, `count * n` bytes up).
+// * Then the two elements are exchanged by three `clEnqueueCopyBuffer` through a one-element
+//   temporary (1 allocation, released after the enqueue, which is safe with pending commands). The
+//   two ranges are distinct elements, so no copy overlaps.
+// An exclusive buffer object thus costs 1 allocation, 3 device copies, 0 syncs, 0 launches, 0 bytes
+// up. On failure it panics and returns `xs`.
+LEAN_EXPORT lean_obj_res numleanopencl_buffer_swap(b_lean_obj_arg n, b_lean_obj_arg inst, lean_obj_arg xs,
+                                                   b_lean_obj_arg i, b_lean_obj_arg j) {
+    (void)inst;
+    numleanopencl_view v;
+    numleanopencl_view_of(n, xs, &v);
+    size_t eb = v.elem_bytes;
+    size_t count = v.count;
+    // `i, j < count` and a buffer larger than the address space cannot exist.
+    if (!lean_is_scalar(i) || !lean_is_scalar(j)) lean_internal_panic("NumLeanOpenCL: swap: index out of range");
+    size_t a = lean_unbox(i), c = lean_unbox(j);
+    if (a >= count || c >= count) lean_internal_panic("NumLeanOpenCL: swap: index out of range");
+    if (a == c) return xs;
+    if (!numleanopencl_ensure_init()) return numleanopencl_panic_init(xs);
+    cl_int e;
+    // The buffer written: `xs` itself if exclusive, else a copy (`copy` is the object holding it).
+    lean_object* copy = NULL;
+    cl_mem dst;
+    if (!v.is_host && lean_is_exclusive(xs)) {
+        dst = v.mem;
+    } else {
+        size_t bytes = count * eb;
+        if (v.is_host) {
+            dst = numleanopencl_alloc(bytes, CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR, (void*)v.host, &e);
+            if (dst) numleanopencl_count_bytes_up(bytes);
+        } else {
+            dst = numleanopencl_alloc(bytes, CL_MEM_READ_WRITE, NULL, &e);
+            if (dst && (e = copy_buffer(v.mem, dst, bytes)) != CL_SUCCESS) {
+                clReleaseMemObject(dst);
+                return numleanopencl_panic_cl(xs, "clEnqueueCopyBuffer", e);
+            }
+        }
+        if (!dst) return numleanopencl_panic_cl(xs, "clCreateBuffer", e);
+        copy = numleanopencl_buffer_box(dst, eb, count, bytes);
+    }
+    cl_mem tmp = numleanopencl_alloc(eb, CL_MEM_READ_WRITE, NULL, &e);
+    if (!tmp) {
+        if (copy) lean_dec(copy);
+        return numleanopencl_panic_cl(xs, "clCreateBuffer", e);
+    }
+    cl_command_queue q = numleanopencl_queue();
+    e = clEnqueueCopyBuffer(q, dst, tmp, a * eb, 0, eb, 0, NULL, NULL);
+    if (e == CL_SUCCESS) e = clEnqueueCopyBuffer(q, dst, dst, c * eb, a * eb, eb, 0, NULL, NULL);
+    if (e == CL_SUCCESS) e = clEnqueueCopyBuffer(q, tmp, dst, 0, c * eb, eb, 0, NULL, NULL);
+    clReleaseMemObject(tmp);
+    if (e != CL_SUCCESS) {
+        if (copy) lean_dec(copy);
+        return numleanopencl_panic_cl(xs, "clEnqueueCopyBuffer", e);
+    }
+    if (!copy) return xs;
+    lean_dec(xs);
+    return copy;
+}
+
+// `CLBuffer.emptyWithCapacity (c : @& Nat) : CLBuffer K`. `c = 0`: the empty object (no `cl_mem`, no
+// OpenCL call). Otherwise one allocation of `c * n` bytes, not written, with count 0: an exclusive
+// empty buffer object with capacity is filled in place by `push` and `append`. The capacity is only
+// a hint: a `c` that is not a scalar or overflows, a failed init and a failed allocation give the
+// empty object without capacity, with no panic.
+LEAN_EXPORT lean_obj_res numleanopencl_buffer_empty_with_capacity(b_lean_obj_arg n, b_lean_obj_arg inst, b_lean_obj_arg c) {
+    (void)inst;
+    size_t eb = numleanopencl_elem_bytes(n);
+    if (!lean_is_scalar(c)) return numleanopencl_buffer_box(NULL, eb, 0, 0);
+    size_t cap = lean_unbox(c);
+    if (cap == 0 || cap > SIZE_MAX / eb) return numleanopencl_buffer_box(NULL, eb, 0, 0);
+    if (!numleanopencl_ensure_init()) return numleanopencl_buffer_box(NULL, eb, 0, 0);
+    size_t bytes = cap * eb;
+    cl_int err;
+    cl_mem mem = numleanopencl_alloc(bytes, CL_MEM_READ_WRITE, NULL, &err);
+    if (!mem) return numleanopencl_buffer_box(NULL, eb, 0, 0);
+    return numleanopencl_buffer_box(mem, eb, 0, bytes);
 }
