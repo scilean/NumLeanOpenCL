@@ -186,6 +186,52 @@ lean_obj_res numleanopencl_scalar_binop(size_t eb, const char* options, int op, 
 }
 
 // ---------------------------------------------------------------------------------------------
+// `replicate` from a scalar: `opencl/fill.cl` (rule 2's alpha convention)
+// ---------------------------------------------------------------------------------------------
+
+// `m` copies of the (borrowed) scalar `x` of element size `eb` as a device buffer: 1 allocation and
+// 1 launch of the fill kernel, no sync. A host `x` is the by-value pattern (0 bytes up); a pending
+// `x` gives its `cl_mem` as the device pattern (no sync, no upload): the in-order queue orders the
+// fill after the command that wrote `x`. `m = 0`: an empty buffer object, no OpenCL call.
+lean_obj_res numleanopencl_scalar_replicate(b_lean_obj_arg m, b_lean_obj_arg x, size_t eb) {
+    if (!lean_is_scalar(m)) lean_internal_panic_out_of_memory();
+    size_t count = lean_unbox(m);
+    if (count == 0) return numleanopencl_buffer_box(NULL, eb, 0, 0);
+    if (count > SIZE_MAX / eb) lean_internal_panic_out_of_memory();
+    numleanopencl_view v;
+    numleanopencl_view_of(lean_box(eb), x, &v);
+    if (v.is_host) {
+        if (lean_sarray_size(x) != eb) lean_internal_panic("NumLeanOpenCL: a host scalar has the wrong byte size");
+    } else if (v.count != 1) {
+        lean_internal_panic("NumLeanOpenCL: a device scalar buffer does not have exactly one element");
+    }
+    lean_object* fail = lean_mk_empty_byte_array(lean_box(0));
+    if (!numleanopencl_ensure_init()) return numleanopencl_panic_init(fail);
+    size_t bytes = count * eb;
+    cl_int e;
+    cl_mem mem = numleanopencl_alloc(bytes, CL_MEM_READ_WRITE, NULL, &e);
+    if (!mem) return numleanopencl_panic_cl(fail, "clCreateBuffer", e);
+    lean_dec(fail);
+    lean_object* r = numleanopencl_buffer_box(mem, eb, count, bytes);
+    char err[4096];
+    e = numleanopencl_fill(mem, eb, count, v.is_host ? (const void*)v.host : NULL,
+                           v.is_host ? NULL : v.mem, err, sizeof err);
+    if (e == CL_SUCCESS) return r;
+    if (e == CL_BUILD_PROGRAM_FAILURE) return numleanopencl_panic_msg(r, err);
+    return numleanopencl_panic_cl(r, "fill kernel", e);
+}
+
+// `CLFloat32.replicate (m : @& Nat) (x : @& CLFloat32) : CLBuffer Float32`.
+LEAN_EXPORT lean_obj_res numleanopencl_float32_replicate(b_lean_obj_arg m, b_lean_obj_arg x) {
+    return numleanopencl_scalar_replicate(m, x, sizeof(float));
+}
+
+// `CLComplex32.replicate (m : @& Nat) (x : @& CLComplex32) : CLBuffer Complex32`.
+LEAN_EXPORT lean_obj_res numleanopencl_complex32_replicate(b_lean_obj_arg m, b_lean_obj_arg x) {
+    return numleanopencl_scalar_replicate(m, x, 2 * sizeof(float));
+}
+
+// ---------------------------------------------------------------------------------------------
 // `CLFloat32`: 4 bytes, the bytes of the `float`.
 // ---------------------------------------------------------------------------------------------
 

@@ -829,6 +829,18 @@ with no fast-math options. Bitwise host comparisons are printed and never fail, 
 - **Mutation check (done, reverted).** Removing `lean_is_exclusive` from `can_reuse` made the
   ScalarOps group fail on its first pending binary case (0 allocations on a shared operand).
 
+#### (j) Step s5: `replicate` from a device scalar (2026-10-22)
+
+`CLFloat32.replicate (m : @& Nat) (x : @& CLFloat32) : CLBuffer Float32` and `CLComplex32.replicate`
+(`NumLeanOpenCL/Data/Scalar/Replicate.lean`) are externs with the logical body
+`CLBuffer.replicate m x.toHost`; laws `toBuffer_replicate`, `size_replicate`. One byte-generic C
+function `numleanopencl_scalar_replicate(m, x, eb)` allocates `m * eb` bytes and calls
+`numleanopencl_fill` once. A host `x` (a `ByteArray`) is the by-value pattern: 0 bytes up. A pending
+`x` passes its `cl_mem` as `dev_pattern`: no sync, no upload; the in-order queue orders the fill
+after the command that wrote `x`, and `x` is only borrowed. `m = 0`: an empty buffer object and no
+OpenCL call. Counters (tested for both types, host and pending patterns, `m ∈ {0, 1, 1000}`): 1
+allocation and 1 launch, 0 syncs, 0 bytes up; nothing for `m = 0`.
+
 ## Phase 3: GPU tensors: `ArrayType`, flat representation, transfers
 
 - `ArrayType (CLBuffer K) (CL K)` (rule 3). `get`/`uget` enqueue a device-side copy of one

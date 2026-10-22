@@ -235,11 +235,38 @@ def literalTests : IO Unit := do
     (inside (fun (_ : Unit) => ((0 : CLComplex32).toHost, (1 : CLComplex32).toHost)) ())
   check (d == {} && sameC v.1 ⟨0, 0⟩ && sameC v.2 ⟨1, 0⟩) s!"complex Zero/One: {repr d}"
 
+/-- `replicate` from a scalar (host and pending patterns), both types, `m ∈ {0, 1, 1000}`: the
+contents equal `Buffer.replicate` by element bytes; exactly 1 allocation, 1 launch, 0 bytes up and 0
+syncs, and nothing for `m = 0`. The pending pattern is not synced or uploaded. -/
+def replicateTests : IO Unit := do
+  let xs ← inside CLBuffer.ofBuffer (Buffer.ofArray #[2.5, -1.75])
+  let zs ← inside CLBuffer.ofBuffer (Buffer.ofArray #[(⟨1.5, -2.25⟩ : Complex32), ⟨7, 8⟩])
+  let hostF : CLFloat32 := CLFloat32.toDevice (-0.3125)
+  let pendF ← inside (fun p : CLBuffer Float32 × Nat => ofElemAt p.1 p.2 + 1) (xs, 1)
+  let hostC : CLComplex32 := CLComplex32.toDevice ⟨3.5, -6.125⟩
+  let pendC ← inside (fun p : CLBuffer Complex32 × Nat => ofElemAtC p.1 p.2) (zs, 1)
+  for m in [0, 1, 1000] do
+    let want := if m == 0 then ({} : OpenCL.Counters) else { kernelLaunches := 1, allocations := 1 }
+    for (label, pat) in [("host", hostF), ("pending", pendF)] do
+      let (b, d) ← OpenCL.withCounters (inside (fun p : Nat × CLFloat32 => CLFloat32.replicate p.1 p.2) (m, pat))
+      check (d == want) s!"replicate {label} Float32 m={m}: counters {repr d}"
+      let v ← inside CLFloat32.toHost pat
+      let (r, _) ← OpenCL.withCounters (inside CLBuffer.toBuffer b)
+      check (r.size == m && r.toArray.all fun y => y.toBits == v.toBits)
+        s!"replicate {label} Float32 m={m}: contents"
+    for (label, pat) in [("host", hostC), ("pending", pendC)] do
+      let (b, d) ← OpenCL.withCounters (inside (fun p : Nat × CLComplex32 => CLComplex32.replicate p.1 p.2) (m, pat))
+      check (d == want) s!"replicate {label} Complex32 m={m}: counters {repr d}"
+      let v ← inside CLComplex32.toHost pat
+      let (r, _) ← OpenCL.withCounters (inside CLBuffer.toBuffer b)
+      check (r.size == m && r.toArray.all fun y => sameC y v) s!"replicate {label} Complex32 m={m}: contents"
+
 def run : IO Unit := do
   hostRoundTrips
   ofElemTests
   hostDataTests
   literalTests
+  replicateTests
   IO.println "OpenCLTests.Scalar: ok"
 
 end OpenCLTests.Scalar

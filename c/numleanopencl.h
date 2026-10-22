@@ -240,6 +240,12 @@ lean_obj_res numleanopencl_scalar_unop(size_t eb, const char* options, int op, l
 lean_obj_res numleanopencl_scalar_binop(size_t eb, const char* options, int op, lean_obj_arg a,
                                         lean_obj_arg b);
 
+// `m` copies of the (borrowed) scalar `x` of element size `eb` as a device buffer (`opencl/fill.cl`):
+// 1 allocation and 1 launch, no sync. A host `x` is the by-value pattern (0 bytes up); a pending `x`
+// is the device pattern (its `cl_mem`; no sync, no upload). `m = 0`: an empty buffer object, no
+// OpenCL call.
+lean_obj_res numleanopencl_scalar_replicate(b_lean_obj_arg m, b_lean_obj_arg x, size_t eb);
+
 // ---------------------------------------------------------------------------------------------
 // Counters (plan rule 9). Process-wide, atomic, relaxed.
 // ---------------------------------------------------------------------------------------------
