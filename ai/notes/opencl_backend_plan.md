@@ -841,6 +841,37 @@ after the command that wrote `x`, and `x` is only borrowed. `m = 0`: an empty bu
 OpenCL call. Counters (tested for both types, host and pending patterns, `m ∈ {0, 1, 1000}`): 1
 allocation and 1 launch, 0 syncs, 0 bytes up; nothing for `m = 0`.
 
+#### (k) Step s6: the remaining real device ops on `CLFloat32` (2026-10-22)
+
+- Ops, each a dispatching `def` (logical body: the host function on `toHost`; `implemented_by` an
+  `unsafe` implementation; kernel op code in `opencl/scalar.cl` = `CLFloat32.Op.*`; simp lemma
+  `toHost_<op>`): unary `abs` (`Float32.abs`), `sqrt`, `exp`, `log`, `sin`, `cos`, `tan`, `sinh`,
+  `cosh`, `tanh`, `asin`, `acos`, `atan`, `asinh`, `acosh`, `atanh`, `exp2`, `log2`, `log10`,
+  `cbrt` (OpenCL built-ins of the same name), `floor`/`ceil`/`round` (bodies
+  `NumLean.Float32.exactFloor/Ceil/Round`; OpenCL `floor`/`ceil`/`round`, halves away from zero),
+  `inv` (`x⁻¹ = 1 / x`), `carg` (`RCOps.carg (R := Float32)`: `x < 0 ? 3.1415927f : isnan x ? x : 0`);
+  binary `pow`, `atan2` (`y` first), `max`/`min` (`ROps.max`/`ROps.min`: NaN-propagating
+  expressions, not `fmax`/`fmin`). All run on the device without a sync (owner, 2026-10-22); `Inv
+  CLFloat32` is the instance. Counters are those of `add`.
+- **Tolerance table** (documented in `Tests/OpenCLTests/ScalarOps.lean`; failing a test): the
+  OpenCL 3.0 full-profile single-precision ulp bound plus 2 (the host `libm` result itself is not
+  exact): sqrt 5; exp, exp2, log, log2, log10 5; sin, cos 6; tan 7; sinh, cosh 6; tanh 7; asin,
+  acos 6; atan 7; asinh, acosh 6; atanh 7; cbrt 4; inv 5; pow 18; atan2 8; exact ops (`abs`, `floor`,
+  `ceil`, `round`, `carg`, `max`, `min`, `neg`) 0, i.e. the same bits. NaN must be NaN on both
+  sides, ±∞ must agree (ulp rule), both results of magnitude at most the smallest normal are
+  accepted, and a zero against a zero of the other sign is accepted and reported.
+- **Observed on the Iris Xe** (45 arguments per unary op: ±0, subnormals, ±∞, NaN, extremes,
+  out-of-domain, π multiples, halfway cases of `round`; 17×17 pairs for binary ops; pending results
+  only; host-host results are bit-identical, a hard check). Bitwise mismatches / max ulp: sqrt 2/1,
+  exp 7/1, log 3/1, sin 9/1, cos 6/1, tan 15/2, sinh 4/1, cosh 4/2, tanh 10/1, asin 3/1, acos 2/1,
+  atan 10/1, asinh 5/1, acosh 2/1, atanh 1/1, exp2 11/1, log2 1/1, log10 3/1, inv 2/1, pow
+  63 of 867 /2, atan2 336 of 867 /2 (e.g. `atan2 0 (-0)` is `0x40490FDA`, one ulp below the host's
+  `π`); no mismatch for abs, cbrt, floor, ceil, carg, max, min; no NaN payload mismatch. No result
+  is outside its tolerance. **Sign of zero:** the device returns `+0` for `sin (-0)`, `atan (-0)`
+  and `round (-0)` where the host (and the OpenCL specification) gives `-0`; recorded here and
+  printed by the tests, not worked around (owner: driver issues are out of scope, bitwise
+  mismatches never fail).
+
 ## Phase 3: GPU tensors: `ArrayType`, flat representation, transfers
 
 - `ArrayType (CLBuffer K) (CL K)` (rule 3). `get`/`uget` enqueue a device-side copy of one

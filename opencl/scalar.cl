@@ -24,13 +24,44 @@
 #error "scalar.cl: complex scalars are not implemented yet"
 #endif
 
-// The op codes. They must equal the Lean constants `NumLean.CLFloat32.Op.*`
+// The op codes (the elementary functions are the OpenCL built-ins of the same name; `max`/`min`
+// propagate NaN as NumLean's `ROps.max`/`ROps.min`, `carg` is `RCOps.carg` of a real, `inv` is
+// `1 / a`). They must equal the Lean constants `NumLean.CLFloat32.Op.*`
 // (NumLeanOpenCL/Data/Scalar/Float32.lean).
 #define SCALAR_OP_ADD 0
 #define SCALAR_OP_SUB 1
 #define SCALAR_OP_MUL 2
 #define SCALAR_OP_DIV 3
 #define SCALAR_OP_NEG 4
+#define SCALAR_OP_ABS 5
+#define SCALAR_OP_SQRT 6
+#define SCALAR_OP_EXP 7
+#define SCALAR_OP_LOG 8
+#define SCALAR_OP_SIN 9
+#define SCALAR_OP_COS 10
+#define SCALAR_OP_TAN 11
+#define SCALAR_OP_SINH 12
+#define SCALAR_OP_COSH 13
+#define SCALAR_OP_TANH 14
+#define SCALAR_OP_ASIN 15
+#define SCALAR_OP_ACOS 16
+#define SCALAR_OP_ATAN 17
+#define SCALAR_OP_ASINH 18
+#define SCALAR_OP_ACOSH 19
+#define SCALAR_OP_ATANH 20
+#define SCALAR_OP_EXP2 21
+#define SCALAR_OP_LOG2 22
+#define SCALAR_OP_LOG10 23
+#define SCALAR_OP_CBRT 24
+#define SCALAR_OP_FLOOR 25
+#define SCALAR_OP_CEIL 26
+#define SCALAR_OP_ROUND 27
+#define SCALAR_OP_INV 28
+#define SCALAR_OP_CARG 29
+#define SCALAR_OP_POW 30
+#define SCALAR_OP_ATAN2 31
+#define SCALAR_OP_MAX 32
+#define SCALAR_OP_MIN 33
 
 __kernel void scalar_unop(int op, __global T* out,
                           T a_val, __global const T* a_buf, int a_on_device) {
@@ -38,6 +69,31 @@ __kernel void scalar_unop(int op, __global T* out,
     T r;
     switch (op) {
     case SCALAR_OP_NEG: r = -a; break;
+    case SCALAR_OP_ABS: r = fabs(a); break;
+    case SCALAR_OP_SQRT: r = sqrt(a); break;
+    case SCALAR_OP_EXP: r = exp(a); break;
+    case SCALAR_OP_LOG: r = log(a); break;
+    case SCALAR_OP_SIN: r = sin(a); break;
+    case SCALAR_OP_COS: r = cos(a); break;
+    case SCALAR_OP_TAN: r = tan(a); break;
+    case SCALAR_OP_SINH: r = sinh(a); break;
+    case SCALAR_OP_COSH: r = cosh(a); break;
+    case SCALAR_OP_TANH: r = tanh(a); break;
+    case SCALAR_OP_ASIN: r = asin(a); break;
+    case SCALAR_OP_ACOS: r = acos(a); break;
+    case SCALAR_OP_ATAN: r = atan(a); break;
+    case SCALAR_OP_ASINH: r = asinh(a); break;
+    case SCALAR_OP_ACOSH: r = acosh(a); break;
+    case SCALAR_OP_ATANH: r = atanh(a); break;
+    case SCALAR_OP_EXP2: r = exp2(a); break;
+    case SCALAR_OP_LOG2: r = log2(a); break;
+    case SCALAR_OP_LOG10: r = log10(a); break;
+    case SCALAR_OP_CBRT: r = cbrt(a); break;
+    case SCALAR_OP_FLOOR: r = floor(a); break;
+    case SCALAR_OP_CEIL: r = ceil(a); break;
+    case SCALAR_OP_ROUND: r = round(a); break;
+    case SCALAR_OP_INV: r = ((T)1 / a); break;
+    case SCALAR_OP_CARG: r = (a < (T)0 ? (T)3.1415927f : (isnan(a) ? a : (T)0)); break;
     default: r = (T)(NAN); break;
     }
     out[0] = r;
@@ -54,6 +110,10 @@ __kernel void scalar_binop(int op, __global T* out,
     case SCALAR_OP_SUB: r = a - b; break;
     case SCALAR_OP_MUL: r = a * b; break;
     case SCALAR_OP_DIV: r = a / b; break;
+    case SCALAR_OP_POW: r = pow(a, b); break;
+    case SCALAR_OP_ATAN2: r = atan2(a, b); break;
+    case SCALAR_OP_MAX: r = (isnan(b) ? b : (a < b ? b : a)); break;
+    case SCALAR_OP_MIN: r = (isnan(b) ? b : (b < a ? b : a)); break;
     default: r = (T)(NAN); break;
     }
     out[0] = r;
