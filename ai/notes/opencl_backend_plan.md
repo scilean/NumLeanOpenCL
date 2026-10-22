@@ -83,7 +83,9 @@ added later).
    so `CL Float32` reduces to `CLFloat32` and instance search sees `CLFloat32`. The device scalars
    are `CLFloat32` and `CLComplex32` (64-bit scalars are out of scope), each a structure
    `{ buf : CLBuffer K, size_buf : buf.size = 1 }`. That is again a single relevant field, so at
-   run time it is the buffer object. `OpenCLType (Tensor X I) (Tensor (CL X) I)` makes
+   run time it is the buffer object. **Superseded (owner, 2026-10-22): the representation is
+   `structure CLFloat32 where private ofModel :: private model : Float32; private tag : Unit`; see
+   "Settled in Phase 2".** `OpenCLType (Tensor X I) (Tensor (CL X) I)` makes
    `CL (Float32^[n])` the GPU tensor.
    **Device scalars are dual (owner, 2026-10-20): a known host value or a pending device result.**
    Logically there is one value (the model); at run time a device scalar is in one of two states:
@@ -146,6 +148,8 @@ added later).
    it; if it is the driver, record it in this note and move on. Division, sqrt and transcendentals
    may differ from the host by ulps. That is documented, like libm on the host. NumLean proves
    nothing about float arithmetic, and neither does this package.
+   **Float-semantics limitation (owner, 2026-10-22): the device is assumed to compute exactly as
+   the host; see "Settled in Phase 2", (f).**
 6. **Kernel sources are embedded and generic in the scalar.** `.cl` sources live in `opencl/` and
    are embedded into the C library at build time (a generated header of string literals; never
    read from a path at run time). One source per kernel family is compiled per scalar type with
@@ -638,6 +642,116 @@ Exit criterion: the probe result and the generated-C findings are recorded here.
 Exit criterion: `CL Float32` reduces to `CLFloat32` (`example : CL Float32 = CLFloat32 := rfl` and
 an instance found through `CL Float32`). The scalar classes needed by the tensor algebra are listed
 here and instantiated. Tests are green.
+
+### Settled in Phase 2
+
+#### (a) Representation (owner, 2026-10-22; supersedes rule 2's `{ buf, size_buf }`)
+
+```lean
+structure CLFloat32 where
+  private ofModel :: private model : Float32
+  private tag : Unit
+```
+
+and `CLComplex32` the same around `NumLean.Complex32`. Logically it is the host scalar; `toDevice`
+and `toHost` are `ofModel x ()` and `model`. The `tag` field only keeps the structure boxed: a
+structure with the single field `Float32` would be an unboxed `float`. At run time it is a
+`lean_object*` in one of two states: a host `ByteArray` of the `ByteRepr` bytes (4 or 8 bytes; the
+host state) or the one-element `CLBuffer` external object (pending).
+
+Probe (2026-10-22, scratch file outside the repository, module system, `lake env lean --stdin -c`):
+
+1. **The structure is `lean_object*` in every signature**: `l_useBoth(lean_object*)`,
+   `l_q(lean_object*)`, `p_to_host(lean_object*)`, `p_to_device(float)` returns `lean_object*`.
+2. **Externs.** `@[extern "p_to_device"] def toDevice (x : Float32) : CLFloat32` is
+   `lean_object* p_to_device(float);` and `@[extern "p_to_host"] def toHost (x : @& CLFloat32) :
+   Float32` is `float p_to_host(lean_object*);` (borrowed: the `_boxed` wrapper does the
+   `lean_dec_ref`). `toHost (a) + 1` compiles to
+   `v = p_to_host(a); w = lean_float32_add(v, one); p_to_device(...)`.
+3. **`Complex32` is a boxed constructor object with a scalar area of 8 bytes.**
+   `c.re` is `lean_ctor_get_float32(c, 0)`, `c.im` is `lean_ctor_get_float32(c, 4)`, and
+   `⟨a, b⟩` is `o = lean_alloc_ctor(0, 0, 8); lean_ctor_set_float32(o, 0, a);
+   lean_ctor_set_float32(o, 4, b);`. So the C side reads and builds a `Complex32` as two floats at
+   byte offsets 0 and 4 of the scalar area, no object fields.
+4. **Run-time-only queries.** `@[extern "p_is_host"] unsafe opaque isHost (x : @& CLFloat32) :
+   Bool` compiles to the plain call `uint8_t p_is_host(lean_object*)`; the implementation behind it
+   is `lean_is_sarray`.
+5. **Persistent closed terms.** `instance : Inhabited CLFloat32 := ⟨toDevice 0⟩` and the literal
+   `toDevice 1` compile to `lean_obj_once(&..._closed__1, &..._once, _init_...)` around
+   `p_to_device(lean_float32_once(...))`. Such objects are persistent, never `lean_is_exclusive`,
+   so they are never reused in place.
+6. **Round trip by eta.** `example (a : CLFloat32) : toDevice (toHost a) = a := rfl` holds (structure
+   and unit eta; checked in a module where the definitions are visible, as the scratch file is).
+
+#### (b) Scalar classes the tensor algebra needs (NumLean @ 5c09e15)
+
+- `Interfaces/TensorAlgebra.lean`: `TensorRingOps Ks K` takes `[RingOps K] [Star K]`.
+- `Data/Tensor/Algebra/Ops.lean`: `Zero` and `One` on tensors take `[Zero K]` and `[One K]`;
+  `Add`, `Sub`, `SMul K`, `Axpy K`/ℕ/ℤ, `Neg` (`(-1 : K) • x`), `AddMonoidOps` and `AddGroupOps` take
+  `[RingOps K] [Star K] [TensorRingOps Ks K]`; `RNorm (Tensor X I) R` (`ROps.sqrt (RCOps.re ⟪x, x⟫)`)
+  and `NormedAdd{Monoid,Group}Ops R` take `[ROps R] [RCOps R K]`.
+- `Data/Tensor/Algebra/VMul.lean`: `Inner`/`dot`, `vecMatMul`, `matVecMul` and `matMul` take
+  `[RingOps R] [Star R] [TensorRingOps Rs R]`.
+- `Interfaces/RealModel.lean`: `RealModelOps` adds `Axpy R R`.
+
+Hence for `CL Float32 = CLFloat32`: `ROps CLFloat32` with all its parents (`FieldOps`, so
+`RingOps`/`GroupOps`/casts/`OfScientific`; `RCOps CLFloat32 CLFloat32`, so `NormedFieldOps`/`RNorm`,
+`NormedAlgebraOps`, `Star`, `BEq`), `Axpy CLFloat32 CLFloat32`, `OfNat`, `Inhabited`, `ToString`,
+`Repr`, `LT`/`LE` with decidability, and the mixed `SMul Float32 CLFloat32`.
+For `CL Complex32 = CLComplex32`: `RCOps CLFloat32 CLComplex32` (so `FieldOps CLComplex32`,
+`RNorm CLComplex32 CLFloat32`, `NormedAlgebraOps CLFloat32 CLComplex32`, `Star`, `BEq`),
+`ComplexPairOps`, `Axpy CLComplex32 CLComplex32`, `Axpy CLFloat32 CLComplex32`,
+`SMul Float32 CLComplex32`, `SMul Complex32 CLComplex32`, the literals, `Inhabited`, `ToString`,
+`Repr`.
+Not in Phase 2: `ToReal`, the `Lawful*` and `LawfulRounding*` classes, storage (Phase 3), and
+scalar `Inner Float32 Complex32`, which the tensor algebra does not use.
+
+#### (c) Dispatch design
+
+Each operation is a `def` whose logical body is the host op on `toHost`, e.g.
+`toDevice (toHost a + toHost b)`, and which is `@[implemented_by]` an `unsafe` implementation.
+- **All operands host** (run-time query `isHost`): the implementation runs the logical body itself,
+  i.e. Lean's compiled host op, which is NumLean's host semantics and emits one operation per C
+  statement, so it is not contracted. This refines rule 2's "compute on the host in C": NumLean
+  defines the `Complex32` functions in Lean, so a C copy could drift from the logic.
+- **Otherwise**: one C helper per op family launches the scalar kernel (`opencl/scalar.cl`, one
+  work item, an op code, compiled per scalar type with `-DT`, `-DR`, `-DIS_COMPLEX`) and returns a
+  pending one-element buffer. Operands are owned, so an exclusive pending operand can be reused in
+  place (rule 4). Every scalar kernel argument uses rule 2's triple
+  `(T val, __global const T* buf, int on_device)`, set by one C helper: host gives by value with 0
+  bytes up, pending gives the buffer.
+- **Ops that return host data** (comparisons, `BEq`, `isNaN`, `floorInt`, `ToString`, `Repr`) are
+  plain definitions through `toHost`: one sync per pending operand, none for host operands.
+- Literals and casts are `toDevice` of the host value: no upload.
+- **Costs.** An op with a pending operand: 1 launch, 1 allocation (0 when an exclusive pending
+  operand is reused), 0 syncs, 0 bytes up. `toHost` of a pending scalar: 1 sync, n bytes down, 1
+  scalarTransfer, no memoization.
+
+#### (d) Module layout
+
+`NumLeanOpenCL/Data/Scalar/{Basic, Float32, Float32Algebra, Complex32, Complex32Functions,
+Complex32Algebra, Replicate}.lean`, aggregator `NumLeanOpenCL/Data/Scalar.lean`, precompiled lib
+`NumLeanOpenCL.Data.Scalar`, C `c/numleanopencl_scalar.c`, kernel `opencl/scalar.cl`.
+
+#### (e) Audit rule for the scalar modules
+
+A definition that is neither `@[extern]` nor `@[implemented_by]` must not use `model`, `ofModel`,
+`tag` or the structures' `casesOn`/`rec`/match auxiliaries. Instances, and host-data definitions
+through `toHost`, are allowed. `unsafe` definitions are `implemented_by` targets or helpers used by
+them, and never use those constants. Under the module system extern bodies are not visible to other
+modules, so laws there are proved by `simp` with the `toHost_*` lemmas instead of `rfl`.
+
+#### (f) Limitation: device float semantics = host float semantics (owner, 2026-10-22)
+
+The device's float semantics are taken to be the host's. The logical bodies are the host
+`Float32`/`Complex32` ops, including `/`, `sqrt` and the transcendentals (`exp`, `log`, `sin`,
+`pow`, `cbrt`, `cexp`, `clog`, `carg`, ...), which are evaluated on the device (no sync) with the
+host function as logical body; there are no new opaque `devExp`-style functions. The proofs are
+sound only relative to the assumption that the OpenCL device computes every float operation exactly
+as the host CPU does; hardware deviations are a later plan. No device is refused for lacking
+`CL_FP_CORRECTLY_ROUNDED_DIVIDE_SQRT`, and `-cl-fp32-correctly-rounded-divide-sqrt` is passed only
+when the device reports it (the program cache already behaves this way). `FP_CONTRACT OFF` stays,
+with no fast-math options. Bitwise host comparisons are printed and never fail, for every op.
 
 ## Phase 3: GPU tensors: `ArrayType`, flat representation, transfers
 
