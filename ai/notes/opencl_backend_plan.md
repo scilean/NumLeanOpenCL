@@ -52,7 +52,10 @@ added later).
     kernel sources embedded by the Lake target `openclSources`, `opencl/fill.cl`, and `CLBuffer K`
     with `ofBuffer`, `toBuffer`, `size`, `uninit`, `replicate`, `push`, `pop`, `append`, `extract`
     in `NumLeanOpenCL/Data/CLBuffer/`; test modules in `Tests/OpenCLTests/`; see "Phase 1 closing
-    summary"). No `CL K` device scalars, no kernels other than `fill`, no tensors yet.
+    summary"). State after Phase 2 (2026-10-23): the device scalars `CLFloat32`/`CLComplex32` with
+    `OpenCLType`, `CL`, the scalar kernel `opencl/scalar.cl`, NumLean's scalar classes on both and
+    `replicate` from a scalar, in `NumLeanOpenCL/Data/Scalar/` (see "Phase 2 closing summary").
+    No kernels other than `fill` and `scalar`, no tensors yet.
   - `lake-manifest.json` lists NumLean's packages (inherited). `.lake/packages` is a hard-linked
     copy of NumLean's, so Mathlib is prebuilt.
 - Modules use the module system (`module`, `public import`, `public section`) like NumLean.
@@ -643,6 +646,14 @@ Exit criterion: `CL Float32` reduces to `CLFloat32` (`example : CL Float32 = CLF
 an instance found through `CL Float32`). The scalar classes needed by the tensor algebra are listed
 here and instantiated. Tests are green.
 
+Status: all items above are done except the tensor half of `OpenCLType`, which stays in Phase 3. As
+built (see "Settled in Phase 2"): the representation of (a) replaces the one-element buffer;
+logical bodies are the host `Float32`/`Complex32` ops, transcendentals included, under the
+float-semantics limitation (f); the only laws are the literal laws of `RCOps`/`ROps`, proved by
+`simp` with the `toHost_*` lemmas. The `alpha` convention is covered by host scalars as kernel
+arguments (`rsmul`, `nsmul`, `•`, ...) and by `replicate` from a host or a pending scalar; a pending
+`alpha` read by a tensor kernel is Phase 5's, with the C helper `numleanopencl_scalar_set_args`.
+
 ### Settled in Phase 2
 
 #### (a) Representation (owner, 2026-10-22; supersedes rule 2's `{ buf, size_buf }`)
@@ -1099,6 +1110,9 @@ NumLeanOpenCL tests` and `lake test` are green without new warnings.
   `ofFn`/`ofFnBlocks` call `f` per element, since `f` is a Lean function, and copy each device
   scalar. That is correct but slow, and documented as such; `ofHost` is the fast path. All
   `ArrayType` laws are proved from the logical bodies.
+- Available from Phase 2: `CLFloat32.ofElem`/`CLComplex32.ofElem` (device-side copy of one element
+  into a scalar, 1 allocation, 0 syncs) for `get`/`uget`, `replicate` from a scalar for
+  `ArrayType.replicate`, and `toDevice`/`toHost` (host scalars, no upload) for element transfers.
 - `HasDefaultFlatRepr (CL K) (CLBuffer K)` and `HasFlatRepr (CL K) (CLBuffer K) 1` (check whether
   NumLean's generic scalar instance already covers it).
 - `Tensor.toHost : (CL X)^[I] → X^[I]` and `Tensor.ofHost` as one bulk transfer each (not through
