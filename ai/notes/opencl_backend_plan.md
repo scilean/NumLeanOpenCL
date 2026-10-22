@@ -872,6 +872,29 @@ allocation and 1 launch, 0 syncs, 0 bytes up; nothing for `m = 0`.
   printed by the tests, not worked around (owner: driver issues are out of scope, bitwise
   mismatches never fail).
 
+#### (l) Step s7: NumLean's scalar classes on `CLFloat32` (2026-10-22)
+
+`NumLeanOpenCL/Data/Scalar/Float32Algebra.lean`, following NumLean's `Float32` instances:
+- Instantiated: `NatCast`, `IntCast`, `NNRatCast`, `RatCast` (host scalars: `toDevice` of the host
+  cast, no counter), `AddGroupOps` (so `AddMonoidOps`, `Sub`, `Neg`), `GroupOps` (so `MonoidOps`,
+  `Div`, `Inv`), `NatPow`/`Pow Int`, `FieldOps` (so `RingOps`, `SemiringOps`), `Star` (identity),
+  `RNorm CLFloat32 CLFloat32` (`abs`), `RCOps CLFloat32 CLFloat32` (so `NormedFieldOps`,
+  `NormedRingOps`, `NormedAlgebraOps` with `smul := (· * ·)`, `algebraMap := id`), `ROps CLFloat32`,
+  `Axpy CLFloat32 CLFloat32` (`a * x + y`: two device ops) and the mixed `SMul Float32 CLFloat32`.
+  All found through `CL Float32`. `LT`/`LE` of `ROps.instLT/instLE` are the Basic instances
+  (`Iff.rfl`).
+- `nsmul`, `zsmul`, `nnqsmul`, `qsmul`, the mixed `•` have the logical body `toDevice (op … (toHost x))`
+  and are `implemented_by` `mul (toDevice factor) x`; `npow`, `zpow` are `pow x (toDevice n.toFloat32)`.
+  The host factor is a kernel argument by value: a pending `x` costs 1 launch, 0 bytes up, 0 syncs.
+- `floorInt`, `cellIndex`, `isNaN`, `isFinite`, `isInf` are host data through `toHost` (1 sync for a
+  pending scalar, none for a host one). `RCOps.re`/`make`/`im`, `star` launch nothing.
+- Laws: only the literal ones of `RCOps`/`ROps` (default `rfl`), plus `im_add`/`im_sub`
+  (`ext; simp; rfl`, using the new `toHost_zero`/`toHost_one`/`toHost_ofNat`/`toHost_ofScientific`
+  of `Scalar/Basic.lean`) and simp lemmas `toHost_natCast`…`toHost_hsmul`. No `Lawful*` instances.
+- Tests: `Tests/OpenCLTests/ScalarAlgebra.lean` (instance `example`s, casts, factors, `Axpy`, host
+  data, class functions). A unary op on a pending operand passed through the test helper `inside`
+  may consume it in place, so the tests accept 0 or 1 allocations there.
+
 ## Phase 3: GPU tensors: `ArrayType`, flat representation, transfers
 
 - `ArrayType (CLBuffer K) (CL K)` (rule 3). `get`/`uget` enqueue a device-side copy of one

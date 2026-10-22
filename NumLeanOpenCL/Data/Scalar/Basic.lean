@@ -204,6 +204,23 @@ instance : Zero CLFloat32 := ⟨toDevice 0⟩
 
 instance : One CLFloat32 := ⟨toDevice 1⟩
 
+@[simp] theorem toHost_ofNat (n : Nat) : (OfNat.ofNat n : CLFloat32).toHost = OfNat.ofNat n := by
+  show (toDevice _).toHost = _
+  simp
+
+@[simp] theorem toHost_ofScientific (m : Nat) (s : Bool) (e : Nat) :
+    (OfScientific.ofScientific m s e : CLFloat32).toHost = OfScientific.ofScientific m s e := by
+  show (toDevice _).toHost = _
+  simp
+
+@[simp] theorem toHost_zero : (0 : CLFloat32).toHost = 0 := by
+  show (toDevice _).toHost = _
+  simp
+
+@[simp] theorem toHost_one : (1 : CLFloat32).toHost = 1 := by
+  show (toDevice _).toHost = _
+  simp
+
 end CLFloat32
 
 namespace CLComplex32
@@ -225,6 +242,25 @@ instance : OfScientific CLComplex32 :=
 instance : Zero CLComplex32 := ⟨toDevice 0⟩
 
 instance : One CLComplex32 := ⟨toDevice 1⟩
+
+@[simp] theorem toHost_ofNat (n : Nat) : (OfNat.ofNat n : CLComplex32).toHost = Nat.cast n := by
+  show (toDevice _).toHost = _
+  simp
+
+@[simp] theorem toHost_ofScientific (m : Nat) (s : Bool) (e : Nat) :
+    (OfScientific.ofScientific m s e : CLComplex32).toHost = OfScientific.ofScientific m s e := by
+  show (toDevice _).toHost = _
+  simp
+
+@[simp] theorem toHost_zero : (0 : CLComplex32).toHost = 0 := by
+  show (toDevice _).toHost = _
+  simp
+  rfl
+
+@[simp] theorem toHost_one : (1 : CLComplex32).toHost = 1 := by
+  show (toDevice _).toHost = _
+  simp
+  rfl
 
 end CLComplex32
 
