@@ -10,6 +10,7 @@ import OpenCLTests.ScalarComplex
 import OpenCLTests.ScalarPhase
 import OpenCLTests.ScalarElem
 import OpenCLTests.TensorArrayType
+import OpenCLTests.TensorTransfer
 import OpenCLTests.Audit
 
 open NumLean
@@ -44,4 +45,5 @@ def main (args : List String) : IO UInt32 := do
   let ok₈ ← runGroup "ScalarPhase" OpenCLTests.ScalarPhase.run
   let ok₉ ← runGroup "ScalarElem" OpenCLTests.ScalarElem.run
   let ok₁₀ ← runGroup "TensorArrayType" OpenCLTests.TensorArrayType.run
-  return if ok₁ && ok₂ && ok₃ && ok₄ && ok₅ && ok₆ && ok₇ && ok₈ && ok₉ && ok₁₀ then 0 else 1
+  let ok₁₁ ← runGroup "TensorTransfer" OpenCLTests.TensorTransfer.run
+  return if ok₁ && ok₂ && ok₃ && ok₄ && ok₅ && ok₆ && ok₇ && ok₈ && ok₉ && ok₁₀ && ok₁₁ then 0 else 1

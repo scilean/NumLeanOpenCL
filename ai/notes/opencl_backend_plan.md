@@ -1305,6 +1305,43 @@ The `ofFnBlocks` row is the check that `f` is evaluated once per block (it was v
 command per element (the fast path from host data is `Tensor.ofHost`). The full test run takes about
 40 seconds.
 
+#### (e) `Tensor.toHost`, `Tensor.ofHost` and `OpenCLType (Tensor X I) (Tensor XCL I)`
+
+Module `NumLeanOpenCL/Data/Tensor/Transfer.lean` (in the aggregator `Data/Tensor.lean`; no externs).
+
+- **`Tensor.toHost (x : Tensor XCL I) : Tensor X I := ⟨x.data.toBuffer, _⟩`** and
+  **`Tensor.ofHost (x : Tensor X I) : Tensor XCL I := ⟨CLBuffer.ofBuffer x.data, _⟩`**, generic in the
+  element, with the binders `[ByteRepr K n] [NeZero n] [OpenCLType K KCL] [CLScalar K KCL]`,
+  `[HasDefaultFlatRepr X (Buffer K)] [HasFlatRepr X (Buffer K) nX]`,
+  `[HasDefaultFlatRepr XCL (CLBuffer K)] [HasFlatRepr XCL (CLBuffer K) nX]`, `[IndexType I nI]`. They
+  cover scalar, nested (`(Float32^[3])^[n]`) and, once `HasDefaultFlatRepr` exists for products,
+  product elements. `X` (for `toHost`) or `XCL` (for `ofHost`) is not determined by the argument: it
+  comes from the expected type or from `(X := …)`/`(XCL := …)`; this is documented on the definitions.
+  Both are `@[expose]`, so that the `data` laws are `rfl`.
+- **Cost: one transfer each.** `toHost`: 1 sync and the bytes down (nothing for size 0), no per-element
+  work; `ofHost`: 1 allocation and the bytes up (nothing for size 0), 0 syncs. The tests assert these
+  counters exactly at `n = 0, 1, 4096, 10^6` for `Float32^[n]` and `Complex32^[n]`, and at `n = 0, 1,
+  100` for `(Float32^[3])^[n]`.
+- **Laws:** `data_toHost`, `data_ofHost` (`rfl`), `toHost_ofHost`, `ofHost_toHost` (simp),
+  `getComp_toHost : (toHost x).getComp i j hj = OpenCLType.toHost (x.getComp i j hj)`,
+  `getComp_ofHost`, and for scalar elements `getElem_toHost : (toHost x)[i] = OpenCLType.toHost
+  x[i]`, `getElem_ofHost : (ofHost x)[i] = OpenCLType.toDevice x[i]` (from `CLScalar.arrayGet_eq`;
+  `x[i]` is `getComp x i 0` by `rfl` for the scalar `HasFlatRepr` instance).
+- **`instance [OpenCLType X XCL] … : OpenCLType (Tensor X I) (Tensor XCL I)`** with `toDevice :=
+  ofHost`, `toHost := toHost`. The hypothesis `OpenCLType X XCL` is only there so that instance
+  search can determine `XCL` (an `outParam` of `OpenCLType`, but an input of `HasDefaultFlatRepr
+  XCL _`); without it Lean reports "cannot find synthesization order". It is a real, unused
+  argument (it has to be written in the signature; a section `variable` is not included). The
+  instance therefore also covers nested tensors, recursively, and `CL (Float32^[n]) = (CL
+  Float32)^[n]`, `CL (Complex32^[n]) = (CL Complex32)^[n]`, `CL ((Float32^[3])^[n]) = ((CL
+  Float32)^[3])^[n]` hold by `rfl` (checked in `Tests/OpenCLTests/TensorTransfer.lean` with the
+  `#synth` lines).
+- **Generated C** (scratch `/tmp/clts5/Probe.lean`, outside the repository, `lake env lean --stdin
+  -c`): `Tensor.toHost x` on `(CL Float32)^[n]` (and on `((CL Float32)^[3])^[n]`) is the single call
+  `numleanopencl_buffer_to_buffer(n, inst, x)`, and `Tensor.ofHost` (and `OpenCLType.toDevice` at
+  `Complex32^[n]`) the single call `numleanopencl_buffer_of_buffer(n, inst, x)`; nothing else is
+  emitted for the transfer.
+
 ## Phase 4: `TensorType` kernels (data movement)
 
 - OpenCL kernels for `copySlice`, `copySliceSelf`, `swapSliceSelf` and `copyGather`. They are
