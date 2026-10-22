@@ -26,8 +26,9 @@
 #if IS_COMPLEX
 
 // The op codes of the complex program. They must equal the Lean constants
-// `NumLean.CLComplex32.Op.*` (NumLeanOpenCL/Data/Scalar/Complex32.lean). Same-type ops
-// (`scalar_unop`, `scalar_binop`), complex to real (`scalar_c2r`).
+// `NumLean.CLComplex32.Op.*` (NumLeanOpenCL/Data/Scalar/Complex32.lean; the elementary functions
+// in Complex32Functions.lean). Same-type ops (`scalar_unop`, `scalar_binop`), complex to real
+// (`scalar_c2r`).
 #define SCALAR_OP_ADD 0
 #define SCALAR_OP_SUB 1
 #define SCALAR_OP_MUL 2
@@ -35,8 +36,20 @@
 #define SCALAR_OP_NEG 4
 #define SCALAR_OP_INV 5
 #define SCALAR_OP_STAR 6
+#define SCALAR_OP_EXP 7
+#define SCALAR_OP_LOG 8
+#define SCALAR_OP_SQRT 9
+#define SCALAR_OP_SIN 10
+#define SCALAR_OP_COS 11
+#define SCALAR_OP_TAN 12
+#define SCALAR_OP_SINH 13
+#define SCALAR_OP_COSH 14
+#define SCALAR_OP_TANH 15
+#define SCALAR_OP_POW 16
 #define SCALAR_OP_RE 0
 #define SCALAR_OP_IM 1
+#define SCALAR_OP_ABS 2
+#define SCALAR_OP_ARG 3
 
 // NumLean's `Complex32` operations, one float operation at a time and in the same order.
 // `(a, b) * (c, d) = (a * c - b * d, a * d + b * c)`.
@@ -54,6 +67,120 @@ static T c_inv(T p) {
     return (T)(re, im);
 }
 
+// The elementary functions of NumLean's `Complex32` (`NumLean/Data/Scalars/Complex32/Algebra.lean`),
+// branch by branch and operation by operation: the Lean terms associate to the left
+// (`4 * sx * cx * e` is `((4 * sx) * cx) * e`), `Float32.f` is the OpenCL built-in `f`
+// (plan note (f): device float semantics = host float semantics), `Float32.inf` is `INFINITY`,
+// `Float32.abs` is `fabs`, `x == 0` and `<` are the IEEE comparisons, `isInf`/`isNaN` are
+// `isinf`/`isnan`, and the literals are exact floats.
+
+// `Complex32.signBit x`: `x.toBits >>> 31 == 1`.
+static int c_sign_bit(R x) {
+    return (as_uint(x) >> 31) == 1u;
+}
+
+// `Complex32.copySign t s`: `if signBit s then -t.abs else t.abs` (not the built-in `copysign`).
+static R c_copy_sign(R t, R s) {
+    return c_sign_bit(s) ? -fabs(t) : fabs(t);
+}
+
+// `Complex32.abs`: the scaled hypot.
+static R c_abs(T z) {
+    R a = fabs(z.x);
+    R b = fabs(z.y);
+    if (isinf(a) || isinf(b)) return INFINITY;
+    if (isnan(a) || isnan(b)) return a + b;
+    R m = a < b ? b : a;
+    R s = a < b ? a : b;
+    if (m == (R)0) return (R)0;
+    R r = s / m;
+    return m * sqrt((R)1 + r * r);
+}
+
+// `Complex32.arg`: `Float32.atan2 z.im z.re`.
+static R c_arg(T z) {
+    return atan2(z.y, z.x);
+}
+
+// `Complex32.log`: `⟨Float32.log z.abs, z.arg⟩`.
+static T c_log(T z) {
+    return (T)(log(c_abs(z)), c_arg(z));
+}
+
+// `Complex32.exp`: `r := Float32.exp z.re; ⟨r * Float32.cos z.im, r * Float32.sin z.im⟩`.
+static T c_exp(T z) {
+    R r = exp(z.x);
+    return (T)(r * cos(z.y), r * sin(z.y));
+}
+
+// `Complex32.sin`: `⟨sin re * cosh im, cos re * sinh im⟩`.
+static T c_sin(T z) {
+    return (T)(sin(z.x) * cosh(z.y), cos(z.x) * sinh(z.y));
+}
+
+// `Complex32.cos`: `⟨cos re * cosh im, -(sin re * sinh im)⟩`.
+static T c_cos(T z) {
+    return (T)(cos(z.x) * cosh(z.y), -(sin(z.x) * sinh(z.y)));
+}
+
+// `Complex32.sqrt` (Kahan).
+static T c_sqrt(T z) {
+    R x = z.x;
+    R y = z.y;
+    if (isinf(y)) return (T)(INFINITY, y);
+    if (x == (R)0 && y == (R)0) return (T)((R)0, y);
+    R t = sqrt(fabs(x) * (R)0.5f + c_abs(z) * (R)0.5f);
+    if (c_sign_bit(x)) return (T)(fabs(y) / ((R)2 * t), c_copy_sign(t, y));
+    return (T)(t, y / ((R)2 * t));
+}
+
+// `Complex32.sinh`: `⟨sinh re * cos im, cosh re * sin im⟩`.
+static T c_sinh(T z) {
+    return (T)(sinh(z.x) * cos(z.y), cosh(z.x) * sin(z.y));
+}
+
+// `Complex32.cosh`: `⟨cosh re * cos im, sinh re * sin im⟩`.
+static T c_cosh(T z) {
+    return (T)(cosh(z.x) * cos(z.y), sinh(z.x) * sin(z.y));
+}
+
+// `Complex32.tan`: the `|y| > 10` branch, else `(sx cx + i sy cy) / (cx cx + sy sy)`.
+static T c_tan(T z) {
+    R x = z.x;
+    R y = z.y;
+    R sx = sin(x);
+    R cx = cos(x);
+    if (fabs(y) > (R)10) return (T)((R)4 * sx * cx * exp((R)(-2) * fabs(y)), c_copy_sign((R)1, y));
+    R sy = sinh(y);
+    R cy = cosh(y);
+    R d = cx * cx + sy * sy;
+    return (T)(sx * cx / d, sy * cy / d);
+}
+
+// `Complex32.tanh`: the `|x| > 10` branch, else `(sx cx + i sy cy) / (sx sx + cy cy)`.
+static T c_tanh(T z) {
+    R x = z.x;
+    R y = z.y;
+    R sy = sin(y);
+    R cy = cos(y);
+    if (fabs(x) > (R)10) return (T)(c_copy_sign((R)1, x), (R)4 * sy * cy * exp((R)(-2) * fabs(x)));
+    R sx = sinh(x);
+    R cx = cosh(x);
+    R d = sx * sx + cy * cy;
+    return (T)(sx * cx / d, sy * cy / d);
+}
+
+// `Complex32.pow z w`: `0 ^ w = if w = 0 then 1 else 0` (`-0` counts as `0`), otherwise
+// `exp ⟨w.re * l.re - w.im * l.im, w.re * l.im + w.im * l.re⟩` with `l = log z`.
+static T c_pow(T z, T w) {
+    if (z.x == (R)0 && z.y == (R)0) {
+        if (w.x == (R)0 && w.y == (R)0) return (T)((R)1, (R)0);
+        return (T)((R)0, (R)0);
+    }
+    T l = c_log(z);
+    return c_exp((T)(w.x * l.x - w.y * l.y, w.x * l.y + w.y * l.x));
+}
+
 __kernel void scalar_unop(int op, __global T* out,
                           T a_val, __global const T* a_buf, int a_on_device) {
     T a = a_on_device ? a_buf[0] : a_val;
@@ -62,6 +189,15 @@ __kernel void scalar_unop(int op, __global T* out,
     case SCALAR_OP_NEG: r = (T)(-a.x, -a.y); break;
     case SCALAR_OP_INV: r = c_inv(a); break;
     case SCALAR_OP_STAR: r = (T)(a.x, -a.y); break;
+    case SCALAR_OP_EXP: r = c_exp(a); break;
+    case SCALAR_OP_LOG: r = c_log(a); break;
+    case SCALAR_OP_SQRT: r = c_sqrt(a); break;
+    case SCALAR_OP_SIN: r = c_sin(a); break;
+    case SCALAR_OP_COS: r = c_cos(a); break;
+    case SCALAR_OP_TAN: r = c_tan(a); break;
+    case SCALAR_OP_SINH: r = c_sinh(a); break;
+    case SCALAR_OP_COSH: r = c_cosh(a); break;
+    case SCALAR_OP_TANH: r = c_tanh(a); break;
     default: r = (T)((R)(NAN), (R)(NAN)); break;
     }
     out[0] = r;
@@ -79,12 +215,13 @@ __kernel void scalar_binop(int op, __global T* out,
     case SCALAR_OP_MUL: r = c_mul(a, b); break;
     // `z / w = z * w⁻¹`: the inverse, then the product
     case SCALAR_OP_DIV: r = c_mul(a, c_inv(b)); break;
+    case SCALAR_OP_POW: r = c_pow(a, b); break;
     default: r = (T)((R)(NAN), (R)(NAN)); break;
     }
     out[0] = r;
 }
 
-// Complex to real: `re`, `im`.
+// Complex to real: `re`, `im`, `abs`, `arg`.
 __kernel void scalar_c2r(int op, __global R* out,
                          T a_val, __global const T* a_buf, int a_on_device) {
     T a = a_on_device ? a_buf[0] : a_val;
@@ -92,6 +229,8 @@ __kernel void scalar_c2r(int op, __global R* out,
     switch (op) {
     case SCALAR_OP_RE: r = a.x; break;
     case SCALAR_OP_IM: r = a.y; break;
+    case SCALAR_OP_ABS: r = c_abs(a); break;
+    case SCALAR_OP_ARG: r = c_arg(a); break;
     default: r = (R)(NAN); break;
     }
     out[0] = r;

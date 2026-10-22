@@ -923,6 +923,49 @@ allocation and 1 launch, 0 syncs, 0 bytes up; nothing for `m = 0`.
   (the inverse's division rounds differently and the product amplifies it where components cancel,
   hence the normwise bound); npow/zpow 3 of 154 (1 ulp, all negative exponents).
 
+#### (n) Step s9: the complex elementary functions on the device (2026-10-22)
+
+- **Kernels** (complex program of `opencl/scalar.cl`): static functions `c_abs`, `c_arg`, `c_log`,
+  `c_exp`, `c_sqrt`, `c_sin`, `c_cos`, `c_tan`, `c_sinh`, `c_cosh`, `c_tanh`, `c_pow`, one per
+  NumLean definition (`NumLean/Data/Scalars/Complex32/Algebra.lean`), branch by branch: the
+  `isInf`/`isNaN` cases and the scaled hypot of `abs`, the `isInf y` and `x == 0 && y == 0` cases and
+  the `signBit x` split of `sqrt` (`t = sqrt (|x| * 0.5 + abs z * 0.5)`, as the code, not the
+  docstring's `(|x| + abs z) / 2`), the `|y| > 10` / `|x| > 10` branches of `tan`/`tanh`
+  (`((4 * sx) * cx) * exp (-2 * |y|)`), the zero tests of `pow`. `signBit` is
+  `as_uint(x) >> 31 == 1`, `copySign t s` is `signBit s ? -fabs(t) : fabs(t)` (not the built-in
+  `copysign`), `Float32.inf` is `INFINITY`, the host `Float32` functions are the OpenCL built-ins of
+  the same name (assumption (f)), `FP_CONTRACT OFF`. Op codes: `scalar_unop` exp 7, log 8, sqrt 9,
+  sin 10, cos 11, tan 12, sinh 13, cosh 14, tanh 15; `scalar_binop` pow 16; `scalar_c2r` abs 2,
+  arg 3. No C change: the existing externs `numleanopencl_c32_{unop,binop,to_real}` take the new op
+  codes.
+- **Lean** (`NumLeanOpenCL/Data/Scalar/Complex32Functions.lean`): dispatching defs
+  `CLComplex32.abs arg : CLComplex32 → CLFloat32`, `log exp sqrt sin cos tan sinh cosh tanh`,
+  `pow : CLComplex32 → CLComplex32 → CLComplex32`, logical bodies the host `Complex32` functions on
+  `toHost` (e.g. `abs z = CLFloat32.toDevice (Complex32.abs z.toHost)`), `@[simp] toHost_*` lemmas.
+  Evaluated on the device without sync; counters as for the other ops (1 launch, at most 1
+  allocation; `abs`/`arg` never reuse in place, the result type differs).
+- **Tolerances** (`Tests/OpenCLTests/ScalarComplex.lean`, failing the test): special components by
+  class (NaN iff NaN, `±∞` with the same sign); finite components within `ulp` ulp of the host part
+  or within `rel · max |re| |im|` of the host result: `abs` 6 ulp, `arg` 8 ulp; `log`, `exp`, `sqrt`,
+  `sin`, `cos`, `sinh`, `cosh` 16 ulp / `rel = 1e-6`; `tan`, `tanh` 32 ulp / `1e-6`; `pow` 16 ulp /
+  `1e-5`. The size-relative bound is needed because a part near zero inherits the absolute error of
+  the other: e.g. `(-1) ^ 2 = exp ⟨0, 2 · atan2 0 (-1)⟩`, and the device's `atan2 0 (-1)` is 1 ulp
+  below the host's π (see (k)), so the imaginary part `sin (2π')` differs by ~10⁹ of its own ulp.
+- **Observed on the Iris Xe** (45 arguments in both states; `pow` on 10 × 9 pairs in all four
+  combinations; host-host bit-identical with zero counters, a hard check). Bitwise mismatches (of
+  45 real or 90 complex components) / max ulp / max error relative to the result's size: abs 0;
+  arg 21 / 2; log 21 / 2 / 1.0 ε; exp 17 / 3 / 1.8 ε; sqrt 12 / 2 / 0.9 ε; sin 21 / 2 / 1.0 ε; cos
+  19 / 2 / 1.1 ε; tan 22 / 2 / 1.0 ε; sinh 19 / 2 / 1.0 ε; cosh 20 / 1 / 0.9 ε; tanh 28 / 3 /
+  1.5 ε; pow 156 of 540 / (huge only on parts near zero, as above) / 5.2 ε. No result outside its
+  tolerance. `abs ⟨3, 4⟩` is exactly 5 on the device too. Some mismatches are only the sign of a
+  zero, from the device's `sin (-0) = +0` ((k)): e.g. `exp ⟨0, -0⟩` has imaginary part `+0` on the
+  device and `-0` on the host; `sinh`, `cosh`, `tanh` likewise.
+- `branchChecks` pins the branch results of the host functions (`abs ⟨3, 4⟩ = 5`, `abs ⟨∞, NaN⟩ = ∞`,
+  `abs ⟨NaN, 1⟩` NaN, `sqrt ⟨-4, ±0⟩ = ⟨0, ±2⟩`, `sqrt ⟨x, ±∞⟩ = ⟨∞, ±∞⟩`, `tanh ⟨1000, 0⟩ = ⟨1, 0⟩`,
+  `pow 0 0 = 1`, `pow (-0) (-1) = 0`, `arg ⟨-1, ±0⟩ = ±π`). Mutation check, done once and reverted:
+  `c_copy_sign` without the sign made the group fail at `sqrt ⟨-4, -0⟩`. A changed `tan` threshold
+  (`> 9`) is not detectable at `|y| = 10`: both branches agree there to working precision.
+
 ## Phase 3: GPU tensors: `ArrayType`, flat representation, transfers
 
 - `ArrayType (CLBuffer K) (CL K)` (rule 3). `get`/`uget` enqueue a device-side copy of one
