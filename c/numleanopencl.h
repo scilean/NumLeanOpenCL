@@ -256,6 +256,11 @@ void numleanopencl_layout_read(numleanopencl_layout* L, b_lean_obj_arg extents, 
 // Whether every element of layout `l` is below `count` (no overflow). Always true for `total = 0`.
 int numleanopencl_layout_in_bounds(const numleanopencl_layout* L, size_t l, size_t count);
 
+// A sufficient test that layout `l` of the normalised `L` is injective (`c/numleanopencl_scatter.c`): no
+// stride-0 axis, and with the axes sorted by increasing stride `s_k`, `s_{k+1} > Σ_{j≤k} (e_j - 1)·s_j` (so
+// every axis jumps past everything the smaller axes reach). Overflow counts as not injective.
+int numleanopencl_layout_injective(const numleanopencl_layout* L, size_t l);
+
 // The number of kernel launches for `L`: 0 for `total = 0`, otherwise the product of the extents
 // of the axes beyond the last `NUMLEANOPENCL_MAX_RANK`.
 size_t numleanopencl_layout_launches(const numleanopencl_layout* L);

@@ -5,3 +5,4 @@ public import NumLeanOpenCL.Data.Ring.Elementwise
 public import NumLeanOpenCL.Data.Ring.Reduce
 public import NumLeanOpenCL.Data.Ring.Gemv
 public import NumLeanOpenCL.Data.Ring.Gemm
+public import NumLeanOpenCL.Data.Ring.Scatter

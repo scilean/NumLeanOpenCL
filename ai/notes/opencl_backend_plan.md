@@ -2382,6 +2382,62 @@ Spec `NumLeanOpenCL/Spec/Gemv.lean` (imported by the root), kernels `opencl/gemv
   exclusive `C` with a final sync (reading one element): **86.9 ms, 24.7 GFLOP/s**; the host
   `ArrayType.tensorGemm` takes 7.65 s at `1024³` (≈ 0.28 GFLOP/s), so the GPU path beats the CPU path by ~90×.
 
+#### (h) `tensorScatterAdd`: ordered scatter-add without atomics (2026-10-23)
+
+`opencl/scatter.cl`, `c/numleanopencl_scatter.c` (`numleanopencl_layout_injective` declared in the header),
+Lean `NumLeanOpenCL/Data/Ring/Scatter.lean`, tests `Tests/OpenCLTests/RingScatter.lean` (group `RingScatter`).
+
+- **Merged-code difference (NumLean @ 5c09e15).** The phase text says to build the inverse map "from the
+  `LookupMap` table". NumLean's `TensorScatterAddOps.tensorScatterAdd` takes **affine layouts** instead:
+  `srcMap : Layout shape h(n)` and `dstMap : Layout shape h(m)`, the latter possibly non-injective (stride-0 axes,
+  overlapping strides), and no `LookupMap`. So the inverse map is built on the host from the destination
+  *layout*. Logical body: NumLean's generic `ArrayType.tensorScatterAdd` at `Ks := CLBuffer K`, the ordered
+  fold `Vector.tensorScatterAdd`: `dst[dstMap i] := dst[dstMap i] + src[srcMap i]` for `i` in the row-major
+  order of the shape, `src` read from the original (`CLScalar.toVector_tensorScatterAdd`).
+- **Injectivity test** (`numleanopencl_layout_injective`, on the destination layout of the descriptor `(src,
+  dst)` normalised by `numleanopencl_layout_read`): sufficient, not necessary. No axis with stride 0 (every kept
+  axis has extent ≥ 2), and with the axes sorted by increasing stride `s_1 ≤ s_2 ≤ …`,
+  `s_{k+1} > Σ_{j≤k} (e_j − 1)·s_j` (each axis jumps past everything the smaller axes reach; overflow counts as
+  not injective). Rank 0 (one index) passes. Contiguous, strided, transposed and rank-5 row/column-major
+  layouts pass; broadcasts (stride 0) and `(i, j) ↦ i + j` (strides `(1, 1)`) do not.
+- **Fast path** (injective): `scatter_injective(src, soff, dst, doff, total, rank, ext, sstr, dstr)` through
+  `numleanopencl_ring_launch` (the ring argument order, the host loop beyond `MAX_RANK`, the local-size cap):
+  one work item per index, `dst[d] = dst[d] + src[s]`. Nothing uploaded.
+- **CSR path** (otherwise), built on the host with no OpenCL call: an odometer over the normalised descriptor
+  gives the source and destination offsets of every index in row-major order; a counting sort by destination
+  (counts over the `m` destination elements, then cursors) gives, stably in that order:
+  `dests[w]` the touched destinations in increasing order (`ndest` of them), `starts[w] … starts[w+1]` the range
+  of destination `w` (`ndest + 1` entries), `offs[t]` the source element offsets (`total` entries), all `ulong`.
+  O(total + m) host work and memory. The three arrays are uploaded with `CL_MEM_COPY_HOST_PTR` (no write command,
+  no sync), released after the launch. `scatter_csr(src, dst, dests, starts, offs, ndest)`: work item `w` does `acc
+  = dst[dests[w]]; for t in its range: acc = acc + src[offs[t]]; dst[dests[w]] = acc`, exactly the ordered fold
+  restricted to that destination. Every destination is written by one work item. No atomics.
+- **Ownership.** `src` borrowed, `dst` consumed through `numleanopencl_buffer_unshare`: in place when exclusive
+  and not `src`; when `src` and `dst` are the same object (`tensorScatterAdd x … x …`), `dst` is copied first so
+  that `src` stays the original, as in the spec. Host-view `src` uploaded to a temporary. An empty shape: `dst`,
+  no OpenCL call. Bounds of both layouts checked (internal panic).
+- **Counts** (exact in the tests; 0 syncs, 0 bytes down):
+
+  | case | launches | allocations | bytes up |
+  |---|---|---|---|
+  | fast path, exclusive `dst` | `L` (1; rank 5 without merges: 3) | 0 | 0 |
+  | CSR path, exclusive `dst` | 1 | 3 (`dests`, `starts`, `offs`) | `8·(2·ndest + 1 + N)` |
+  | shared `dst` (original unchanged) | as above | + 1 | as above |
+  | host-view `dst` | as above | + 1 | + `m·e` |
+  | `src` and `dst` the same tensor (31 elements into one) | 1 | 3 + 1 (copy of `dst`) | `8·(2 + 1 + 31)` |
+  | empty shape | 0 | 0 | 0 |
+
+- **Observations** (Intel Iris Xe, `lake test`, 2026-10-23; data `± (1 + k/1000)·2^e`, some `-0`). All 116
+  comparisons (`Float32`, `Complex32`; exclusive, shared and host-view `dst`; contiguous and all-into-one at `n = 0,
+  1, 31, 4096, 10^6` (all-into-one at `n = 1` is one index, the fast path), strided, transposed 5×7, rank 5,
+  row and column sums of 4×6 and 1000×1000, diagonals `(i, j) ↦ i + j` of 50×50 and 1000×1000, `src = dst`) are
+  **asserted bit for bit** equal to NumLean's ordered `ArrayType.tensorScatterAdd` on `Buffer K` (0 mismatches).
+  10 runs give identical bits. **Host CSR time at `10^6`** (all into one destination, `m = 10^6`): the call takes
+  36–38 ms without a sync, of which the host construction (offsets, counting sort) is 20–25 ms and the uploads
+  (16 MB) and enqueue about 6 ms (measured with temporary timers in C, removed); the fast path call is 0.13 ms. A
+  single destination of 10^6 sources is one work item adding sequentially (the spec's order), which is the
+  worst case for the device.
+
 ## Phase 6: End to end, benchmarks, documentation
 
 - The NumLean tensor algebra on GPU tensors, through the normal API only: `x + y`, `x - y`,

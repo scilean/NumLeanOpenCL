@@ -101,7 +101,7 @@ def testSelection : IO Unit := do
       s!"NUMLEAN_OPENCL_DEVICE={bad}: the error does not name the variable: {out.stderr}"
 
 /-- The option sets used for each embedded source (`fill`: every size class; `scalar`, `ring`,
-`reduce`, `gemv` and `gemm`: the real and the complex program; `gemm` with the tile sizes 16, 8, 1). -/
+`reduce`, `gemv`, `scatter` and `gemm`: the real and the complex program; `gemm` with the tile sizes 16, 8, 1). -/
 def programOptions (name : String) : Option (Array String) :=
   match name with
   | "fill" => some ((#[1, 2, 4, 8, 16, 3, 12, 32, 128, 129, 1000] : Array Nat).map fun n => s!"-DELEM_BYTES={n}")
@@ -110,6 +110,7 @@ def programOptions (name : String) : Option (Array String) :=
   | "ring" => some #["-DT=float -DR=float -DIS_COMPLEX=0", "-DT=float2 -DR=float -DIS_COMPLEX=1"]
   | "reduce" => some #["-DT=float -DR=float -DIS_COMPLEX=0", "-DT=float2 -DR=float -DIS_COMPLEX=1"]
   | "gemv" => some #["-DT=float -DR=float -DIS_COMPLEX=0", "-DT=float2 -DR=float -DIS_COMPLEX=1"]
+  | "scatter" => some #["-DT=float -DR=float -DIS_COMPLEX=0", "-DT=float2 -DR=float -DIS_COMPLEX=1"]
   | "gemm" => some ((#[16, 8, 1] : Array Nat).flatMap fun ts =>
       #[s!"-DT=float -DR=float -DIS_COMPLEX=0 -DTS={ts}", s!"-DT=float2 -DR=float -DIS_COMPLEX=1 -DTS={ts}"])
   | _ => none

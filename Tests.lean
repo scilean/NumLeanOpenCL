@@ -21,6 +21,7 @@ import OpenCLTests.RingElementwise
 import OpenCLTests.RingReduce
 import OpenCLTests.RingGemv
 import OpenCLTests.RingGemm
+import OpenCLTests.RingScatter
 import OpenCLTests.Audit
 
 open NumLean
@@ -66,4 +67,5 @@ def main (args : List String) : IO UInt32 := do
   let ok₁₉ ← runGroup "RingReduce" OpenCLTests.RingReduce.run
   let ok₂₀ ← runGroup "RingGemv" OpenCLTests.RingGemv.run
   let ok₂₁ ← runGroup "RingGemm" OpenCLTests.RingGemm.run
-  return if ok₁ && ok₂ && ok₃ && ok₄ && ok₅ && ok₆ && ok₇ && ok₈ && ok₉ && ok₁₀ && ok₁₁ && ok₁₂ && ok₁₃ && ok₁₄ && ok₁₅ && ok₁₆ && ok₁₇ && ok₁₈ && ok₁₉ && ok₂₀ && ok₂₁ then 0 else 1
+  let ok₂₂ ← runGroup "RingScatter" OpenCLTests.RingScatter.run
+  return if ok₁ && ok₂ && ok₃ && ok₄ && ok₅ && ok₆ && ok₇ && ok₈ && ok₉ && ok₁₀ && ok₁₁ && ok₁₂ && ok₁₃ && ok₁₄ && ok₁₅ && ok₁₆ && ok₁₇ && ok₁₈ && ok₁₉ && ok₂₀ && ok₂₁ && ok₂₂ then 0 else 1
