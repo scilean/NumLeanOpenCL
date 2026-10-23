@@ -47,8 +47,14 @@ The C runtime counts kernel launches, syncs, bytes up and down and allocations
 - `x[i]` gives a device scalar (a device-side copy of one element) without a sync; reading it syncs.
 - `ofFn`/`Tensor.ofFn` call `f` per element and copy each scalar into the buffer: correct but slow.
   Build the host tensor and `ofHost` it instead.
-- The tensor algebra (`+`, `•`, slicing, ...) still runs through NumLean's generic per-element
-  instances until Phases 4 and 5 add kernels.
+- Data movement runs as kernels (`instTensorTypeCLBuffer`): `copySlice`, `copySliceSelf`,
+  `swapSliceSelf` and `copyGather` (hence `set`/`fill` on views and `gather`) are one launch each for
+  any element size, with no sync and no per-element transfer. Slices, `reshape` and `reindex` are views
+  and touch no device memory. The `gather` table is uploaded per call.
+- `View.extract` (NumLean's own path) and `ofFn` are still per-element device paths: no sync or host
+  traffic, but one allocation and one device copy per element.
+- The ring operations (`+`, `•`, ...) still run through NumLean's generic per-element instances until
+  Phase 5 adds kernels.
 
 ## Limitations
 

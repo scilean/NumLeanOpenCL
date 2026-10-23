@@ -58,8 +58,11 @@ added later).
     State after Phase 3 (2026-10-23): GPU tensors `(CL K)^[I]` build, index and transfer:
     `ArrayType (CLBuffer K) (CL K)`, the class `CLScalar`, `Tensor.ofHost`/`toHost` and
     `OpenCLType (Tensor X I) (Tensor XCL I)` in `NumLeanOpenCL/Data/Tensor/` (see "Phase 3 closing
-    summary"). No kernels other than `fill` and `scalar`; the tensor algebra still runs through
-    NumLean's generic per-element instances.
+    summary"). State after Phase 4 (2026-10-23): the data-movement kernels `opencl/layout.cl`
+    (`copy_layout`, `swap_layout`, `gather_blocks`), `CLBuffer.copySlice`/`copySliceSelf`/`swapSliceSelf`/
+    `copyGather` and `instTensorTypeCLBuffer`, so slicing, `set`, `fill` and `gather` on `(CL K)^[I]`
+    run as kernels (see "Phase 4 closing summary"). No kernels for the ring operations yet: the tensor
+    algebra (`+`, `•`, ...) still runs through NumLean's generic per-element instances.
   - `lake-manifest.json` lists NumLean's packages (inherited). `.lake/packages` is a hard-linked
     copy of NumLean's, so Mathlib is prebuilt.
 - Modules use the module system (`module`, `public import`, `public section`) like NumLean.
@@ -1443,7 +1446,7 @@ evaluation or heartbeat overrides; the
 audit covers `NumLeanOpenCL.Data.Tensor` with `tensorTarget`). `lake build NumLeanOpenCL tests` and
 `lake test` are green without new warnings.
 
-## Phase 4: `TensorType` kernels (data movement)
+## Phase 4: `TensorType` kernels (data movement) [done]
 
 - OpenCL kernels for `copySlice`, `copySliceSelf`, `swapSliceSelf` and `copyGather`. They are
   byte-generic (rule 7) and layout-aware (rule 8). The `LookupMap` table of `copyGather` lives on
@@ -1768,6 +1771,92 @@ fresh uninitialised buffer would be one launch and one allocation. It is not a k
 data-movement operations (`set`, `fill`, `gather`, `copySlice`) do not use it. The suggested NumLean
 change (route its run-time body through `TensorType`) is in `NUMLEAN_GAPS.md`, "`View.extract` bypasses
 `TensorType`".
+
+#### Phase 4 closing summary (2026-10-23)
+
+**API as built** (namespace `NumLean`; C in `c/numleanopencl_layout.c`, kernels in `opencl/layout.cl`):
+
+| module | declaration | extern / kernel | laws |
+|---|---|---|---|
+| `CLBuffer/Layout` | `CLBuffer.copySlice` (`implemented_by copySliceImpl` → `copySliceRaw`) | `numleanopencl_buffer_copy_slice`, kernel `copy_layout` | `size_copySlice`, `toArray_toBuffer_copySlice` |
+| `CLBuffer/Layout` | `CLBuffer.copySliceSelf` (`…Impl` → `copySliceSelfRaw`) | `numleanopencl_buffer_copy_slice_self`, `copy_layout` with one buffer | `size_copySliceSelf`, `toArray_toBuffer_copySliceSelf` |
+| `CLBuffer/Layout` | `CLBuffer.swapSliceSelf` (`…Impl` → `swapSliceSelfRaw`) | `numleanopencl_buffer_swap_slice_self`, kernel `swap_layout` | `size_swapSliceSelf`, `toArray_toBuffer_swapSliceSelf` |
+| `CLBuffer/Gather` | `CLBuffer.copyGather` (direct extern) | `numleanopencl_buffer_copy_gather`, kernel `gather_blocks` | `size_copyGather`, `toArray_toBuffer_copyGather` |
+| `Tensor/TensorType` | `CLScalar.copySlice`/`copySliceSelf`/`swapSliceSelf`/`copyGather` (`expose`, `implemented_by` safe `…Impl`), `instTensorTypeCLBuffer : TensorType (CLBuffer K)` | none (calls the `CLBuffer` operations) | NumLean's own (`Tensor.toVector_ofVector`, `ArrayType.toVector_copyGather`) |
+
+Logical bodies are NumLean's `Vector.copySlice`, `copySliceSelf`, `swapSliceSelf`, `copyGather` on the
+model arrays (the tensor-level wrappers: the generic `ArrayType` definitions), so no law is new at the
+tensor level and none concerns floating point.
+
+**What each operation counts** (`OpenCL.Counters`; `L` = launches, 1 for at most 4 axes after merging, else
+the product of the outer extents; 0 syncs, 0 bytes down and 0 scalar transfers everywhere):
+
+| operation | launches | allocations | bytes up |
+|---|---|---|---|
+| `copySlice`, exclusive device `dst` and `src` | `L` | 0 | 0 |
+| `copySlice`, shared `dst` (original intact) | `L` | 1 | 0 |
+| `copySlice`, host-view `dst` | `L` | 1 | `m·n` |
+| `copySlice`, host-view `src` | `L` | 1 (temporary) | `ns·n` |
+| `copySliceSelf`/`swapSliceSelf`, exclusive `data` | `L` | 0 | 0 |
+| same, shared / host-view `data` | `L` | 1 / 1 | 0 / `m·n` |
+| `copyGather`, device `src` | 1 | 2 (result, table) | `m·8` |
+| `copyGather`, host-view `src` | 1 | 3 | `m·8` + source bytes |
+| any operation with an empty shape (`n = 0`, a zero extent, `m = 0`, `width = 0`) | 0 | 0 | 0 |
+| rank above `MAX_RANK` after merging (host loop) | product of the outer extents (rank 5: 2–3, rank 6: 4–6 in the tests), all asynchronous | as above | as above |
+| slices, `reshape`, `reindex`, `curry`, `uncurry` (views) | 0 | 0 | 0 |
+| `InjectiveView.set` / `fill` | 1 / 2 (`replicate` + `copySlice`) | 0 (shared: 1) / 1 | 0 |
+| `View.extract` of `k` elements | 0 | `1 + k` | 0 |
+
+**Kernel design.** One work item moves one element (global size = element count, local size NULL, so
+nothing depends on the work-group size or the schedule). `opencl/layout.cl` is compiled with
+`FP_CONTRACT OFF` and a `-D ELEM_BYTES=e` per element size (typed `uchar/ushort/uint/ulong/uint4` paths for
+1, 2, 4, 8, 16 bytes, a byte loop for other sizes such as 12, `#error` without the macro): the kernels are
+byte-generic and never interpret the scalar. `MAX_RANK = 4`: extents and strides are `ulong4` by value,
+unused axes have extent 1 and stride 0; `layout_offsets` splits the work-item index row-major (the
+outermost index is the remainder, so rank 1 divides nothing). The host normalises the descriptor
+(`numleanopencl_layout_read`): drop extent-1 axes, then merge axis `d+1` into `d` when every layout has
+`str[d] = str[d+1]·ext[d+1]` (the merge rule); more than 4 axes left means the host odometer over the
+outer axes, one asynchronous launch per outer index. Bounds of each layout are checked in C; injectivity
+and disjointness are trusted from the Lean proofs. The destination is made writable by
+`numleanopencl_buffer_unshare` (exclusive: in place, shared: device copy, host view: upload).
+
+**Overlap argument.** NumLean's spec of `copySliceSelf`/`swapSliceSelf` reads only the original data and
+writes only at `dstMap i` (resp. `map i`, `map' i`); with an injective destination and disjoint ranges no
+work item reads an element another one writes, so one parallel pass equals the spec and no temporary
+buffer is needed (Settled (b)). `swap_layout` reads both elements before writing either.
+
+**Table caching conclusion.** The `LookupMap` table is uploaded per call (`CL_MEM_COPY_HOST_PTR`, no write
+command, no sync). On Intel Iris Xe the upload is about half of a gather of 10^6 one-element blocks and
+about a quarter for 10^5 blocks of 16. A `USizeArray` has no identity to key a cache on, so no cache; if a
+caller gathers repeatedly with one map, the clean fix is a device-resident table type (`NUMLEAN_GAPS.md`).
+
+**Generated C** (scratch files, `lake env lean --stdin -c`): `CLBuffer.copySlice` and
+`TensorType.copySlice (Ks := CLBuffer Float32)` compile to O(rank) descriptor building (`mapMUnsafe` over
+the rank entries, `loopShape`/`loopStrides`) and one `numleanopencl_buffer_copy_slice` call; `copyGather` is
+one call with the `LookupMap` passed as its `table : USizeArray` (proofs erased, no copy). No `of_elem`,
+`push_elem` or per-element loop on these paths.
+
+**Findings worth keeping:**
+- `instTensorTypeCLBuffer` and NumLean's `instTensorType` are both at default priority; the later one wins.
+  The build-time check in `Tests/OpenCLTests/TensorTypeInstance.lean` compares the head constant of the
+  synthesised instance (not `rfl`, which passes for either since the wrappers unfold to the generic
+  definitions), with a control on `Buffer Float32`.
+- The tests that caught real kernel bugs are the element-size matrix: a 16-byte path moving 8 bytes and a
+  byte loop skipping the last byte passed every 1- and 4-byte test.
+- `USizeArray.push` copies the whole table, so large test tables are built from an `Array`.
+- **`View.extract` gap:** it is `implemented_by` NumLean's `extractImpl` → `ArrayType.layoutGatherImpl`, not
+  `TensorType`; on `CLBuffer` it costs `1 + k` allocations and `k` enqueued copies (no sync, no host
+  traffic) instead of one launch. No `CLBuffer`-side fix; `NUMLEAN_GAPS.md`, "`View.extract` bypasses
+  `TensorType`". `ofFn` and `Tensor.ofFn` stay per-element paths (Phase 3).
+
+**Exit-criterion check:** all four operations (`copySlice`, `copySliceSelf`, `swapSliceSelf`,
+`copyGather`) run as kernels for the element sizes 1, 2, 4, 8, 16 and the padded 8-byte and 12-byte
+products (matrix of `TensorTypeMatrix`, bit for bit against the host `Buffer` instance, with overlapping
+self copies, `n = 0`, ranks 1–6, broadcasts and transposes); their laws are proved (the grep of the
+repository finds no unfinished-proof markers, extra postulates, `native` evaluation or heartbeat
+overrides; the audit covers `NumLeanOpenCL.Data.CLBuffer` and `NumLeanOpenCL.Data.Tensor`); the counter
+checks of `TensorTypeCounts` show 0 syncs and no per-element transfers for slicing, `gather`, `Reshape`
+and `View.extract`. `lake build NumLeanOpenCL tests` and `lake test` are green without new warnings.
 
 ## Phase 5: `TensorRingOps` and `TensorScatterAddOps` kernels
 
