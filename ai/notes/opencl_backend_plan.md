@@ -2720,3 +2720,62 @@ patterns finds nothing; the build-time audit covers `NumLeanOpenCL.Data.CLBuffer
 
 Exit criterion: the end-to-end tests, example and benchmarks build and run, numbers and gaps
 recorded, README written.
+
+### Settled in Phase 6
+
+#### (a) End-to-end vector algebra (2026-10-23)
+
+`Tests/OpenCLTests/EndToEnd.lean` (group `EndToEnd`; `NUMLEAN_TEST_ONLY=EndToEnd lake test` runs it in about 20 s).
+Only NumLean's operators are applied to `(CL Float32)^[n]`: no `CLScalar.*`, no `TensorRingOps.*`, no `via*`. Five
+device operands `x y z w v` (seeds 0, 1000, …, 4000) are uploaded from `Float32^[n]` made with `Tensor.ofFn`;
+data are `±(1 + k/1000)·2^e` (`e ∈ [-10, 10]`), `-0`, a subnormal every few entries and some `±2^±30`. Sizes
+`n = 0, 1, 31, 4096, 10^6`. Each expression is evaluated inside the counted action on exclusive operands (taken
+out of an `IO.Ref` with `modifyGet`), then read back; every case is run twice on fresh operands.
+
+**Tolerances.** Elementwise expressions, and the tensor part of the compound ones (host expression evaluated with
+the value of the device scalar, recomputed and read outside the counted region): bit for bit, any mismatch
+fails (0 mismatches everywhere, subnormals included: the Iris Xe keeps denormals). `inner`: `|gpu − seq| ≤
+2·γ(N+2)·W + (N+2)·2^-126`, `W = Σ|xᵢyᵢ|`, against NumLean's sequential `inner Float32 xH yH`. `rnorm`: with `d̂`
+the device dot, `d` the sequential one, `r̂ = sqrt_dev d̂`, `r = sqrt d`: `|r̂ − r| ≤ |√d̂ − √d| + (device sqrt:
+5 ulp of Phase 2) + (host sqrt: 2^-24 relative)`, and `|√d̂ − √d| = |d̂ − d|/(√d̂ + √d) ≤ B/(r̂ + r)` with `B` the
+dot bound (`W = Σxᵢ²`). Checked bound: `B/(r̂ + r) + 7·2^-23·max(r̂, r) + 2^-148` (equality when `r̂ = r = 0`),
+plus `r̂` within 5 ulp of the host `sqrt` of the device dot. `(rnorm x)⁻¹` is checked within 3 ulp of the host
+`(r̂)⁻¹` (division is not correctly rounded on the device, 2.5 ulp by the OpenCL spec). Bitwise comparison and ulp
+distance of the reductions are printed, not checked.
+
+**Observed table** (Iris Xe; operands on the device and exclusive; all rows have 0 syncs, 0 bytes down, 0 scalar
+transfers and 0 bytes up before the readback; for `n = 0` every row is all zero, also the readback):
+
+| expression | launches | allocations | readback (tensor) | tolerance | observed |
+|---|---|---|---|---|---|
+| `x + y`, `x - y` | 1 | 0 | 1 sync, `4n` down | bitwise | 0 mismatches |
+| `a • x`, `a` a literal or `toDevice` | 1 | 0 | 1 sync | bitwise | 0 |
+| `-x` (`-1` is a host scalar) | 1 | 0 | 1 sync | bitwise | 0 |
+| `Axpy.axpy a x y`, host `a` | 1 | 0 | 1 sync | bitwise | 0 |
+| `v[0] • x`, `Axpy.axpy v[0] x y` (pending `a`) | 1 | 1 | 1 sync | bitwise | 0 |
+| `v[0]` alone | 0 | 1 | read: 1 sync, 4 bytes, 1 scalar transfer; twice 2 syncs | exact | exact |
+| `((x + y) - z) + w` | 3 | 0 | 1 sync | bitwise | 0 |
+| `inner (CL Float32) x y` | 2 | 2 | read: 1 sync, 4 bytes, 1 scalar transfer; twice 2 syncs | `2γ(N+2)W + (N+2)2^-126` | worst ratio 0.0159 (n=31); 4.2·10⁻⁴ (n=4096); 7.5·10⁻⁵ (n=10⁶, 110 ulp: cancelling signs) |
+| `RNorm.rnorm x` | 3 | 2 | same as `inner` | bound above | n=10⁶: 12 ulp, ratio 1.3·10⁻⁵; 0 ulp from the host `sqrt` of the device dot everywhere |
+| `(inner x y) • z + w` | 4 | 2 | 1 sync | bitwise given the scalar | 0 |
+| `Axpy.axpy (inner x y) x y` | 3 | 2 | 1 sync | bitwise given the scalar | 0 |
+| `(rnorm x)⁻¹ • x` | 5 | 2 | 1 sync | bitwise given the scalar; `inv` ≤ 3 ulp | 0 mismatches |
+
+Why these counts. `x + y` is NumLean's `tensorAxpy 1 y x` (the left operand is the exclusive output), `x - y` and
+`-x` use the host literal `-1` (no bytes up). A pending `a = v[0]` costs one allocation (the device-side copy of
+the element) and no launch of its own; passing it to the kernel needs no sync. `inner` is the two-stage tree (2
+launches, partials + result). `rnorm` is `sqrt (re (inner x x))`: `re` is the identity on `CL Float32`, the
+`sqrt` of the pending dot reuses the exclusive scalar in place (1 launch, no allocation). `(rnorm x)⁻¹ • x`: dot 2,
+`sqrt` 1, `inv` 1 (in place), `tensorScal` 1 (`x` is exclusive at its last use, so in place), 2 allocations: the
+whole normalization stays on the device. The readback `Tensor.toHost` is one sync with `4n` bytes down; reading
+a pending scalar is one sync, 4 bytes and one scalar transfer, never memoized (twice: 2 syncs).
+
+**Notes for the gaps step (NumLean API awkward on device scalars).**
+- `x[i]`/`Tensor.get` needs a `Fin n` index with a proof, so generic code over a runtime `n` needs `0 < n`
+  threaded through (`⟨0, hn⟩`); there is no `x[0]` on `Tensor _ (Fin n)` for non-literal `n` without it.
+- `RNorm.rnorm x : R` has `R` as an `outParam`-like implicit: the result type must be ascribed
+  (`(RNorm.rnorm x : CL Float32)`), and `inner (CL Float32) x y` takes the scalar type as an explicit argument.
+- Operators on tensors cannot be tested as closed terms (`x + y` with `x y` known at compile time is evaluated
+  at initialisation, outside `OpenCL.withCounters`): the tests route operands through `IO.Ref`/`inside`.
+- The result of `x + y` etc. depends on which operand is exclusive (the left one is the output): an expression
+  like `x + x` or `x - y` where `x` is also used later allocates; the counts above assume last-use exclusivity.
