@@ -1728,6 +1728,47 @@ KCL] [HasDefaultFlatRepr KCL (CLBuffer K)]`; the instance is `TensorType (CLBuff
   fails "Float32 × Float32 × Float32 (12) copySlice rank 1". Neither is caught by the earlier groups, which use
   only 1- and 4-byte elements.
 
+#### (f) Counter checks on `(CL Float32)^[…]`, and `View.extract` (2026-10-23)
+
+`Tests/OpenCLTests/TensorTypeCounts.lean` (group "TensorTypeCounts"): each expression on device
+tensors is compared bitwise with the same expression on `Float32^[…]` (data with ±0, ±∞, NaN, a
+subnormal) and its counters are exact equalities. In every row `hostSyncs`, `bytesDown` and
+`scalarTransfers` are 0; bytes go up only for `gather` tables.
+
+| expression | launches | allocations | bytes up |
+|---|---|---|---|
+| slices `x[2:7]&`, `x[:]&`, `A[1:5, 2:7]&`, `A[:, 3]&`, `A[2, :]&`, a `mkView` transpose (building the view) | 0 | 0 | 0 |
+| `reshape`, `reindex`, `curry`, `uncurry` | 0 | 0 | 0 |
+| `InjectiveView.set`, exclusive destination (vector, submatrix, column) | 1 (`copySlice`) | 0 | 0 |
+| `InjectiveView.set`, shared destination (original unchanged) | 1 | 1 | 0 |
+| `InjectiveView.fill`, host scalar or pending device scalar | 2 (`replicate`, `copySlice`) | 1 (the replicated source) | 0 |
+| `Tensor.gather` flat (`m` = 7, 1000) and nested `((CL Float32)^[3])^[10]` | 1 | 2 (result, table) | `m * 8` |
+| `Tensor.gather` with `m = 0` | 0 | 0 | 0 |
+| `View.extract` of `k` elements | 0 | `1 + k` | 0 |
+
+Slices are views (`View`/`InjectiveView`, a layout over the owning tensor), so building one touches
+nothing; `reshape`/`reindex`/`curry`/`uncurry` rebuild the tensor around the same storage. `set` and
+`fill` go through `TensorType.copySlice` on the flat storage (`Tensor.flat`/`ofFlat` are
+reinterpretations), hence the kernel path of (d); `fill` first builds its source with
+`Tensor.replicate`, i.e. the `replicate` fill kernel.
+
+**`View.extract` does not use `TensorType`.** NumLean's `View.extract` is `implemented_by`
+`extractImpl`, which calls `ArrayType.layoutGatherImpl` (`NumLean/Data/ArrayType/Impl/TensorType.lean`):
+one `ArrayType.ofFnBlocks` whose elements are `ArrayType.uget` reads of the source. On `CLBuffer` that is
+`CLScalar.ofFnBlocks` (`ofFnBlocksImpl`): `emptyWithCapacity (m * w)` (1 allocation) and, per element,
+`ArrayType.uget` = `CLScalar.ofElem` (a pending device scalar, 1 allocation, a device-side copy) and
+`pushElem` of that scalar (a device copy into the buffer, no allocation, in place because the buffer is
+exclusive). Observed and asserted: extracting a view of `k` elements has 0 launches, **`1 + k`
+allocations**, 0 syncs, 0 bytes up and down, 0 scalar transfers (`k` = 5, 10, 20, 6, 8 and 48 in the
+test: vector slices, a submatrix, a column, a row and a transposed `mkView`). So it is correct and has no
+host traffic or sync, but it costs `k` allocations and `k` enqueued copies where one `copySlice` into a
+fresh uninitialised buffer would be one launch and one allocation. It is not a kernel path, and no
+`CLBuffer`-side change can fix it because the body is `unsafe` and fixed in NumLean (it also bypasses the
+`instTensorTypeCLBuffer` of (d)). Left as is: `View.extract` is a convenience for reading a slice and the
+data-movement operations (`set`, `fill`, `gather`, `copySlice`) do not use it. The suggested NumLean
+change (route its run-time body through `TensorType`) is in `NUMLEAN_GAPS.md`, "`View.extract` bypasses
+`TensorType`".
+
 ## Phase 5: `TensorRingOps` and `TensorScatterAddOps` kernels
 
 - Kernels for `tensorSum`, `tensorAxpy`, `tensorAxpySelf`, `tensorScal`, `tensorDot` (sesquilinear,

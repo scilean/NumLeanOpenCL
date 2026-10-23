@@ -90,3 +90,34 @@ on the array's address would need invalidation rules the backend cannot enforce.
 **Suggested API.** A way for `LookupMap` to carry an optional backend-specific payload that the backend
 fills on first use, for example a `LookupMap` field `cache : Option Dynamic` or a class
 `TableCache Ks` with `prepare : USizeArray → TablePrep` used by `TensorType.copyGather`.
+
+## `View.extract` bypasses `TensorType`
+
+**Awkward.** `Tensor.View.extract` is `implemented_by` `extractImpl`, which calls
+`ArrayType.layoutGatherImpl` (`NumLean/Data/ArrayType/Impl/TensorType.lean`): an `ofFnBlocks` of
+`ArrayType.uget` reads. That is the right thing for a host `Buffer` (a `USize`-stride loop), but it never
+reaches `TensorType`, so a backend with a faster `copySlice` cannot improve it. On `CLBuffer K` it is
+`CLScalar.ofFnBlocks`: one allocation for the result and, per element, one `ofElem` (a pending device
+scalar: 1 allocation) and one `pushElem` (a device copy). Extracting a view of `k` elements costs `1 + k`
+allocations and `k` enqueued copies, with no sync and no host traffic
+(`ai/notes/opencl_backend_plan.md`, Settled in Phase 4 (f); asserted in
+`Tests/OpenCLTests/TensorTypeCounts.lean`). One `copySlice` would be one launch and one allocation.
+
+**Local workaround.** None: the body is a fixed `implemented_by` in NumLean. Code that needs a slice
+on the device uses `InjectiveView.set`/`fill` (which go through `TensorType.copySlice`) or `copySlice`
+directly.
+
+**Suggested API.** Route the run-time body of `View.extract` through `TensorType`, either with a new
+field
+
+```lean
+class TensorType (Ks : Type) ... where
+  /-- All elements of the layout `map` on `src`, in row-major order of its source shape. -/
+  layoutGather {n m : Nat} {r : Rank} {shape : Shape r}
+    (src : Tensor K (Fin n)) (map : Layout shape h(n)) : Tensor K (Fin m)
+  toVector_layoutGather ...
+```
+
+(with the generic instance using `layoutGatherImpl` and a kernel backend one launch), or by writing
+`extract` as `copySlice` of the view into a fresh uninitialised destination of `nJ * nX` elements with
+the identity layout, so that every backend's `copySlice` is used.
