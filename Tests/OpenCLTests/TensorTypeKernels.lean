@@ -3,7 +3,7 @@ import NumLeanOpenCL
 import OpenCLTests.CLBuffer
 
 /-!
-# `TensorType` kernels: `CLBuffer.copySlice`, `copySliceSelf`, `swapSliceSelf`
+# `TensorType` kernels: `CLBuffer.copySlice`, `copySliceSelf`, `swapSliceSelf`, `copyGather`
 
 `CLBuffer.copySlice` (the layout copy kernel `opencl/layout.cl`) on `Float32` and `UInt8`, with
 layouts built from NumLean's combinators: contiguous, strided, a rank-2 transposed source, a strided
@@ -31,6 +31,14 @@ by `disjoint_range_pair_right`, `disjoint_range_point` and `disjoint_range_linea
 buffer, two rows of a matrix, a broadcast source (`copySliceSelf` only) and an empty shape. Counters:
 exclusive `data`: `L` launches, nothing else; shared `data`: plus 1 allocation, the original is
 unchanged; host-view `data`: plus 1 allocation and `m * n` bytes up; an empty shape: all zeros.
+
+`copyGather` (the kernel `gather_blocks`, the table uploaded per call) on `Float32` and `UInt8`:
+`m = 0`, `width = 0`, widths 1, 3 and 16, permutations, repeated and out-of-order indices, tables from
+`LookupMap.mk?` of a `push`-built, an `iota` and a `replicate` `USizeArray` and of a boxed `Array USize`
+(cast to a `USizeArray`: the extern must also read that representation), and a host-view source.
+Bit for bit against the host `TensorType.copyGather` on `Buffer K`. Counters: 1 launch, 2 allocations
+(result and table), `m * 8` bytes up, 0 syncs (a host-view source adds 1 allocation and its bytes up);
+an empty result: all zeros. `measureGather` prints (does not check) what the per-call table upload costs.
 -/
 
 open NumLean Tensor
@@ -371,11 +379,137 @@ def genFloat32 (i : Nat) : Float32 :=
 
 def genUInt8 (i : Nat) : UInt8 := (i * 37 + 11).toUInt8
 
+/-! ### `copyGather` -/
+
+/-- The host reference `TensorType.copyGather` on `Buffer K`. -/
+def hostCopyGather {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] [HasDefaultFlatRepr K (Buffer K)]
+    {m n' width : Nat} (src : Buffer K) (hs : src.size = n' * width) (map : LookupMap m n') : Buffer K :=
+  (TensorType.copyGather (Ks := Buffer K) (width := width)
+    (⟨src, by rw [Nat.mul_one]; exact hs⟩ : Tensor K (Fin (n' * width))) map).data
+
+/-- A packed table (`push` on an empty scalar array). -/
+def pushTable (xs : List Nat) : USizeArray :=
+  xs.foldl (fun t x => t.push x.toUSize) (USizeArray.emptyWithCapacity xs.length)
+
+/-- A boxed table: the elements as an `Array USize`, cast to a `USizeArray` without packing (the
+runtime's representation of a table that was not built by the scalar-array primitives). -/
+unsafe def boxedTableUnsafe (xs : List Nat) : USizeArray :=
+  unsafeCast (xs.toArray.map (·.toUSize))
+
+@[implemented_by boxedTableUnsafe] opaque boxedTable (xs : List Nat) : USizeArray
+
+/-- One gather, with a device source and a host-view source, against the host. -/
+def runGather {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] [HasDefaultFlatRepr K (Buffer K)]
+    (tag : String) (gen : Nat → K) (m n' width : Nat) (map : LookupMap m n') : IO Unit := do
+  let lost : IO Unit := check false s!"{tag}: buffer lost"
+  let srcB := mkBuffer gen (n' * width) 1000
+  if hs : srcB.size = n' * width then
+  let expected := hostCopyGather (n := n) srcB hs map
+  let empty := m * width == 0
+  let alloc := if empty then 0 else 2
+  let up := if empty then 0 else m * 8
+  -- device source
+  let src ← inside CLBuffer.ofBuffer srcB
+  if hs' : src.size = n' * width then
+    let (c, d) ← OpenCL.withCounters
+      (inside (fun (p : {x : CLBuffer K // x.size = n' * width} × LookupMap m n') =>
+        CLBuffer.copyGather p.1.1 p.2 p.1.2) (⟨src, hs'⟩, map))
+    check (d == { kernelLaunches := if empty then 0 else 1, allocations := alloc, bytesUp := up })
+      s!"{tag}: counters {repr d}"
+    check (c.size == m * width && sameElems c.toBuffer expected) s!"{tag}: result differs from the host"
+    check (sameElems src.toBuffer srcB) s!"{tag}: copyGather changed the source"
+  else lost
+  -- host-view source
+  let hv : CLBuffer K ← inside debugHostView srcB
+  if hhv : hv.size = n' * width then
+    let (c, d) ← OpenCL.withCounters
+      (inside (fun (p : {x : CLBuffer K // x.size = n' * width} × LookupMap m n') =>
+        CLBuffer.copyGather p.1.1 p.2 p.1.2) (⟨hv, hhv⟩, map))
+    check (d == { kernelLaunches := if empty then 0 else 1, allocations := if empty then 0 else 3,
+                  bytesUp := if empty then 0 else m * 8 + n' * width * n })
+      s!"{tag}: host-view source counters {repr d}"
+    check (c.size == m * width && sameElems c.toBuffer expected) s!"{tag}: host-view source result differs"
+  else lost
+  else lost
+
+/-- `runGather` for a table that must be a valid `LookupMap m n'`. -/
+def runGatherTable {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] [HasDefaultFlatRepr K (Buffer K)]
+    (tag : String) (gen : Nat → K) (m n' width : Nat) (table : USizeArray) : IO Unit :=
+  match LookupMap.mk? m n' table with
+  | some map => runGather (n := n) tag gen m n' width map
+  | none => check false s!"{tag}: invalid table"
+
+def runGatherAll {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] [HasDefaultFlatRepr K (Buffer K)]
+    (label : String) (gen : Nat → K) : IO Unit := do
+  let t := fun (s : String) => s!"{label} gather {s}"
+  let go := runGatherTable (n := n) (K := K)
+  -- empty results
+  go (t "m = 0") gen 0 4 3 (pushTable [])
+  go (t "width = 0") gen 5 4 0 (pushTable [0, 3, 1, 1, 2])
+  go (t "m = 0, width = 0") gen 0 0 0 (pushTable [])
+  -- permutation, width 1
+  go (t "permutation w=1") gen 8 8 1 (pushTable [3, 7, 0, 1, 6, 2, 5, 4])
+  go (t "single block") gen 1 1 1 (pushTable [0])
+  -- repeated and out-of-order, widths 3 and 16
+  go (t "repeated w=3") gen 7 6 3 (pushTable [5, 5, 0, 3, 3, 1, 0])
+  go (t "repeated w=16") gen 6 5 16 (pushTable [4, 0, 2, 2, 1, 4])
+  -- more blocks than source blocks, the last source block only
+  go (t "last block w=3") gen 10 4 3 (pushTable (List.replicate 10 3))
+  -- a pseudo-random table, 5000 blocks of 3
+  go (t "random w=3") gen 5000 301 3 (pushTable ((List.range 5000).map fun i => (i * 7919 + 13) % 301))
+  go (t "random w=16") gen 300 41 16 (pushTable ((List.range 300).map fun i => (i * 31 + 5) % 41))
+  -- `iota` and `replicate`
+  go (t "iota w=3") gen 100 100 3 (USizeArray.iota 100 (by have := USize.le_size; unfold USizeArray.FitsByteCapacity; omega))
+  go (t "replicate w=16") gen 50 9 16 (USizeArray.replicate 50 4)
+  -- a boxed `Array USize` table
+  go (t "boxed w=1") gen 5 6 1 (boxedTable [5, 0, 0, 3, 2])
+  go (t "boxed w=3") gen 7 6 3 (boxedTable [5, 5, 0, 3, 3, 1, 0])
+
+/-- Prints (does not check) the cost of the per-call table upload: a gather of `m` blocks of `width`
+elements against an upload of the same table bytes (`ofBuffer` of a `UInt64` buffer of `m` entries),
+each ended by a sync that reads one element back. Median of five runs, in milliseconds. -/
+def measureGather (m n' width : Nat) : IO Unit := do
+  let srcB := mkBuffer genFloat32 (n' * width) 0
+  -- `USizeArray.mk` packs an `Array` (a `push` loop would copy the table on every push)
+  let table : USizeArray := ⟨Array.ofFn fun (i : Fin m) => ((i.val * 7919 + 13) % n').toUSize⟩
+  let tableB : Buffer UInt64 := mkBuffer (fun i => (i * 7919 + 13) % n' |>.toUInt64) m 0
+  let some map := LookupMap.mk? m n' table | check false "measureGather: invalid table"
+  let src ← inside CLBuffer.ofBuffer srcB
+  if hs : src.size = n' * width then
+    let sync (x : CLBuffer Float32) : IO Unit := do
+      let b ← inside (fun (y : CLBuffer Float32) => (y.extract 0 1).toBuffer) x
+      check (b.size == 1) "measureGather: sync"
+    let time (act : IO Unit) : IO Float := do
+      let mut ts : Array Nat := #[]
+      for _ in [0:6] do
+        let t0 ← IO.monoNanosNow
+        act
+        let t1 ← IO.monoNanosNow
+        ts := ts.push (t1 - t0)
+      -- the first run also builds the program: drop it
+      let sorted := (ts.extract 1 6).qsort (· < ·)
+      return Float.ofNat sorted[2]! / 1.0e6
+    let gather ← time do
+      let r ← inside (fun (p : {x : CLBuffer Float32 // x.size = n' * width} × LookupMap m n') =>
+        CLBuffer.copyGather p.1.1 p.2 p.1.2) (⟨src, hs⟩, map)
+      sync r
+    let upload ← time do
+      let u ← inside CLBuffer.ofBuffer tableB
+      let one ← inside (fun (y : CLBuffer UInt64) => (y.extract 0 1).toBuffer) u
+      check (one.size == 1) "measureGather: sync"
+    IO.println s!"OpenCLTests.TensorTypeKernels: measure: gather {m} blocks of {width} Float32 \
+      (source {n' * width} elements): {gather} ms; upload of the {m * 8}-byte table alone: {upload} ms"
+  else check false "measureGather: size"
+
 def run : IO Unit := do
   runAll "Float32" genFloat32
   runAll "UInt8" genUInt8
   runSelfAll "Float32" genFloat32
   runSelfAll "UInt8" genUInt8
+  runGatherAll "Float32" genFloat32
+  runGatherAll "UInt8" genUInt8
+  measureGather 1000000 1000000 1
+  measureGather 100000 100000 16
   IO.println "OpenCLTests.TensorTypeKernels: ok"
 
 end OpenCLTests.TensorTypeKernels

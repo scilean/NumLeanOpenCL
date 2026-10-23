@@ -1597,6 +1597,60 @@ laws `size_copySliceSelf`, `size_swapSliceSelf`, `toArray_toBuffer_copySliceSelf
   all zeros). Mutation check (done, reverted): dropping the second write of `swap_layout` fails
   "Float32 interleaved swap".
 
+#### (c) `CLBuffer.copyGather`: the table is uploaded per call (2026-10-23)
+
+`gather_blocks(src, dst, table, width, total)` in `opencl/layout.cl` (`FP_CONTRACT OFF`, the `ELEM_BYTES`
+scheme of `copy_layout`): work item `g < total = m·width` copies element `table[g / width]·width + g %
+width` of `src` to `dst[g]` (the table is `ulong`, one launch, global size `total`, local size NULL).
+Only `src` is read and every work item writes its own element, so repeated and out-of-order entries are
+fine and the result does not depend on the schedule. C: `numleanopencl_buffer_copy_gather` in
+`c/numleanopencl_layout.c`. Lean: `NumLeanOpenCL/Data/CLBuffer/Gather.lean` (imported by the aggregator),
+`CLBuffer.copyGather {m n' width} (src) (srcMap : LookupMap m n') (hsrc : src.size = n' * width)`, logical
+body `ofBuffer (Buffer.ofArray (Vector.copyGather ⟨src.toBuffer.toArray, _⟩ srcMap).toArray)`, laws
+`size_copyGather` (`= m * width`, simp) and `toArray_toBuffer_copyGather`.
+
+- **How a `LookupMap` is passed.** `copyGather` is a direct `@[extern "numleanopencl_buffer_copy_gather"]`
+  (no `implemented_by`). Generated C (scratch `/tmp/s3/Probe.lean`, `lake env lean --stdin -c`): the call is
+  `numleanopencl_buffer_copy_gather(e, inst, m, n', width, src, map)`, all seven arguments borrowed (the
+  binders `{e m n' width : @& Nat}`, `[_inst : @& ByteRepr K e]`, `src`, `srcMap` carry `@&`); the proofs
+  are erased and the `LookupMap` structure, having one relevant field, is **its `table : USizeArray`**
+  (from `LookupMap.mk?` the `some` payload `lean_ctor_get`s straight into the call, no copy, no unpacking).
+  `m` and `n'` arrive as boxed `Nat`s.
+- **Table representation.** A `USizeArray` is a packed `lean_sarray` of `size_t` or, per NumLean's
+  `c/scalar_arrays.c` (all its accessors test `lean_is_sarray`), a boxed `Array USize`. A packed table of
+  8-byte entries is uploaded straight from its memory; a boxed one (and any table on a platform where
+  `size_t` is not 8 bytes) is first packed into a temporary host array of `ulong`. Both are tested (the
+  boxed table is `unsafeCast` of an `Array USize` in the test).
+- **Counts** (exact in the tests): the result is 1 allocation of `m·width` elements; the table is 1
+  allocation made with `CL_MEM_COPY_HOST_PTR` (copied while `clCreateBuffer` runs: no write command, no sync),
+  `m·8` bytes up, released right after the launch (safe with the pending launch); 1 launch; 0 syncs. A
+  host-view `src` adds 1 allocation and its bytes up. `m·width = 0` (`m = 0` or `width = 0`): the empty
+  buffer object, no OpenCL call, all counters 0. Checks in C: `m` against the table size and `n'·width`
+  against the source size (internal panic if they differ). The entries are trusted to be below `n'`
+  (`LookupMap.table_bound`), as the destinations of s1/s2 are trusted injective.
+- **Does caching the table matter?** Measured by `measureGather` in the test (printed, never failing;
+  Intel Iris Xe Graphics, Intel OpenCL, three `lake test` runs, 2026-10-23): median of five timed calls,
+  each ended by a sync that reads one element back (an `extract` of one element then `toBuffer`), program
+  already built. Gather of 10^6 one-element `Float32` blocks (table 8 MB): 10.7–12.8 ms against 5.0–6.7 ms
+  for an `ofBuffer` upload of the same 8 MB (as `Buffer UInt64`) with the same sync, so the upload is about
+  half of the call. Gather of 10^5 blocks of 16 (table 0.8 MB, source 1.6·10^6 elements): 4.4–5.2 ms against
+  1.1–1.3 ms, about a quarter. So the upload is a real but not dominant cost, and the kernel plus
+  allocation stays the larger part. **Conclusion:** caching would save at most the 25–50% above, and only for
+  a table that is gathered with repeatedly (permutations, `Bucketed` source maps); it needs a stable
+  identity for the table (a `USizeArray` has none, and the `LookupMap` is a plain value passed by the
+  caller), so a cache would be a hidden global keyed by address or content with invalidation questions. Not
+  done: per-call upload is the contract (one allocation, no sync). If a later phase gathers repeatedly with
+  one map, the clean fix is a device-resident table type in the API (`NUMLEAN_GAPS.md`: a `LookupMap` that
+  carries a device copy), not a cache.
+- **Tests** (`OpenCLTests.TensorTypeKernels`, `runGatherAll` on `Float32` and `UInt8`): `m = 0`, `width = 0`,
+  both zero; permutation (`width` 1), a single block; repeated and out-of-order entries at width 3 and 16;
+  all blocks equal to the last source block; pseudo-random tables of 5000 blocks of 3 and 300 blocks of 16;
+  `USizeArray.iota`, `USizeArray.replicate`, `push`-built (all packed) and boxed tables; each against the host
+  `TensorType.copyGather` on `Buffer K` bit for bit, with a device and a host-view source and the counters
+  above. Mutation check (done, reverted): a wrong component index in the kernel fails "Float32 gather
+  repeated w=3". A `push` loop copies the table on every push (`lean_usize_array_push` allocates), so the
+  test tables of 10^6 entries are built with `USizeArray.mk` of an `Array`.
+
 ## Phase 5: `TensorRingOps` and `TensorScatterAddOps` kernels
 
 - Kernels for `tensorSum`, `tensorAxpy`, `tensorAxpySelf`, `tensorScal`, `tensorDot` (sesquilinear,

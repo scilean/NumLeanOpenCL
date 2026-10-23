@@ -75,3 +75,18 @@ instance [HasDefaultFlatRepr X Ks] [HasDefaultFlatRepr Y Ks] : HasDefaultFlatRep
 (`Ks` is an `outParam`, so the two components must resolve to the same storage; the instance is then
 the pair of the two defaults). With it, `(CL Float32 × CL Float32)^[n]` and `(Float32 × Float32)^[n]`
 need no local declaration.
+
+## A device-resident `LookupMap` table
+
+**Awkward.** `Tensor.LookupMap m n` is its host `table : USizeArray` with no identity a device backend can
+key on, so `CLBuffer.copyGather` uploads the table on every call (1 allocation, `m * 8` bytes up, no sync;
+about a quarter to a half of the call on the measured sizes, `ai/notes/opencl_backend_plan.md`, Settled
+in Phase 4 (c)). Repeated gathers with one map (a permutation applied to many tensors, `Bucketed` source
+maps) pay that every time.
+
+**Local workaround.** None needed for correctness; the per-call upload is the contract. A cache keyed
+on the array's address would need invalidation rules the backend cannot enforce.
+
+**Suggested API.** A way for `LookupMap` to carry an optional backend-specific payload that the backend
+fills on first use, for example a `LookupMap` field `cache : Option Dynamic` or a class
+`TableCache Ks` with `prepare : USizeArray → TablePrep` used by `TensorType.copyGather`.

@@ -5,6 +5,7 @@
 #include "numleanopencl.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 // ---------------------------------------------------------------------------------------------
@@ -283,3 +284,101 @@ LEAN_EXPORT lean_obj_res numleanopencl_buffer_swap_slice_self(b_lean_obj_arg n, 
     if (e != CL_SUCCESS) return numleanopencl_panic_cl(r, "swap_layout kernel", e);
     return r;
 }
+
+// ---------------------------------------------------------------------------------------------
+// `CLBuffer.copyGather`
+// ---------------------------------------------------------------------------------------------
+
+// `CLBuffer.copyGather {m n' width} (src : @& CLBuffer K) (srcMap : @& LookupMap m n') : CLBuffer K`
+// (the extern receives `n`, `inst`, `m`, `n'`, `width`, `src`, `table`, all borrowed: a `LookupMap` is
+// its `table : USizeArray` at run time, the proofs are erased). The result has `m * width` elements,
+// block `b` being block `table[b]` of `src`.
+// * `m * width = 0`: the empty buffer object, no OpenCL call (also no init).
+// * Otherwise the program is built first, then: the result is 1 allocation of `m * width` elements;
+//   the table is uploaded per call with `CL_MEM_COPY_HOST_PTR` (1 allocation, `m * 8` bytes up, no
+//   write command, no sync) and released after the launch (safe with pending commands); then one
+//   launch of `gather_blocks`. A host-view `src` gets a temporary upload (1 allocation, its bytes up),
+//   released after the launch.
+// * A `USizeArray` is a packed scalar array of `size_t` or a boxed `Array USize` (see NumLean's
+//   `c/scalar_arrays.c`): a packed table of 8-byte entries is uploaded straight from its memory, any
+//   other is first packed into a temporary host array of `ulong`.
+// * The table entries are trusted to be below `n'` (`LookupMap.table_bound`); `m` and `n' * width` are
+//   checked against the table size and the source size (an internal panic if they differ).
+// On failure it panics and returns the empty buffer object.
+static size_t usize_table_size(b_lean_obj_arg t) {
+    return lean_is_sarray(t) ? lean_sarray_size(t) / sizeof(size_t) : lean_array_size(t);
+}
+
+LEAN_EXPORT lean_obj_res numleanopencl_buffer_copy_gather(b_lean_obj_arg n, b_lean_obj_arg inst, b_lean_obj_arg m_arg,
+                                                          b_lean_obj_arg np_arg, b_lean_obj_arg width_arg,
+                                                          b_lean_obj_arg src, b_lean_obj_arg table) {
+    (void)inst;
+    numleanopencl_view vs;
+    numleanopencl_view_of(n, src, &vs);
+    size_t eb = vs.elem_bytes;
+#define GATHER_EMPTY() numleanopencl_buffer_box(NULL, eb, 0, 0)
+    size_t m = usize_table_size(table);
+    if (!lean_is_scalar(m_arg) || lean_unbox(m_arg) != m) lean_internal_panic("NumLeanOpenCL: copyGather: table size differs from m");
+    if (m == 0) return GATHER_EMPTY();
+    // `m > 0`: the width and `n' * width` must be scalars.
+    if (!lean_is_scalar(width_arg) || !lean_is_scalar(np_arg)) lean_internal_panic("NumLeanOpenCL: copyGather: size overflows");
+    size_t width = lean_unbox(width_arg), np = lean_unbox(np_arg), total, need;
+    if (__builtin_mul_overflow(np, width, &need) || need != vs.count) lean_internal_panic("NumLeanOpenCL: copyGather: source size differs from n' * width");
+    if (width == 0) return GATHER_EMPTY();
+    if (__builtin_mul_overflow(m, width, &total) || total > SIZE_MAX / eb) lean_internal_panic("NumLeanOpenCL: copyGather: result size overflows");
+    if (!numleanopencl_ensure_init()) return numleanopencl_panic_init(GATHER_EMPTY());
+    // Build the program before allocating anything.
+    char err[4096], opts[64];
+    snprintf(opts, sizeof opts, "-DELEM_BYTES=%zu", eb);
+    numleanopencl_kernel* k = numleanopencl_get_kernel("layout", opts, "gather_blocks", err, sizeof err);
+    if (!k) return numleanopencl_panic_msg(GATHER_EMPTY(), err);
+    cl_int e;
+    cl_mem smem;
+    e = numleanopencl_view_device_mem(&vs, &smem);
+    if (e != CL_SUCCESS) return numleanopencl_panic_cl(GATHER_EMPTY(), "clCreateBuffer", e);
+    // The table as `ulong`s on the device.
+    cl_ulong* packed = NULL;
+    const void* host_table;
+    if (lean_is_sarray(table) && sizeof(size_t) == sizeof(cl_ulong)) {
+        host_table = lean_sarray_cptr(table);
+    } else {
+        packed = (cl_ulong*)malloc(m * sizeof(cl_ulong));
+        if (!packed) {
+            numleanopencl_view_release(&vs);
+            lean_internal_panic_out_of_memory();
+        }
+        for (size_t i = 0; i < m; i++)
+            packed[i] = lean_is_sarray(table) ? (cl_ulong)((const size_t*)lean_sarray_cptr(table))[i]
+                                              : (cl_ulong)usize_at(table, i);
+        host_table = packed;
+    }
+    size_t table_bytes = m * sizeof(cl_ulong);
+    cl_mem tmem = numleanopencl_alloc(table_bytes, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, (void*)host_table, &e);
+    free(packed);
+    if (!tmem) {
+        numleanopencl_view_release(&vs);
+        return numleanopencl_panic_cl(GATHER_EMPTY(), "clCreateBuffer", e);
+    }
+    numleanopencl_count_bytes_up(table_bytes);
+    size_t bytes = total * eb;
+    cl_mem dmem = numleanopencl_alloc(bytes, CL_MEM_READ_WRITE, NULL, &e);
+    if (!dmem) {
+        clReleaseMemObject(tmem);
+        numleanopencl_view_release(&vs);
+        return numleanopencl_panic_cl(GATHER_EMPTY(), "clCreateBuffer", e);
+    }
+    cl_ulong w = (cl_ulong)width, tot = (cl_ulong)total;
+    numleanopencl_arg args[5] = {
+        {sizeof smem, &smem}, {sizeof dmem, &dmem}, {sizeof tmem, &tmem}, {sizeof w, &w}, {sizeof tot, &tot},
+    };
+    size_t global = total;
+    e = numleanopencl_launch(k, 5, args, 1, &global, NULL);
+    clReleaseMemObject(tmem);
+    numleanopencl_view_release(&vs);
+    if (e != CL_SUCCESS) {
+        clReleaseMemObject(dmem);
+        return numleanopencl_panic_cl(GATHER_EMPTY(), "gather_blocks kernel", e);
+    }
+    return numleanopencl_buffer_box(dmem, eb, total, bytes);
+}
+#undef GATHER_EMPTY

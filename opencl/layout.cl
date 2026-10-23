@@ -12,7 +12,7 @@
 // injective, and a source that shares the buffer is disjoint from the destination), so the result
 // does not depend on the work-group size or the schedule. No `restrict`: source and destination
 // may be the same buffer (`CLBuffer.copySliceSelf`). `swap_layout` exchanges two layouts of one
-// buffer (`CLBuffer.swapSliceSelf`).
+// buffer (`CLBuffer.swapSliceSelf`). `gather_blocks` is `CLBuffer.copyGather`.
 #pragma OPENCL FP_CONTRACT OFF
 
 // Must equal NUMLEANOPENCL_MAX_RANK in c/numleanopencl.h.
@@ -102,5 +102,25 @@ __kernel void swap_layout(__global uchar* data, ulong off, ulong off2, ulong tot
         s[k] = y;
         t[k] = x;
     }
+#endif
+}
+
+// `CLBuffer.copyGather`: `dst` is `m` blocks of `width` elements; block `b` is block `table[b]` of
+// `src` (elements `table[b]·width .. table[b]·width + width - 1`). Work item `g < total = m·width`
+// copies element `table[g / width]·width + g % width` of `src` to `dst[g]`. The table is `ulong`
+// (uploaded per call); repeated and out-of-order entries are fine, since only `src` is read and every
+// work item writes its own element. `src` and `dst` are different buffers.
+__kernel void gather_blocks(__global const uchar* src, __global uchar* dst, __global const ulong* table,
+                            ulong width, ulong total) {
+    ulong g = (ulong)get_global_id(0);
+    if (g >= total) return;
+    ulong block = g / width;
+    ulong si = table[block] * width + (g - block * width);
+#ifdef TYPED_COPY
+    ((__global elem_t*)dst)[g] = ((__global const elem_t*)src)[si];
+#else
+    __global const uchar* s = src + si * ELEM_BYTES;
+    __global uchar* t = dst + g * ELEM_BYTES;
+    for (int k = 0; k < ELEM_BYTES; k++) t[k] = s[k];
 #endif
 }
