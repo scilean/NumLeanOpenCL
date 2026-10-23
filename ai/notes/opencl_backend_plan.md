@@ -67,6 +67,11 @@ added later).
     `NumLeanOpenCL/Data/Ring/`, `NumLeanOpenCL/Spec/`), selected by `instTensorRingOpsCLBuffer` and
     `instTensorScatterAddOpsCLBuffer`, so the tensor algebra (`+`, `•`, `Axpy.axpy`, ...) is one launch per
     call (see "Phase 5 closing summary"). `ofFn` and `View.extract` are still per-element paths.
+    State after Phase 6 (2026-10-23): the backend is finished and documented: end-to-end tests of the vector
+    algebra, matrices, gather, scatter-add and slices through NumLean's normal API (groups `EndToEnd`,
+    `EndToEndMatrix`), the executables `powerIteration` and `openclBenchmark`, opt-in queue profiling
+    (`enableProfiling`, `takeKernelTimes`), `programSource` with the run-time `Audit` group, `README.md` and
+    `NUMLEAN_GAPS.md` (see "Phase 6 closing summary").
   - `lake-manifest.json` lists NumLean's packages (inherited). `.lake/packages` is a hard-linked
     copy of NumLean's, so Mathlib is prebuilt.
 - Modules use the module system (`module`, `public import`, `public section`) like NumLean.
@@ -2696,7 +2701,7 @@ patterns finds nothing; the build-time audit covers `NumLeanOpenCL.Data.CLBuffer
   (more than 4 axes after merging; counts in the table above).
 - `ofFn` and `View.extract` are still per-element paths.
 
-## Phase 6: End to end, benchmarks, documentation
+## Phase 6: End to end, benchmarks, documentation [done]
 
 - The NumLean tensor algebra on GPU tensors, through the normal API only: `x + y`, `x - y`,
   `a • x`, `-x`, `Axpy.axpy`, `inner (CL Float32) x y`, `‖x‖` (`rnorm`), `matVecMul`, `matMul`,
@@ -3088,3 +3093,64 @@ made the group fail with "ring: no `#pragma OPENCL FP_CONTRACT OFF`" (an added `
 **Grep** over `NumLeanOpenCL/`, `Tests/`, `Tests.lean`, `Examples/`, `Benchmarks/` for proof-escape markers, extra postulates,
 the native-evaluation tactic and heartbeat overrides: no hits (the only mentions are `Lean.collectAxioms` and the allowed
 foundations in `Tests/OpenCLTests/Audit.lean`). `opencl/` mentions atomics only in comments ("No atomics").
+
+#### Phase 6 closing summary (2026-10-23)
+
+**API added.**
+- Runtime (`NumLeanOpenCL/Runtime.lean`): `OpenCL.enableProfiling`, `profilingEnabled`, `structure KernelTime`, `takeKernelTimes`
+  (and the profiling lines of `deviceInfo`), see (d); `OpenCL.programSource` (the embedded text of a kernel source as
+  compiled), see (g). C: the program cache rejects relaxed-math options.
+- Executables (`lakefile.lean`): `lean_exe powerIteration` (`Examples/PowerIteration.lean`), `lean_exe openclBenchmark`
+  (`Benchmarks/OpenCLBenchmark.lean`, `--quick`).
+- Test groups (`Tests.lean`): `EndToEnd`, `EndToEndMatrix`, `Profiling` (with the child process `tests --profile`), `Audit`
+  (run-time part; the build-time part is in the same module).
+- Documents: `README.md` (user documentation), `NUMLEAN_GAPS.md` (what NumLean lacked, with suggested APIs).
+
+**End-to-end counts** (NumLean's normal API on `(CL Float32)^[…]`, exclusive operands; condensed from (a), (b)). Before the
+readback every row has 0 syncs, 0 bytes down, 0 scalar transfers; the readback is 1 sync (`4n` bytes for a tensor; a pending
+scalar read is 1 sync, 4 bytes, 1 scalar transfer, never memoized).
+
+| expression | launches | allocations | result vs host |
+|---|---|---|---|
+| `x + y`, `x - y`, `a • x`, `-x`, `Axpy.axpy a x y` (host `a`) | 1 | 0 | bit for bit |
+| the same with a pending scalar `v[0]` | 1 | 1 | bit for bit |
+| `inner`, `rnorm` | 2, 3 | 2 | within the Phase 5 bound (sqrt: bound + 5 ulp) |
+| `(inner x y) • z + w`, `(rnorm x)⁻¹ • x` | 4, 5 | 2 | bit for bit given the scalar |
+| `matVecMul`, `vecMatMul`, `matMul` | 2 (zero fill + kernel) | 1 | bit for bit below 128 terms, else within the GEMV bound; matMul 0 ulp |
+| `gather` (m > 0), `scatterAdd` fast path / CSR | 1, 1 | 2, 0 / 3 | bit for bit |
+| slices: `set` / `fill`, `View.extract` of `k` elements | 1 / 2, 0 | 0 / 1, `1 + k` | bit for bit |
+
+Every case was also run twice on fresh operands with identical bits.
+
+**The example.** `lake exe powerIteration` (n = 1024, 200 iterations, report every 20): 10 syncs for 10 reported iterates, 7
+launches and 3 allocations per iteration (a report adds 2 and 2 and the one sync), loop totals 1420 launches, 620
+allocations, 40 bytes down, bytes up 0; converges to 2.000000 (host 2.000001); device loop 114 ms against 206 ms on the host
+in the rerun for this summary (118–152 ms against 297–336 ms in (c)). The normalization stays on the device.
+
+**Benchmarks** (Iris Xe, i7-1280P, full table and machine in (f), method in (e)): GEMM at 1024 beats the CPU path: 14.9 ms
+against 6.5 s (439×; 500× in the run of (e)), 153 GFLOP/s from device time (144 from wall), about 6× the 24.7 GFLOP/s of
+Phase 5 (g); GEMM 2048 is 152 GFLOP/s. Speedups at 10⁶ / 10⁷: axpy 12× / 5.3×, dot 5.6× / 8.7×, gemv 7.4× / 19×. The GPU loses
+only at `n = 4096` (launch and readback bound: 0.13×, 0.02×, 0.02×). Register blocking is the known next GEMM optimization.
+
+**Audit** ((g)): the library modules depend only on `propext`, `Classical.choice`, `Quot.sound` (build time, now including
+`NumLeanOpenCL.Runtime`); all 8 embedded sources have `FP_CONTRACT OFF` before the first kernel and no OpenCL atomic (run time,
+checked by mutation); the program cache rejects relaxed-math flags; the grep found no forbidden proof-escape patterns and no
+heartbeat overrides.
+
+**Findings worth keeping.**
+- Reductions are not NumLean's order, so there is no `LawfulTensorRingOps` instance; the host `Float32` dot is a sequential
+  fold with 0.95% error at 10⁷, the device tree is more accurate.
+- A short GPU measurement sees a low clock: the same GEMM is 22–27 GFLOP/s cold (also in the `--quick` rerun of this
+  step: 27.0) and 128–153 after warm-up. Quote warm figures only with their method.
+- Pure tensor expressions with closed operands are evaluated by the compiler outside `OpenCL.withCounters`; counter probes
+  and timed regions must route operands through `IO.Ref` (`inside`).
+- `matVecMul`/`matMul` pay a zero-fill launch and allocation; `maxEntry`, `softmax`, `logSumExp`, branches on device scalars and
+  `View.extract` are per-element paths. All with suggested APIs in `NUMLEAN_GAPS.md`.
+
+**Verification of this step.** `lake build NumLeanOpenCL tests powerIteration openclBenchmark`: no errors or warnings;
+`lake test`: exit 0, no FAILED; `lake exe powerIteration`: exit 0; `lake exe openclBenchmark --quick`: exit 0.
+
+**Exit-criterion check.** The end-to-end tests ((a), (b)), the example ((c)) and the benchmarks ((e), (f)) build and run;
+the numbers are recorded ((f), above) and the gaps are recorded (`NUMLEAN_GAPS.md`); `README.md` is written and its numbers
+(GEMM 76× / 439× / 420×, 7 launches per power-iteration step, the test group list including `Audit`) agree with this note; the
+audit items are automatic ((g)). Phase 6 is done.
