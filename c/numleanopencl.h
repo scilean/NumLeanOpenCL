@@ -39,6 +39,10 @@ typedef struct {
     cl_ulong local_mem_size;
     cl_ulong max_mem_alloc_size;
     cl_uint mem_base_addr_align;           // CL_DEVICE_MEM_BASE_ADDR_ALIGN, in bits
+    // Queue profiling (`OpenCL.enableProfiling`, chosen before init): the queue was created with
+    // CL_QUEUE_PROFILING_ENABLE and every launch records an event (`numleanopencl_launch`).
+    int profiling;
+    size_t profiling_timer_resolution;     // CL_DEVICE_PROFILING_TIMER_RESOLUTION, in ns
 } numleanopencl_runtime;
 
 // Runs the initialisation once (`pthread_once`) and returns 1 on success, 0 on failure. The
@@ -117,7 +121,11 @@ typedef struct {
 
 // The one way to launch: under the kernel's mutex (`clSetKernelArg` is not thread-safe on a
 // shared `cl_kernel`) sets all arguments and enqueues an NDRange on the queue, and counts one
-// kernel launch if the enqueue succeeded. `local` may be NULL. Returns the OpenCL error code of
+// kernel launch if the enqueue succeeded. With profiling on (`numleanopencl_runtime.profiling`) the
+// enqueue returns an event, which is appended with the kernel name to a global list under its own
+// mutex; `OpenCL.takeKernelTimes` (`numleanopencl_take_kernel_times`) waits for the events, sums
+// END - START per kernel name, releases them and clears the list. With profiling off there are
+// no events and nothing else changes. Copies and writes are not timed. `local` may be NULL. Returns the OpenCL error code of
 // the first failing call.
 cl_int numleanopencl_launch(numleanopencl_kernel* k, cl_uint nargs, const numleanopencl_arg* args,
                             cl_uint work_dim, const size_t* global, const size_t* local);

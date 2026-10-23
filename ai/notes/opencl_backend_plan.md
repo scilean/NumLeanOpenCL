@@ -2895,3 +2895,43 @@ kernel build (about 0.6–0.75 ms per iteration), the host loop on `Float32^[n]`
 the one-iteration counter probe has to go through an `IO.Ref` (`inside`), as in the tests, otherwise the compiler floats
 the pure `stepDevice A x0 false` out of `OpenCL.withCounters` and the probe reports 0 launches; the loop itself is not
 affected because its state changes every iteration.
+
+#### (d) Queue profiling (2026-10-23)
+
+Opt-in, chosen before init, so that the Phase 6 benchmarks can take device time from OpenCL profiling events.
+
+**API** (`NumLeanOpenCL/Runtime.lean`, namespace `NumLean.OpenCL`):
+- `enableProfiling : IO Unit` (`numleanopencl_enable_profiling`): sets a process-wide flag that `init` reads when it creates
+  the queue. An IO error ("enableProfiling must be called before OpenCL is initialised …") if OpenCL was already
+  initialised without profiling (or failed to initialise); a no-op if profiling is already on. Call it before any other use
+  of the backend (nothing is locked against a concurrent first use).
+- `profilingEnabled : IO Bool`: the queue profiles (after init), or profiling was requested and the queue will (before
+  init). It does not initialise OpenCL.
+- `structure KernelTime where name : String; launches : Nat; nanos : Nat` (`Repr`) and `takeKernelTimes : IO (Array KernelTime)`.
+- `deviceInfo` has two more lines: `queue profiling: on|off` and `profiling timer resolution: N ns`
+  (`CL_DEVICE_PROFILING_TIMER_RESOLUTION`; the runtime struct stores `profiling` and `profiling_timer_resolution`).
+
+**C.** `init` creates the queue with `{CL_QUEUE_PROPERTIES, CL_QUEUE_PROFILING_ENABLE, 0}`
+(`clCreateCommandQueueWithProperties`, OpenCL ≥ 2.0) or the flag (`clCreateCommandQueue`). Every launch goes through
+`numleanopencl_launch`, so the profiling hook is there: with profiling on, `clEnqueueNDRangeKernel` gets an event and
+`(kernel name, event)` is appended to a global list under its own mutex (the name is kept in `numleanopencl_kernel`).
+With profiling off no event is requested and nothing else changes: the launch, allocation and sync counts of every earlier
+exact-counter test are unchanged. `takeKernelTimes` swaps the list out under the mutex; if it was non-empty it counts
+**one host sync**, `clWaitForEvents` on all of them, sums `CL_PROFILING_COMMAND_END − CL_PROFILING_COMMAND_START` per kernel
+name (the same name in different programs is summed; order of first launch), releases the events and returns the array. A
+second take is `#[]` and costs nothing. The list grows with every launch until it is taken (a profiling run takes it
+periodically).
+
+**What is timed.** Only kernel executions: `device time = Σ nanos` over the kernels. Copies (`clEnqueueCopyBuffer`), staged
+host writes and reads (`clEnqueueWriteBuffer`/`ReadBuffer`) and buffer creation have no event and are not timed, so a
+transfer-bound step shows less device time than wall time; launch overhead and the time between kernels are not included
+either. Times are device clock ticks converted to ns, with the resolution of `profiling timer resolution`.
+
+**Test** (`Tests/OpenCLTests/Profiling.lean`, group `Profiling`; `tests --profile` is the child, dispatched in `Tests.lean`
+before the groups, like `--init`). The child calls `enableProfiling` (twice: a no-op), runs a `replicate`, an `Axpy.axpy` and
+an `inner` on `(CL Float32)^[4096]` through NumLean's API, and checks: `takeKernelTimes` names `fill`, `ring_axpy`,
+`reduce_dot_stage1`, `reduce_stage2` (one launch each), the launches add up to the 4 of the `kernelLaunches` delta, every
+time is positive (observed on the Iris Xe: 11, 19, 31 and 21 µs), the take is exactly one host sync, a second take is `#[]`
+with no counters, and the results equal the host evaluation (`Axpy.axpy` bit for bit, `inner` within the Phase 5 bound). The
+main process checks that after `init` `profilingEnabled` is false, `enableProfiling` is an IO error, `deviceInfo` says
+`queue profiling: off`, a launch with profiling off records nothing (`takeKernelTimes` is `#[]`, no sync), and runs the child.
