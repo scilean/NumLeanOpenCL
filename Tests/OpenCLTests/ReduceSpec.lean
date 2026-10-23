@@ -107,6 +107,23 @@ example (N : Nat) (f : Fin N → Nat) :
     ((treeReduce 2 1 N f : Nat) : Int) = treeReduce 2 1 N (fun i => (f i : Int)) :=
   map_treeReduce (fun n : Nat => (n : Int)) rfl (fun a b => Int.natCast_add a b) 2 1 N f
 
+/-! ### Over a commutative monoid the tree is the sum (`ReduceSum.lean`) -/
+
+example (lgL lgG N : Nat) (f : Fin N → ℕ) : treeReduce lgL lgG N f = ∑ i, f i :=
+  treeReduce_eq_sum lgL lgG N f
+
+example (N : Nat) (f : Fin N → ℤ) : treeSum N f = ∑ i, f i := treeSum_eq_sum N f
+
+example (k : Nat) (v : Fin (2 ^ k) → ℕ) : halvingTree k v = ∑ i, v i := halvingTree_eq_sum k v
+
+example (N : Nat) (f : Fin N → ℕ) :
+    laneSum 3 N 1 f = ∑ i ∈ Finset.univ.filter (fun i : Fin N => i.1 % 3 = 1), f i :=
+  laneSum_eq_sum (by decide) f
+
+-- a concrete instance: the tree of 100 terms in 2 groups of 8 lanes is Gauss's sum
+example : treeReduce 3 1 100 (fun i : Fin 100 => i.1) = 4950 := by
+  rw [treeReduce_eq_sum, Fin.sum_univ_eq_sum_range (fun i => i) 100, Finset.sum_range_id]
+
 /-! ### Tensor level -/
 
 instance : HasDefaultFlatRepr Tm (Array Tm) where
@@ -123,6 +140,31 @@ def leaves (n : Nat) : Tensor Tm (Fin n) := Tensor.ofFn (Ks := Array Tm) fun i =
 -- the row-major layout of the same shape is the storage order
 #guard OpenCL.Spec.tensorSum (Ks := Array Tm) (leaves 6) (Tensor.Layout.rowMajor h(2, 3)) ==
   treeSum 6 fun j : Fin 6 => Tm.leaf j.1
+
+section MonoidTensor
+
+open Tensor
+
+variable {Ks : Type} [ArrayType Ks ℕ] [HasDefaultFlatRepr ℕ Ks] {r : Rank} {shape : Shape r}
+  {m n : Nat} (xs : Tensor ℕ (Fin n)) (xmap : Layout shape h(n))
+  (ys : Tensor ℕ (Fin m)) (ymap : Layout shape h(m))
+
+example : OpenCL.Spec.tensorSum xs xmap = ∑ i : FinHTuple shape, xs.atLayout xmap i :=
+  tensorSum_eq_sum xs xmap
+
+example : OpenCL.Spec.tensorDot xs xmap ys ymap =
+    ∑ i : FinHTuple shape, star (xs.atLayout xmap i) * ys.atLayout ymap i :=
+  tensorDot_eq_sum xs xmap ys ymap
+
+-- the kernels' tree and NumLean's sequential reference agree over `ℕ`
+example : OpenCL.Spec.tensorSum xs xmap = Vector.tensorSum xs.toVector xmap :=
+  tensorSum_eq_vector_tensorSum xs xmap
+
+example : OpenCL.Spec.tensorDot xs xmap ys ymap =
+    Vector.tensorDot xs.toVector xmap ys.toVector ymap :=
+  tensorDot_eq_vector_tensorDot xs xmap ys ymap
+
+end MonoidTensor
 
 def check (cond : Bool) (msg : String) : IO Unit :=
   unless cond do throw (IO.userError s!"OpenCLTests.ReduceSpec: {msg}")

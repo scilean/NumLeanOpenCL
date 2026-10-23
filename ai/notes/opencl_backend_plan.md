@@ -1936,6 +1936,21 @@ every reduction kernel of this phase. Tests: `OpenCLTests.ReduceSpec` (`#guard`s
   `entryAt` in order `j = 0, 1, …` is the enumeration `NumLean.entries (0...shape)` that
   `ArrayType.tensorSum_eq_foldl` folds over (NumLean has the unordered `FinHTuple.sum_map_entries_ofEntry`
   only). The kernels do not depend on it.
+- **The tree is a permutation and reassociation of the sum** (rule 5; `NumLeanOpenCL/Spec/ReduceSum.lean`,
+  phase-5/s2). Over an `AddCommMonoid` (whose `Add`/`Zero` are the ones the spec uses):
+  `treeReduce_eq_sum : treeReduce lgL lgG N f = ∑ i, f i` for all `lgL lgG N`, and `treeSum_eq_sum`. The
+  proof is in three parts: `halvingTree_eq_sum` (`= ∑ i : Fin (2^k), v i`, induction on `k` with
+  `Fin.sum_univ_add`), `laneSum_eq_sum` (lane `p < P` is `∑` over the `i < N` with `i % P = p`, by the
+  bijection `k ↦ p + k * P`), `sum_groups_lanes` (the pairs `(g, l)` are the lanes `g * L + l` of
+  `Fin (L * G)`, `finProdFinEquiv`) and `sum_laneSum_eq_sum` (the lanes partition `Fin N` by `i % P`,
+  `Finset.sum_fiberwise`). Tensor level: `Spec.tensorSum_eq_sum`/`Spec.tensorDot_eq_sum` (the sum over
+  `FinHTuple shape` of `xs.atLayout xmap i`, resp. `star (xs.atLayout xmap i) * ys.atLayout ymap i`), and
+  `Spec.tensorSum_eq_vector_tensorSum : Spec.tensorSum xs xmap = Vector.tensorSum xs.toVector xmap`,
+  `Spec.tensorDot_eq_vector_tensorDot` (via `Vector.tensorSum_eq_foldl`, `FinHTuple.sum_map_entries_zeroRange`
+  and `(FinHTuple.equivFin shape).symm.sum_comp`). So over an exact scalar the kernels' tree and
+  NumLean's sequential reference are equal; on floats they differ only by the order of the additions
+  (and the `0`s), which is what the tolerance of the tests measures. Examples at `ℕ`/`ℤ` in
+  `OpenCLTests.ReduceSpec`; the audit covers the module (`NumLeanOpenCL.Spec` prefix).
 - **Kernel mapping.** Stage 1 runs `G` work-groups. Lane `p = g * L + l` is work item `l` of group `g`
   and reads the elements `p, p + P, p + 2P, …` of the flat (row-major) work index, so that adjacent items
   read adjacent elements (coalesced; through the layout, the flat index is split into the tuple as in

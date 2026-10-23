@@ -5,3 +5,4 @@ public import NumLeanOpenCL.Data.CLBuffer
 public import NumLeanOpenCL.Data.Scalar
 public import NumLeanOpenCL.Data.Tensor
 public import NumLeanOpenCL.Spec.Reduce
+public import NumLeanOpenCL.Spec.ReduceSum
