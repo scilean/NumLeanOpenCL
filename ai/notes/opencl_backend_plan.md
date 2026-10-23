@@ -3317,4 +3317,56 @@ and in `e : K`, the value of an empty lane. For `CLTensor.maxEntry`, `op` is `RO
   `N < 40` with `lgL, lgG < 3`. A column-major tensor case is included. At run time the group checks `P + 3` strings,
   and `max` on `Nat` up to `N = 10^6` (about 40 ms on the host).
 
+### `ROps.max` on `Float32` is associative with identity `-∞` (`Spec/MaxFloat32.lean`)
+
+The full proof through the IEEE model went through, with no extra hypothesis and no fallback.
+- **Selection semantics.** `ROps.max x y = if y.isNaN then y else if x < y then y else x` returns one of its operands. The
+  result is the last NaN or, if there is none, the first occurrence of the maximum. `+0` and `-0` compare equal, so a zero
+  maximum has the sign of its first occurrence. `-∞` loses to everything except itself.
+- **Lemmas.**
+  - `Float32.rmax_assoc` is associativity for all `a b c : Float32`, including NaN, `±∞` and `±0`.
+  - `Float32.rmax_negInf_left` and `Float32.rmax_negInf_right` hold with `Float32.negInf := Float32.ofBits 0xff800000`.
+    NumLean has no name for `-∞`; core has `Float32.inf`, and `-Float32.inf` has the same bits.
+  - All three are in namespace `NumLean.OpenCL.Spec`, as are their `CLFloat32` versions `CLFloat32.rmax_assoc` and
+    `CLFloat32.rmax_negInf_left/right`. Those use `CLFloat32.negInf := toDevice Float32.negInf` and go through
+    `CLFloat32.ext` and `toHost_max`.
+- **Proof.**
+  - Core's `Float32` is `ofModel :: toModel : Float32.Model`, and both `isNaN` and `<` are defined on `toModel.unpack`.
+  - On canonical non-NaN unpacked floats, `<` is the order of the extended reals: `lt_iff_extReal_lt`, with
+    `extReal : UnpackedFloat → EReal`. Finite pairs use NumLean's `UnpackedFloat.lt_iff_toReal_lt`, and infinities are
+    `⊤`/`⊥`. So `<` is transitive and negatively transitive.
+  - A left-biased selection is associative under those two properties (`sel_assoc`). The NaN cases are the `isNaN`
+    branches, since `<` with a NaN on either side is false (`not_lt_of_isNaN_left/right`).
+  - The left identity needs a bit fact. A non-NaN `a` with `¬(-∞ < a)` unpacks to `-∞`, and the only such bit pattern is
+    `0xff800000` (`bits_eq_of_unpack_eq_negInfinity`, by `omega` on the extracted fields). Equality then follows from
+    `Float32.toBits_injective`.
+- **Spec.**
+  - `tensorMaxWith_id_eq_maxEntry` is generic: for any `ROps R` whose `max` is associative with a two-sided identity `e`,
+    `tensorMaxWith ROps.max e x (Layout.id h(n+1)) = Tensor.maxEntry x`. It goes via `tensorMaxWith_eq_foldl` and
+    `Fin.foldl_succ`, which is the content of `orderedTree_succ_eq_foldl`, with the row-major reindexing done by
+    `foldl_entryAt_id`.
+  - Instances: `tensorMax_eq_maxEntry` on host `Float32^[n+1]` (`Buffer Float32`) and `tensorMax_eq_maxEntry_cl` on
+    `(CL Float32)^[n+1]`. The right-hand side of the latter is NumLean's generic `Tensor.maxEntry`, the per-element device
+    path.
+- **NaN payloads are not observable from Lean (core 4.34).** The model has one NaN, and `Float32.toBits` canonicalizes
+  every NaN, whatever its payload or sign, to `0x7fc00000`. This covers `ofBits 0x7fc00001`, `ofBits 0xffc00001` and
+  `0/0`. So the theorems hold bit for bit as far as Lean can see. At run time both the kernel and `maxEntry` select the
+  same operand position: the case split of `rmax_assoc` picks the same operand on both sides. The raw payload of the
+  device result is therefore that of the last NaN, but Lean only ever sees the canonical NaN.
+- **Order matters.** The selection is not commutative: `max (+0) (-0) = +0` and `max (-0) (+0) = -0`. Of two NaNs the right
+  one wins, though that is invisible after `toBits`. So the strided pattern of `treeReduce`, `(v0 ⊕ v2) ⊕ (v1 ⊕ v3)`, gives
+  other bits. On `[-1, -0, +0, -1]` it computes `max (max -1 +0) (max -0 -1) = max +0 -0 = +0`, while `maxEntry` (first
+  occurrence) gives `-0`. A `#guard` pins this.
+- **Device `max`.** It must be the select `isnan(b) ? b : (a < b ? b : a)` of `opencl/scalar.cl` (`SCALAR_OP_MAX`), not
+  `fmax`. `fmax` returns the non-NaN operand, and its choice between `±0` is unspecified.
+- **Tests** (`Tests/OpenCLTests/OrderedTreeSpec.lean`). The `#guard`s compare `toBits` of `tensorMaxWith ROps.max negInf`
+  with `Tensor.maxEntry` and with the expected value on these inputs:
+  - `+0/-0` ties, where the zero maximum is first `-0` or first `+0`;
+  - NaNs from the payloads `1` and `2` plus `±∞`;
+  - all `-∞`, a single `-∞`, and a single NaN;
+  - a vector of `P + 3` entries with a `-0` maximum before a `+0`, with and without NaNs.
+
+  They also pin `negInf.toBits = 0xff800000`, the NaN canonicalization, and the non-commutativity on signed zeros. The run
+  group repeats the `P + 3` comparison at run time.
+
 (Later steps add their findings here.)
