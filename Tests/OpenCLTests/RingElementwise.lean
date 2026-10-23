@@ -4,13 +4,13 @@ import OpenCLTests.CLBuffer
 import OpenCLTests.TensorTypeKernels
 
 /-!
-# `CLScalar.tensorScal` and `CLScalar.tensorAxpy`: the `ring.cl` kernels
+# `CLScalar.tensorScal`, `tensorAxpy`, `tensorAxpySelf` and `tensorMul`: the `ring.cl` kernels
 
 For `Float32` and `Complex32` (`CL Float32`, `CL Complex32` tensors made by `Tensor.ofHost`), every case
-runs the kernel and compares the result with NumLean's generic `ArrayType.tensorScal`/`tensorAxpy` on
-`Buffer K`, evaluated on the host from the `Tensor.toHost` data of the device operands and the host
-value of the scalar (the refinement lemmas `CLScalar.toHost_tensorScal`/`toHost_tensorAxpy` say that
-this is the logical body).
+runs the kernel and compares the result with NumLean's generic `ArrayType.tensorScal`/`tensorAxpy`/
+`tensorAxpySelf`/`tensorMul` on `Buffer K`, evaluated on the host from the `Tensor.toHost` data of the
+device operands and the host value of the scalar (the refinement lemmas `CLScalar.toHost_tensorScal`, …
+say that this is the logical body).
 
 **Tolerance.** The kernels compute exactly the logical body (`a * x`, `y + a * x`, complex `*` as
 `⟨a*c - b*d, a*d + b*c⟩`, one operation per statement, `FP_CONTRACT OFF`), so the results are expected
@@ -22,6 +22,11 @@ Layouts: contiguous (`n = 0, 1, 31, 4096, 10^6`), strided, a rank-2 transposed o
 against row-major), a broadcast `x` for `tensorAxpy` (a row repeated over the rows), an empty 2-D shape
 and a rank-5 shape whose layouts do not merge (host loop over the outer axis: 3 launches). The scalar
 `a` is a host scalar and a pending one (element 0 of a device tensor, a device-side copy).
+
+`tensorAxpySelf` runs on disjoint ranges of one buffer: the even and the odd elements, two columns of a
+matrix, two blocks (also adjacent), two rows, two halves of `2n` elements (`n = 0, 1, 31, 4096, 10^6`),
+a broadcast source and an empty shape, in both directions where both layouts are injective (the layouts
+and disjointness proofs of Phase 4's `runSelfAll`). `tensorMul` runs on the layouts of `tensorAxpy`.
 
 Exact counters (`L` launches: 1, 3 for rank 5, 0 for an empty shape; all 0 syncs, 0 bytes down):
 
@@ -37,7 +42,8 @@ Determinism: 10 runs on fresh exclusive operands give identical bits.
 
 open NumLean Tensor
 open OpenCLTests.CLBuffer (inside debugHostView)
-open OpenCLTests.TensorTypeKernels (rowMajorAt colMajorAt injective_rowMajorAt injective_colMajorAt)
+open OpenCLTests.TensorTypeKernels (rowMajorAt colMajorAt injective_rowMajorAt injective_colMajorAt
+  injective_linearize_pair disjoint_contiguous1D disjoint_broadcast)
 
 namespace OpenCLTests.RingElementwise
 
@@ -227,6 +233,122 @@ def axpyCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {nx m : Nat
     | none => first := some b
     | some b0 => check (b == b0) s!"{label}: repeated runs differ"
 
+/-- `tensorAxpySelf` for one pair of layouts of one buffer with every kind of operand. -/
+def axpySelfCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {m : Nat}
+    (srcMap dstMap : Layout shape h(m)) (hdst : dstMap.Injective)
+    (h : Disjoint srcMap.range dstMap.range) (launches : Nat) : IO Unit := do
+  let label := s!"{ty.label} tensorAxpySelf {tag}"
+  let xH := hostTensor ty.gen m 0
+  let aHost : KCL := OpenCLType.toDevice ty.scalar
+  let aPend ← pendingScalar (KCL := KCL) ty.scalar
+  let x0 : Tensor KCL (Fin m) ← inside Tensor.ofHost xH
+  let xBack : Tensor K (Fin m) ← inside Tensor.toHost x0
+  let aBack : K ← inside OpenCLType.toHost aPend
+  let expected := (ArrayType.tensorAxpySelf (Ks := Buffer K) aBack xBack srcMap dstMap hdst h).data
+  let empty := launches == 0
+  let alloc := if empty then 0 else 1
+  for (aName, a) in [("host a", aHost), ("pending a", aPend)] do
+    let x : Tensor KCL (Fin m) ← inside Tensor.ofHost xH
+    let ref ← IO.mkRef (some x)
+    let (res?, d) ← OpenCL.withCounters do
+      ref.modifyGet fun o => (o.map fun x => CLScalar.tensorAxpySelf a x srcMap dstMap hdst h, none)
+    let some res := res? | check false s!"{label}: lost"
+    check (d == { kernelLaunches := launches }) s!"{label} {aName}: exclusive counters {repr d}"
+    report s!"{label} {aName}" (← compare ty s!"{label} {aName}" res.data.toBuffer expected)
+  -- shared data: copied on the device, the original intact
+  let xS : Tensor KCL (Fin m) ← inside Tensor.ofHost xH
+  let (res, d) ← OpenCL.withCounters
+    (inside (fun (x : Tensor KCL (Fin m)) => CLScalar.tensorAxpySelf aPend x srcMap dstMap hdst h) xS)
+  check (d == { kernelLaunches := launches, allocations := alloc }) s!"{label}: shared counters {repr d}"
+  discard <| compare ty s!"{label} shared" res.data.toBuffer expected
+  check (allBits ty xS.data.toBuffer == allBits ty xH.data) s!"{label}: shared original changed"
+  -- host-view data: uploaded
+  let xV : Tensor KCL (Fin m) ← hostViewTensor xH
+  let (res, d) ← OpenCL.withCounters
+    (inside (fun (x : Tensor KCL (Fin m)) => CLScalar.tensorAxpySelf aHost x srcMap dstMap hdst h) xV)
+  check (d == { kernelLaunches := launches, allocations := alloc, bytesUp := if empty then 0 else m * e })
+    s!"{label}: host-view counters {repr d}"
+  discard <| compare ty s!"{label} host view" res.data.toBuffer expected
+  -- determinism: 10 runs on fresh exclusive operands
+  let mut first : Option (Array UInt32) := none
+  for _ in [0:10] do
+    let x : Tensor KCL (Fin m) ← inside Tensor.ofHost xH
+    let ref ← IO.mkRef (some x)
+    let res? ← ref.modifyGet fun o =>
+      (o.map fun x => CLScalar.tensorAxpySelf aPend x srcMap dstMap hdst h, none)
+    let some res := res? | check false s!"{label}: lost"
+    let b := allBits ty res.data.toBuffer
+    match first with
+    | none => first := some b
+    | some b0 => check (b == b0) s!"{label}: repeated runs differ"
+
+/-- `tensorAxpySelf` in both directions for two injective, disjoint layouts. -/
+def axpySelfBoth (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {m : Nat}
+    (map map' : Layout shape h(m)) (hmap : map.Injective) (hmap' : map'.Injective)
+    (h : Disjoint map.range map'.range) (launches : Nat) : IO Unit := do
+  axpySelfCase (KCL := KCL) ty tag map map' hmap' h launches
+  axpySelfCase (KCL := KCL) ty (tag ++ " reversed") map' map hmap h.symm launches
+
+/-- `tensorMul` on one pair of layouts with every kind of operand. -/
+def mulCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {nx m : Nat}
+    (xmap : Layout shape h(nx)) (ymap : Layout shape h(m)) (hymap : ymap.Injective) (launches : Nat) :
+    IO Unit := do
+  let label := s!"{ty.label} tensorMul {tag}"
+  let xH := hostTensor ty.gen nx 1000
+  let yH := hostTensor ty.gen m 0
+  let xD : Tensor KCL (Fin nx) ← inside Tensor.ofHost xH
+  let y0 : Tensor KCL (Fin m) ← inside Tensor.ofHost yH
+  let xBack : Tensor K (Fin nx) ← inside Tensor.toHost xD
+  let yBack : Tensor K (Fin m) ← inside Tensor.toHost y0
+  let expected := (ArrayType.tensorMul (Ks := Buffer K) xBack xmap yBack ymap hymap).data
+  let empty := launches == 0
+  let alloc := if empty then 0 else 1
+  -- exclusive output
+  let y : Tensor KCL (Fin m) ← inside Tensor.ofHost yH
+  let ref ← IO.mkRef (some y)
+  let (res?, d) ← OpenCL.withCounters do
+    ref.modifyGet fun o => (o.map fun y => CLScalar.tensorMul xD xmap y ymap hymap, none)
+  let some res := res? | check false s!"{label}: lost"
+  check (d == { kernelLaunches := launches }) s!"{label}: exclusive counters {repr d}"
+  report label (← compare ty label res.data.toBuffer expected)
+  -- shared output
+  let yS : Tensor KCL (Fin m) ← inside Tensor.ofHost yH
+  let (res, d) ← OpenCL.withCounters
+    (inside (fun (y : Tensor KCL (Fin m)) => CLScalar.tensorMul xD xmap y ymap hymap) yS)
+  check (d == { kernelLaunches := launches, allocations := alloc }) s!"{label}: shared counters {repr d}"
+  discard <| compare ty s!"{label} shared" res.data.toBuffer expected
+  check (allBits ty yS.data.toBuffer == allBits ty yH.data) s!"{label}: shared original changed"
+  -- host-view output
+  let yV : Tensor KCL (Fin m) ← hostViewTensor yH
+  let (res, d) ← OpenCL.withCounters
+    (inside (fun (y : Tensor KCL (Fin m)) => CLScalar.tensorMul xD xmap y ymap hymap) yV)
+  check (d == { kernelLaunches := launches, allocations := alloc, bytesUp := if empty then 0 else m * e })
+    s!"{label}: host-view y counters {repr d}"
+  discard <| compare ty s!"{label} host-view y" res.data.toBuffer expected
+  -- host-view `x`, exclusive `y`
+  let xV : Tensor KCL (Fin nx) ← hostViewTensor xH
+  let y : Tensor KCL (Fin m) ← inside Tensor.ofHost yH
+  let ref ← IO.mkRef (some y)
+  let (res?, d) ← OpenCL.withCounters do
+    ref.modifyGet fun o => (o.map fun y => CLScalar.tensorMul xV xmap y ymap hymap, none)
+  let some res := res? | check false s!"{label}: lost"
+  check (d == { kernelLaunches := launches, allocations := alloc, bytesUp := if empty then 0 else nx * e })
+    s!"{label}: host-view x counters {repr d}"
+  discard <| compare ty s!"{label} host-view x" res.data.toBuffer expected
+  -- the source is unchanged
+  check (allBits ty xD.data.toBuffer == allBits ty xH.data) s!"{label}: x changed"
+  -- determinism
+  let mut first : Option (Array UInt32) := none
+  for _ in [0:10] do
+    let y : Tensor KCL (Fin m) ← inside Tensor.ofHost yH
+    let ref ← IO.mkRef (some y)
+    let res? ← ref.modifyGet fun o => (o.map fun y => CLScalar.tensorMul xD xmap y ymap hymap, none)
+    let some res := res? | check false s!"{label}: lost"
+    let b := allBits ty res.data.toBuffer
+    match first with
+    | none => first := some b
+    | some b0 => check (b == b0) s!"{label}: repeated runs differ"
+
 /-- All cases for one scalar type. -/
 def runType (ty : Ty K) : IO Unit := do
   for n in [0, 1, 31, 4096, 1000000] do
@@ -257,6 +379,72 @@ def runType (ty : Ty K) : IO Unit := do
     (injective_colMajorAt _ _ _ _) 3
   axpyCase (KCL := KCL) ty "rank 5 host loop" (rowMajorAt h(3, 2, 3, 2, 2) 80 5 (by decide))
     (colMajorAt h(3, 2, 3, 2, 2) 75 1 (by decide)) (injective_colMajorAt _ _ _ _) 3
+  -- `tensorMul` on the same layouts
+  for n in [0, 1, 31, 4096, 1000000] do
+    mulCase (KCL := KCL) ty s!"contiguous n={n}" (Layout.id h(n)) (Layout.id h(n))
+      (FinHTupleMap.injective_id _) (if n == 0 then 0 else 1)
+  mulCase (KCL := KCL) ty "strided" (FinHTupleMap.strided1D (len := 20) (n := 70) 2 3 (by omega))
+    (FinHTupleMap.strided1D (n := 45) 1 2 (by omega)) (FinHTupleMap.injective_strided1D _ _ _) 1
+  mulCase (KCL := KCL) ty "transposed" (colMajorAt h(5, 7) 40 3 (by decide))
+    (rowMajorAt h(5, 7) 39 4 (by decide)) (injective_rowMajorAt _ _ _ _) 1
+  mulCase (KCL := KCL) ty "broadcast x"
+    ((Layout.contiguous1D (len := 6) (n := 10) 2 (by omega)).comp (FinHTupleMap.sndMap h(4) h(6)))
+    (rowMajorAt (h(4).prod h(6)) 30 1 (by decide)) (injective_rowMajorAt _ _ _ _) 1
+  mulCase (KCL := KCL) ty "empty 2D" (rowMajorAt h(3, 0) 4 1 (by decide))
+    (colMajorAt h(3, 0) 2 0 (by decide)) (injective_colMajorAt _ _ _ _) 0
+  mulCase (KCL := KCL) ty "rank 5 host loop" (rowMajorAt h(3, 2, 3, 2, 2) 80 5 (by decide))
+    (colMajorAt h(3, 2, 3, 2, 2) 75 1 (by decide)) (injective_colMajorAt _ _ _ _) 3
+  -- `tensorAxpySelf`: the two halves of `2n` elements
+  for n in [0, 1, 31, 4096, 1000000] do
+    axpySelfBoth (KCL := KCL) ty s!"halves n={n}"
+      (Layout.contiguous1D (len := n) (n := 2 * n) 0 (by omega))
+      (Layout.contiguous1D (len := n) (n := 2 * n) n (by omega))
+      (FinHTupleMap.injective_contiguous1D _ _) (FinHTupleMap.injective_contiguous1D _ _)
+      (disjoint_contiguous1D 0 n (by omega) (by omega) (by omega)) (if n == 0 then 0 else 1)
+  -- interleaved ranges: the even and the odd elements of 74
+  axpySelfBoth (KCL := KCL) ty "interleaved"
+    ((FinHTupleMap.id h(37)).pair (FinHTupleMap.point h(2) h(0))).linearize
+    ((FinHTupleMap.id h(37)).pair (FinHTupleMap.point h(2) h(1))).linearize
+    (injective_linearize_pair (FinHTupleMap.injective_id _) (FinHTupleMap.injective_point _ _))
+    (injective_linearize_pair (FinHTupleMap.injective_id _) (FinHTupleMap.injective_point _ _))
+    (FinHTupleMap.disjoint_range_linearize
+      (FinHTupleMap.disjoint_range_pair_right (FinHTupleMap.disjoint_range_point (by simp)))) 1
+  -- two columns of an 8×3 matrix
+  axpySelfBoth (KCL := KCL) ty "columns"
+    ((FinHTupleMap.id h(8)).pair (FinHTupleMap.point h(3) h(0))).linearize
+    ((FinHTupleMap.id h(8)).pair (FinHTupleMap.point h(3) h(2))).linearize
+    (injective_linearize_pair (FinHTupleMap.injective_id _) (FinHTupleMap.injective_point _ _))
+    (injective_linearize_pair (FinHTupleMap.injective_id _) (FinHTupleMap.injective_point _ _))
+    (FinHTupleMap.disjoint_range_linearize
+      (FinHTupleMap.disjoint_range_pair_right (FinHTupleMap.disjoint_range_point (by simp)))) 1
+  -- two blocks of 10 elements of 30, and two adjacent blocks
+  axpySelfBoth (KCL := KCL) ty "blocks"
+    (Layout.contiguous1D (len := 10) (n := 30) 2 (by omega))
+    (Layout.contiguous1D (len := 10) (n := 30) 15 (by omega))
+    (FinHTupleMap.injective_contiguous1D _ _) (FinHTupleMap.injective_contiguous1D _ _)
+    (disjoint_contiguous1D 2 15 (by omega) (by omega) (by omega)) 1
+  axpySelfBoth (KCL := KCL) ty "adjacent blocks"
+    (Layout.contiguous1D (len := 12) (n := 24) 0 (by omega))
+    (Layout.contiguous1D (len := 12) (n := 24) 12 (by omega))
+    (FinHTupleMap.injective_contiguous1D _ _) (FinHTupleMap.injective_contiguous1D _ _)
+    (disjoint_contiguous1D 0 12 (by omega) (by omega) (by omega)) 1
+  -- rows 0 and 3 of a 4×6 matrix
+  axpySelfBoth (KCL := KCL) ty "rows"
+    (Layout.row h(4) h(6) h(0)).linearize (Layout.row h(4) h(6) h(3)).linearize
+    (injective_linearize_pair (FinHTupleMap.injective_point _ _) (FinHTupleMap.injective_id _))
+    (injective_linearize_pair (FinHTupleMap.injective_point _ _) (FinHTupleMap.injective_id _))
+    (FinHTupleMap.disjoint_range_linearize
+      (FinHTupleMap.disjoint_range_pair_left (FinHTupleMap.disjoint_range_point (by simp)))) 1
+  -- an empty shape: no OpenCL call
+  axpySelfBoth (KCL := KCL) ty "empty"
+    (Layout.contiguous1D (len := 0) (n := 5) 1 (by omega))
+    (Layout.contiguous1D (len := 0) (n := 5) 3 (by omega))
+    (FinHTupleMap.injective_contiguous1D _ _) (FinHTupleMap.injective_contiguous1D _ _)
+    (disjoint_contiguous1D 1 3 (by omega) (by omega) (by omega)) 0
+  -- a broadcast source (not injective): a row of 6 read from `[2, 8)` added to every row of `[10, 34)`
+  axpySelfCase (KCL := KCL) ty "broadcast source"
+    ((Layout.contiguous1D (len := 6) (n := 40) 2 (by omega)).comp (FinHTupleMap.sndMap h(4) h(6)))
+    (rowMajorAt (h(4).prod h(6)) 40 10 (by decide)) (injective_rowMajorAt _ _ _ _) disjoint_broadcast 1
 
 end Cases
 

@@ -2077,6 +2077,48 @@ operation of the phase.
   …)` where `two` is a closed term `numleanopencl_complex32_to_device(2)` (a host scalar). No per-element loop,
   no `lean_apply`, no `of_elem`/`push_elem`; `tensorOfBuffer` and the size proofs are erased.
 
+#### (c) `tensorAxpySelf` and `tensorMul` (2026-10-23)
+
+The pattern of (b), two more operations in `opencl/ring.cl`, `c/numleanopencl_ring.c`,
+`NumLeanOpenCL/Data/Ring/Elementwise.lean` (`CLScalar.tensorAxpySelf`, `CLScalar.tensorMul`, each with `…Raw`,
+`…Buf`, `…Impl` and the refinement lemmas `toVector_*`, `toHost_*`) and `Tests/OpenCLTests/RingElementwise.lean`.
+
+- **`ring_axpy_self(src, soff, dst, doff, total, rank, ext, sstr, dstr, a_val, a_buf, a_on_device)`** writes
+  `dst[di] = s_add(dst[di], s_mul(a, src[si]))`, i.e. `Vector.tensorAxpySelf = Layout.map₂ dstMap srcMap data
+  (fun _ x y => x + a * y)` at every index. `numleanopencl_ring_axpy_self(n, inst, kind, a, data, extents, srcOff,
+  srcStrides, dstOff, dstStrides)` passes the one `cl_mem` of the (unshared) `data` as both buffer arguments. One
+  pass is legal for the reason of Phase 4 (b): `dstMap` is injective and `Disjoint srcMap.range dstMap.range`, so no
+  work item reads an element another one writes; the source layout may repeat (a broadcast). Both layouts are
+  checked to stay in the buffer (internal panic). The Lean proofs `hdst`, `h` are trusted at run time.
+- **`ring_mul(x, xoff, y, yoff, total, rank, ext, xstr, ystr)`** writes `y[yi] = s_mul(y[yi], x[xi])`, the operand
+  order of `Vector.tensorMul` (`ys[i] * xs[i]`; the complex product does not commute bitwise).
+  `numleanopencl_ring_mul(n, inst, kind, xs, ys, extents, xOff, xStrides, yOff, yStrides)` is `ring_axpy`'s extern
+  without the scalar: `xs` borrowed (a host view is uploaded to a temporary), `ys` owned and unshared with
+  `may_reuse = (xs != ys)`.
+- **Counts** (exact in the tests, Float32 and Complex32; `L` launches: 1, 3 for the rank-5 shape without merges, 0
+  for an empty shape; always 0 syncs, 0 bytes down, 0 scalar transfers):
+
+  | case | launches | allocations | bytes up |
+  |---|---|---|---|
+  | `tensorAxpySelf`, exclusive `data`, host or pending `a` | `L` | 0 | 0 |
+  | `tensorAxpySelf`, shared `data` (original unchanged) | `L` | 1 | 0 |
+  | `tensorAxpySelf`, host-view `data` | `L` | 1 | `m·e` |
+  | `tensorMul`, exclusive `ys` | `L` | 0 | 0 |
+  | `tensorMul`, shared `ys` | `L` | 1 | 0 |
+  | `tensorMul`, host-view `ys` | `L` | 1 | `m·e` |
+  | `tensorMul`, host-view `xs`, exclusive `ys` | `L` | 1 | `nx·e` |
+  | empty shape | 0 | 0 | 0 |
+
+- **Test layouts.** `tensorAxpySelf`: the two halves of `2n` elements (`n = 0, 1, 31, 4096, 10^6`), the even and the
+  odd elements of 74, two columns of an 8×3 matrix, two blocks and two adjacent blocks, two rows of a 4×6 matrix,
+  an empty shape (all in both directions, with the layouts and disjointness proofs of Phase 4's `runSelfAll`), and
+  a broadcast source (a row of 6 added to every row of a 4×6 block). `tensorMul`: the layouts of `tensorAxpy`
+  (contiguous `n = 0, 1, 31, 4096, 10^6`, strided, transposed, broadcast `x`, empty 2-D, rank 5 host loop).
+- **Results** (Intel Iris Xe, `lake test`, 2026-10-23): all 189 reported comparisons of `RingElementwise` (the 77 of
+  (b), plus 92 `tensorAxpySelf` and 20 `tensorMul`) are **bit-identical** to NumLean's host evaluation on
+  `Buffer K` (0 mismatches, max 0 ulp; failing tolerance 2 ulp per component). 10 runs on fresh exclusive operands
+  give identical bits in every case.
+
 ## Phase 6: End to end, benchmarks, documentation
 
 - The NumLean tensor algebra on GPU tensors, through the normal API only: `x + y`, `x - y`,

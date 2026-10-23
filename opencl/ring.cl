@@ -127,3 +127,33 @@ __kernel void ring_axpy(__global const T* x, ulong xoff, __global T* y, ulong yo
     T yv = y[yi];
     y[yi] = s_add(yv, ax);
 }
+
+// `Vector.tensorAxpySelf`: `data[dst] := data[dst] + a * data[src]` for the two layouts `src` and `dst`
+// of one buffer (`src` and `dst` are the same `cl_mem`, the host passes it twice). Legal in one pass:
+// the destination layout is injective and the two ranges are disjoint, so no work item reads an
+// element another one writes (the source layout may repeat: a broadcast).
+__kernel void ring_axpy_self(__global T* src, ulong soff, __global T* dst, ulong doff, ulong total, uint rank,
+                             ulong4 ext, ulong4 sstr, ulong4 dstr, T a_val, __global const T* a_buf,
+                             int a_on_device) {
+    ulong g = (ulong)get_global_id(0);
+    if (g >= total) return;
+    ulong si = soff, di = doff;
+    layout_offsets(g, rank, ext, sstr, dstr, &si, &di);
+    T a = scalar_arg(a_val, a_buf, a_on_device);
+    T ax = s_mul(a, src[si]);
+    T dv = dst[di];
+    dst[di] = s_add(dv, ax);
+}
+
+// `Vector.tensorMul`: `y[yoff + Σ idx·ystr] := y[…] * x[xoff + Σ idx·xstr]`, in this operand order
+// (`ys[i] * xs[i]`; complex multiplication does not commute bitwise). `x` and `y` are different
+// buffers (the host copies a shared `y`); `x` may be a broadcast layout.
+__kernel void ring_mul(__global const T* x, ulong xoff, __global T* y, ulong yoff, ulong total, uint rank,
+                       ulong4 ext, ulong4 xstr, ulong4 ystr) {
+    ulong g = (ulong)get_global_id(0);
+    if (g >= total) return;
+    ulong xi = xoff, yi = yoff;
+    layout_offsets(g, rank, ext, xstr, ystr, &xi, &yi);
+    T yv = y[yi];
+    y[yi] = s_mul(yv, x[xi]);
+}

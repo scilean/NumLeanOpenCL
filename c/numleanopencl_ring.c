@@ -174,3 +174,104 @@ LEAN_EXPORT lean_obj_res numleanopencl_ring_axpy(b_lean_obj_arg n, b_lean_obj_ar
     if (e != CL_SUCCESS) return numleanopencl_panic_cl(r, "ring_axpy kernel", e);
     return r;
 }
+
+// `CLScalar.tensorAxpySelfRaw (kind : UInt32) (a : @& KCL) (data : CLBuffer K) (extents : @& Array USize)
+// (srcOff : USize) (srcStrides : @& Array USize) (dstOff : USize) (dstStrides : @& Array USize)`:
+// `data[dstOff + Σ idx·dstStride] := data[…] + a * data[srcOff + Σ idx·srcStride]` for every `idx`
+// below `extents` (the kernel `ring_axpy_self`). `a` is borrowed, `data` owned.
+// * No index (a zero extent): `data` itself, no OpenCL call.
+// * Both layouts must stay in the buffer: an internal panic otherwise. The destination layout is
+//   trusted to be injective and disjoint from the source layout (the Lean caller has the proofs): then
+//   one pass is correct, since no work item reads an element another one writes.
+// * `data` an exclusive buffer object: written in place, 0 allocations. A shared one is copied on the
+//   device first (1 allocation, the original intact); a host `ByteArray` is uploaded (1 allocation and
+//   its bytes up). The one `cl_mem` is passed as both buffer arguments.
+// * `a` by `numleanopencl_scalar_set_args` (host: by value, pending: its `cl_mem`, no sync).
+// * Then `numleanopencl_layout_launches` launches, no sync. On failure it panics and returns `data` (or
+//   its copy).
+LEAN_EXPORT lean_obj_res numleanopencl_ring_axpy_self(b_lean_obj_arg n, b_lean_obj_arg inst, uint32_t kind,
+                                                      b_lean_obj_arg a, lean_obj_arg data,
+                                                      b_lean_obj_arg extents, size_t src_off,
+                                                      b_lean_obj_arg src_strides, size_t dst_off,
+                                                      b_lean_obj_arg dst_strides) {
+    (void)inst;
+    numleanopencl_view v;
+    numleanopencl_view_of(n, data, &v);
+    const char* opts;
+    size_t eb = ring_check_elem(kind, &v, &opts);
+    numleanopencl_layout L;
+    size_t offs[2] = {src_off, dst_off};
+    b_lean_obj_arg strs[2] = {src_strides, dst_strides};
+    numleanopencl_layout_read(&L, extents, 2, offs, strs);
+    if (L.total == 0) return data;
+    if (!numleanopencl_layout_in_bounds(&L, 0, v.count) || !numleanopencl_layout_in_bounds(&L, 1, v.count))
+        lean_internal_panic("NumLeanOpenCL: tensorAxpySelf: layout out of bounds");
+    if (!numleanopencl_ensure_init()) return numleanopencl_panic_init(data);
+    // Build the program before allocating anything.
+    char err[4096];
+    numleanopencl_kernel* k = numleanopencl_get_kernel("ring", opts, "ring_axpy_self", err, sizeof err);
+    if (!k) return numleanopencl_panic_msg(data, err);
+    cl_int e;
+    const char* what;
+    lean_object* r = numleanopencl_buffer_unshare(data, &v, 1, &e, &what);
+    if (!r) return numleanopencl_panic_cl(data, what, e);
+    cl_mem m = numleanopencl_buffer_mem(r);
+    cl_mem mems[2] = {m, m};
+    numleanopencl_scalar_arg st;
+    numleanopencl_arg sargs[3];
+    numleanopencl_scalar_set_args(a, eb, &st, sargs);
+    e = numleanopencl_ring_launch(&L, k, mems, sargs, 3);
+    if (e != CL_SUCCESS) return numleanopencl_panic_cl(r, "ring_axpy_self kernel", e);
+    return r;
+}
+
+// `CLScalar.tensorMulRaw (kind : UInt32) (xs : @& CLBuffer K) (ys : CLBuffer K) (extents : @& Array USize)
+// (xOff : USize) (xStrides : @& Array USize) (yOff : USize) (yStrides : @& Array USize)`:
+// `ys[yOff + Σ idx·yStride] := ys[…] * xs[xOff + Σ idx·xStride]` for every `idx` below `extents` (the
+// kernel `ring_mul`, the operand order of `Vector.tensorMul`). `xs` is borrowed, `ys` owned; the same
+// cases as `numleanopencl_ring_axpy` without the scalar.
+// * No index (a zero extent): `ys` itself, no OpenCL call.
+// * Both layouts must stay in their buffers: an internal panic otherwise. The `ys` layout is trusted to
+//   be injective; the `xs` layout may repeat (a broadcast).
+// * `ys` an exclusive buffer object other than `xs`: written in place, 0 allocations. A shared `ys`
+//   (also `xs` and `ys` the same object) is copied on the device first (1 allocation, the original
+//   intact); a host `ByteArray` `ys` is uploaded (1 allocation and its bytes up).
+// * A host-view `xs` is uploaded to a temporary (1 allocation, its bytes up), released after the
+//   launches (safe with pending commands).
+// * Then `numleanopencl_layout_launches` launches, no sync. On failure it panics and returns `ys` (or
+//   its copy).
+LEAN_EXPORT lean_obj_res numleanopencl_ring_mul(b_lean_obj_arg n, b_lean_obj_arg inst, uint32_t kind,
+                                                b_lean_obj_arg xs, lean_obj_arg ys, b_lean_obj_arg extents,
+                                                size_t x_off, b_lean_obj_arg x_strides, size_t y_off,
+                                                b_lean_obj_arg y_strides) {
+    (void)inst;
+    numleanopencl_view vx, vy;
+    numleanopencl_view_of(n, xs, &vx);
+    numleanopencl_view_of(n, ys, &vy);
+    const char* opts;
+    (void)ring_check_elem(kind, &vy, &opts);
+    numleanopencl_layout L;
+    size_t offs[2] = {x_off, y_off};
+    b_lean_obj_arg strs[2] = {x_strides, y_strides};
+    numleanopencl_layout_read(&L, extents, 2, offs, strs);
+    if (L.total == 0) return ys;
+    if (!numleanopencl_layout_in_bounds(&L, 0, vx.count) || !numleanopencl_layout_in_bounds(&L, 1, vy.count))
+        lean_internal_panic("NumLeanOpenCL: tensorMul: layout out of bounds");
+    if (!numleanopencl_ensure_init()) return numleanopencl_panic_init(ys);
+    // Build the program before allocating anything.
+    char err[4096];
+    numleanopencl_kernel* k = numleanopencl_get_kernel("ring", opts, "ring_mul", err, sizeof err);
+    if (!k) return numleanopencl_panic_msg(ys, err);
+    cl_int e;
+    const char* what;
+    lean_object* r = numleanopencl_buffer_unshare(ys, &vy, xs != ys, &e, &what);
+    if (!r) return numleanopencl_panic_cl(ys, what, e);
+    cl_mem xmem;
+    e = numleanopencl_view_device_mem(&vx, &xmem);
+    if (e != CL_SUCCESS) return numleanopencl_panic_cl(r, "clCreateBuffer", e);
+    cl_mem mems[2] = {xmem, numleanopencl_buffer_mem(r)};
+    e = numleanopencl_ring_launch(&L, k, mems, NULL, 0);
+    numleanopencl_view_release(&vx);
+    if (e != CL_SUCCESS) return numleanopencl_panic_cl(r, "ring_mul kernel", e);
+    return r;
+}
