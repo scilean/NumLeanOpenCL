@@ -1691,6 +1691,43 @@ KCL] [HasDefaultFlatRepr KCL (CLBuffer K)]`; the instance is `TensorType (CLBuff
   original; `copySliceSelf`/`swapSliceSelf` 1 launch; `copyGather` 1 launch, 2 allocations, `m * 8` bytes up;
   0 syncs throughout.
 
+#### (e) The random-layout matrix (2026-10-23)
+
+`Tests/OpenCLTests/TensorTypeMatrix.lean` (group "TensorTypeMatrix"; it reuses the runners of
+`OpenCLTests.TensorTypeKernels`, so every call is checked with exact counters for every operand kind).
+
+- **Element types:** `UInt8` (1), `UInt16` (2), `Float32` (4), `Float` (8), `Complex64` (16), `Float32 × Int8`
+  (8, padded) and `Float32 × Float32 × Float32` (12, the byte loop). The float data include ±0, ±∞, NaN and a
+  subnormal. The host `HasDefaultFlatRepr` of the two products is declared in the module (named instances, so
+  they do not clash with `TensorNested`'s).
+- **Layouts** (fixed seed per type, a 64-bit LCG): axes `(e, N = 1 + 2e + pad)`; per layout and axis
+  `strided1D o inc` with `o ≤ 1`, `inc ≤ 2`, combined by `pair`, flattened by `linearize` or `colLinearize`
+  (transposed order) and shifted by `comp` with `contiguous1D` into a larger buffer. Broadcast sources (only
+  `copySlice` sources and the source of `copySliceSelf`): an axis ignored through `const … |>.prod (rest.comp
+  sndMap)`, or all later axes through `(axis.comp fstMap).prod (const …)`. Self ranges: interleaved (`A.pair
+  (point h(2) h(0))` against `B.pair (point h(2) h(1))`) and blocks (the point first), with
+  `disjoint_range_point`, `disjoint_range_pair_right/left`, `disjoint_range_linearize`,
+  `disjoint_range_comp_of_injective`. The builders return `Option` of the layout (with its injectivity proof),
+  the bounds being decided at run time.
+- **Matrix per type:** `copySlice` 28 layouts (ranks 1–4: 3 plain + 2 broadcast each; 3 empty shapes; `n = 0`;
+  ranks 5 and 6, plain and broadcast); 20 self layout pairs (ranks 1–4 × interleaved/blocks × plain/broadcast,
+  an empty shape, `n = 0`, ranks 5 and 6), each running `copySliceSelf`, and for injective pairs also
+  `swapSliceSelf` and the reversed `copySliceSelf`; 7 gathers (widths 1, 3, 16 and random with random tables,
+  `m = 0`, `width = 0`, `n = 0`). Every result equals the host `TensorType` on `Buffer K` element by element
+  (`sameElems`, padding not compared); every case is also run twice on fresh exclusive operands and the
+  downloaded bytes, padding included, are identical (determinism).
+- **Launch counts.** With `N ≥ 1 + 2e` and `inc ≤ 2`, no two axes of extent ≥ 2 merge for any flattened
+  injective layout here, so the expected count is independent of the C code: 0 for an empty shape, else 1,
+  unless more than 4 axes of extent ≥ 2 remain, then the product of the outer extents. Observed (and
+  asserted): every rank 1–4 case 1 launch; the host loop: `copySlice` rank 5 (extents 2–3) 2 or 3 launches,
+  rank 6 (extents 2) 4 launches, self rank 5 (+ point) 2, self rank 6 (+ point) 4. The other counters are those
+  of (a)–(c): exclusive 0 allocations, shared + 1, host views + 1 and their bytes up; gather 2 allocations and
+  `m · 8` bytes up (+ 1 and the source bytes for a host-view source); always 0 syncs.
+- The group takes about 10 s of the 55 s of `lake test`. Mutation checks (done, reverted): a 16-byte typed path
+  that moves only 8 bytes (`uint2`) fails "Complex64 copySlice rank 1"; a byte loop that skips the last byte
+  fails "Float32 × Float32 × Float32 (12) copySlice rank 1". Neither is caught by the earlier groups, which use
+  only 1- and 4-byte elements.
+
 ## Phase 5: `TensorRingOps` and `TensorScatterAddOps` kernels
 
 - Kernels for `tensorSum`, `tensorAxpy`, `tensorAxpySelf`, `tensorScal`, `tensorDot` (sesquilinear,
