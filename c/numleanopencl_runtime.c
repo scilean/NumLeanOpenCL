@@ -462,6 +462,18 @@ LEAN_EXPORT lean_obj_res numleanopencl_program_names(lean_obj_arg world) {
     return lean_io_result_mk_ok(names);
 }
 
+// `NumLean.OpenCL.programSource (name : @& String) : IO String`: the embedded text of that source.
+LEAN_EXPORT lean_obj_res numleanopencl_program_source(b_lean_obj_arg name, lean_obj_arg world) {
+    (void)world;
+    const char* n = lean_string_cstr(name);
+    for (size_t i = 0; i < numleanopencl_sources_count; i++)
+        if (strcmp(numleanopencl_sources[i].name, n) == 0)
+            return lean_io_result_mk_ok(lean_mk_string(numleanopencl_sources[i].source));
+    char err[512];
+    snprintf(err, sizeof err, "NumLeanOpenCL: no embedded kernel source named \"%s\"", n);
+    return numleanopencl_io_error_msg(err);
+}
+
 // `NumLean.OpenCL.buildProgram (name options : @& String) : IO Unit`.
 LEAN_EXPORT lean_obj_res numleanopencl_build_program(b_lean_obj_arg name, b_lean_obj_arg options, lean_obj_arg world) {
     (void)world;

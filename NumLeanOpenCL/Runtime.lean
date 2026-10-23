@@ -119,6 +119,10 @@ opaque debugAddCounter (idx : UInt32) (n : UInt64) : IO Unit
 @[extern "numleanopencl_program_names"]
 opaque programNames : IO (Array String)
 
+/-- The text of the embedded source `name` exactly as it is compiled; an unknown name is an IO error. -/
+@[extern "numleanopencl_program_source"]
+opaque programSource (name : @& String) : IO String
+
 /-- Builds the embedded source `name` with the `-D` macros `options`, or finds it in the program
 cache. An unknown source or a build failure is an IO error with the OpenCL error name and the
 build log. Debug entry point: kernel calls build their programs themselves. -/

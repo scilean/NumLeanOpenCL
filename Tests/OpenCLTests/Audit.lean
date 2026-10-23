@@ -158,4 +158,43 @@ run_cmd audit ringTarget
 
 run_cmd audit specTarget
 
+/-- Runtime foundations only: externs and structures of the runtime, no model structures. -/
+def runtimeTarget : Target :=
+  { modPrefix := `NumLeanOpenCL.Runtime, structs := [], strict := false, minConstants := 20 }
+
+run_cmd audit runtimeTarget
+
+open NumLean
+
+/-- Occurrences of `needle` in `s`. -/
+def count (s needle : String) : Nat := (s.splitOn needle).length - 1
+
+/-- Run-time part: the embedded sources, as compiled, are deterministic by construction. -/
+def run : IO Unit := do
+  let names ← OpenCL.programNames
+  let mut errors : Array String := #[]
+  if names.size != 8 then errors := errors.push s!"programNames lists {names.size} sources, expected 8"
+  for name in names do
+    let src ← OpenCL.programSource name
+    let pragma := "#pragma OPENCL FP_CONTRACT OFF"
+    match src.splitOn pragma with
+    | before :: _ :: _ =>
+      if count before "__kernel" != 0 then errors := errors.push s!"{name}: a __kernel precedes FP_CONTRACT OFF"
+    | _ => errors := errors.push s!"{name}: no `{pragma}`"
+    for bad in ["atomic_", "atom_"] do
+      if count src bad != 0 then errors := errors.push s!"{name}: contains {bad}"
+    if count src "__kernel" == 0 then errors := errors.push s!"{name}: no __kernel"
+  if names.size != 8 || !errors.isEmpty then
+    throw (IO.userError s!"OpenCLTests.Audit:\n{"\n".intercalate errors.toList}")
+  -- unknown sources and relaxed-math options are rejected
+  match (← (OpenCL.programSource "nope").toBaseIO) with
+  | .ok _ => throw (IO.userError "OpenCLTests.Audit: programSource accepted an unknown name")
+  | .error _ => pure ()
+  OpenCL.init
+  for opt in ["-cl-fast-relaxed-math", "-cl-mad-enable", "-cl-unsafe-math-optimizations"] do
+    match (← (OpenCL.buildProgram "fill" s!"-D X=1 {opt}").toBaseIO) with
+    | .ok _ => throw (IO.userError s!"OpenCLTests.Audit: buildProgram accepted {opt}")
+    | .error _ => pure ()
+  IO.println s!"OpenCLTests.Audit: ok ({names.size} sources)"
+
 end OpenCLTests.Audit

@@ -3059,3 +3059,31 @@ per element of the three vector rows because the deterministic tree reduction is
 stage 1.
 
 No harness bugs were found while running; `Benchmarks/OpenCLBenchmark.lean` is unchanged.
+
+#### (g) Audit (2026-10-23)
+
+**Automatic, at build time** (`Tests/OpenCLTests/Audit.lean`, `run_cmd`): for the modules `NumLeanOpenCL.Data.CLBuffer`,
+`.Data.Scalar`, `.Data.Tensor`, `.Data.Ring`, `.Spec` and, new, `.Runtime` (foundations only: `structs := []`, non-strict,
+`minConstants := 20`), the dependencies outside definitions and theorems are only `propext`, `Classical.choice`, `Quot.sound`
+(so no extra postulates and no proof-escape markers), and runnable code does not touch the private model. These prefixes
+cover every module of `NumLeanOpenCL/` (the top-level `Data/*.lean` files are under the four `Data.*` prefixes, `Spec/*` under
+`Spec`, `Runtime.lean` is the new target). The extern/`implemented_by` rule is `strict` for `CLBuffer`; the scalar, tensor and ring
+modules additionally require the runnable definitions to be `@[implemented_by]` loops of externs.
+
+**Automatic, at run time** (group `Audit`, `OpenCLTests.Audit.run`, run by `Tests.lean`): `OpenCL.programSource name`
+(`@[extern "numleanopencl_program_source"]`, C: lookup in the embedded `numleanopencl_sources` table, IO error for an unknown
+name) returns the text exactly as it is compiled. For every name of `OpenCL.programNames` (which must list 8 sources) the group
+checks that the source contains `#pragma OPENCL FP_CONTRACT OFF` before its first `__kernel`, contains at least one `__kernel`,
+and contains no OpenCL atomic built-in (`atomic_`, `atom_`; stricter than the plan's ban on floating-point atomics, and true
+today). It also checks that `programSource` rejects an unknown name and that `buildProgram` rejects `-cl-fast-relaxed-math`,
+`-cl-mad-enable`, `-cl-unsafe-math-optimizations`. Checked by mutation: replacing the pragma line of `opencl/ring.cl` by a comment
+made the group fail with "ring: no `#pragma OPENCL FP_CONTRACT OFF`" (an added `atomic_add` fails the same way); reverted.
+
+**Build options.** Read in `c/numleanopencl_programs.c`: the only flag the program cache adds itself is
+`-cl-fp32-correctly-rounded-divide-sqrt` (when the device has it); every other option is a `-D` macro of the caller. As a guard,
+`get_program_locked` now rejects an options string containing `-cl-fast-relaxed-math`, `-cl-mad-enable`,
+`-cl-unsafe-math-optimizations`, `-cl-finite-math-only` or `-cl-no-signed-zeros`.
+
+**Grep** over `NumLeanOpenCL/`, `Tests/`, `Tests.lean`, `Examples/`, `Benchmarks/` for proof-escape markers, extra postulates,
+the native-evaluation tactic and heartbeat overrides: no hits (the only mentions are `Lean.collectAxioms` and the allowed
+foundations in `Tests/OpenCLTests/Audit.lean`). `opencl/` mentions atomics only in comments ("No atomics").

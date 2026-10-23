@@ -93,6 +93,16 @@ static program_entry* get_program_locked(const char* source, const char* options
         snprintf(err, errlen, "%s", numleanopencl_init_message());
         return NULL;
     }
+    // Plan rule 5: no relaxed floating-point flag ever reaches the compiler (the only flag the cache adds itself is
+    // `-cl-fp32-correctly-rounded-divide-sqrt`; `options` are `-D` macros).
+    static const char* const forbidden[] = {"-cl-fast-relaxed-math", "-cl-mad-enable",
+                                            "-cl-unsafe-math-optimizations", "-cl-finite-math-only",
+                                            "-cl-no-signed-zeros"};
+    for (size_t i = 0; i < sizeof forbidden / sizeof *forbidden; i++)
+        if (strstr(options, forbidden[i])) {
+            snprintf(err, errlen, "NumLeanOpenCL: build option %s is not allowed (deterministic kernels)", forbidden[i]);
+            return NULL;
+        }
     const numleanopencl_source* src = find_source(source);
     if (!src) {
         snprintf(err, errlen, "NumLeanOpenCL: no embedded kernel source named \"%s\"", source);
