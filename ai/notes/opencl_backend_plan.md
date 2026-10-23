@@ -3010,3 +3010,52 @@ The same kernel in `--quick` mode (256³, 5 repetitions, 3 trials, cold) gives 2
 run (50 repetitions after warm-up), so the integrated GPU is clearly clock-gated for the first few hundred milliseconds of
 load: a short measurement sees a low clock. The Phase 5 figure was a short single measurement; the numbers above are after
 warm-up and are the sustained ones. They are one run on one machine; the variance between runs was not measured.
+
+#### (f) Benchmark results (2026-10-23)
+
+**Machine.** CPU: 12th Gen Intel(R) Core(TM) i7-1280P (20 logical CPUs, max 4.8 GHz; the benchmark's CPU side is single-threaded
+Lean code). OpenCL: platform `Intel(R) OpenCL Graphics`, device `Intel(R) Iris(R) Xe Graphics`, `OpenCL 3.0 NEO`, max work-group
+size 512, 64 KiB local memory, queue profiling on, timer resolution 52 ns (all from `OpenCL.deviceInfo`; it does not print a
+driver version, the installed ICD package is `intel-opencl-icd 23.43.27642.40-1ubuntu3`). OS: Linux 7.0.0-38-generic. Lean
+toolchain: `leanprover/lean4:v4.34.1`.
+
+**Method.** As in (e): `lake exe openclBenchmark` (full mode, one run, exit 0, all harness checks passed: one sync and no upload
+per GPU trial, profiled launches = `kernelLaunches`, checksums within 1%). Times in µs per repetition, median over the trials.
+Speedup = CPU median / GPU wall median; GPU wall includes the final readback, GPU device is the summed kernel `END − START`.
+This run is a second full run, made for this section; the table in (e) is the first. The two agree within run-to-run noise
+(10–20% on the CPU rows and small GPU rows), except the CPU GEMM at 1024 and 2048 (7.4 s / 68 s in (e), 6.5 s / 49.8 s here),
+which are single or three-trial measurements on a host that was also scaling its clock.
+
+| row | n | CPU | GPU wall | GPU device | speedup | device breakdown |
+|---|---|---|---|---|---|---|
+| axpy | 4096 | 4.9 | 37.2 | 5.4 | 0.13× | `ring_axpy` 5.4 |
+| axpy | 10⁶ | 1173 | 94.6 | 66.2 | 12.4× | `ring_axpy` 66.2 |
+| axpy | 10⁷ | 11090 | 2104 | 1715 | 5.3× | `ring_axpy` 1715 |
+| dot | 4096 | 5.2 | 276.5 | 46.7 | 0.02× | stage1 27.2, stage2 19.6 |
+| dot | 10⁶ | 1422 | 256.4 | 102.6 | 5.6× | stage1 97.8, stage2 4.8 |
+| dot | 10⁷ | 13676 | 1563 | 1492 | 8.7× | stage1 1485.7, stage2 6.3 |
+| gemv (64²) | 4096 | 4.4 | 183.9 | 46.9 | 0.02× | `fill` 2.6, `gemv_short` 44.3 |
+| gemv (1000²) | 10⁶ | 1272 | 172.2 | 104.9 | 7.4× | `fill` 3.2, `gemv_long` 101.6 |
+| gemv (3162²) | 9 998 244 | 13182 | 695.0 | 645.7 | 19.0× | `fill` 3.2, `gemv_long` 642.5 |
+| gemm | 256 | 23496 | 309.5 | 261.5 | 75.9× | `fill` 5.2, `gemm_tiled` 256.3 |
+| gemm | 1024 | 6 545 117 | 14899 | 14040 | 439× | `fill` 41.1, `gemm_tiled` 13999 |
+| gemm | 2048 | 49 777 988 | 118592 | 113338 | 420× | `fill` 171.7, `gemm_tiled` 113166 |
+
+**GEMM GFLOP/s** (`2m³/t`): 256: CPU 1.4, GPU wall 108.4, GPU device 128.3; 1024: CPU 0.3, wall 144.1, device 153.0; 2048:
+CPU 0.3, wall 144.9, device 151.6.
+
+**GEMM at 1024 beats the CPU path**: 14.9 ms against 6.5 s, 439× (500× in the run of (e)), above the roughly 90× expected from
+Phase 5 (g), because the host GEMM is a naive triple loop at 0.3 GFLOP/s. The sustained 153 GFLOP/s of the tiled kernel (tile
+16, no register blocking) is about 6× the 24.7 GFLOP/s of Phase 5 (g); the explanation is the clock gating of the integrated
+GPU under a short measurement described in (e). The known next optimization is register blocking (each work-item computing a
+small output block, so each local-memory load is reused several times); it was not tried in this step.
+
+**Where the GPU loses.** Only at `n = 4096` (all of axpy, dot, gemv: 0.13×, 0.02×, 0.02×). There the kernel itself is 5–47 µs
+and the wall time is dominated by fixed costs: one launch and one readback sync (~30 µs for axpy), and for dot and gemv the extra
+launches and allocations (dot: two launches plus the partial-sum buffer; gemv: `fill` plus the kernel) and the sync that reads
+the result back, 180–280 µs in total. These costs do not depend on `n`: by `n = 10⁶` the GPU is ahead on every row (axpy 12×,
+dot 5.6×, gemv 7.4×) and at 10⁷ axpy is bound by memory bandwidth (12 bytes per element, 1.7 ms ≈ 70 GB/s). dot is the slowest
+per element of the three vector rows because the deterministic tree reduction is two launches; its device time is almost all
+stage 1.
+
+No harness bugs were found while running; `Benchmarks/OpenCLBenchmark.lean` is unchanged.
