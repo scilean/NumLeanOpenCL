@@ -13,6 +13,7 @@ import OpenCLTests.TensorArrayType
 import OpenCLTests.TensorTransfer
 import OpenCLTests.TensorNested
 import OpenCLTests.TensorTypeKernels
+import OpenCLTests.TensorTypeInstance
 import OpenCLTests.Audit
 
 open NumLean
@@ -50,4 +51,5 @@ def main (args : List String) : IO UInt32 := do
   let ok₁₁ ← runGroup "TensorTransfer" OpenCLTests.TensorTransfer.run
   let ok₁₂ ← runGroup "TensorNested" OpenCLTests.TensorNested.run
   let ok₁₃ ← runGroup "TensorTypeKernels" OpenCLTests.TensorTypeKernels.run
-  return if ok₁ && ok₂ && ok₃ && ok₄ && ok₅ && ok₆ && ok₇ && ok₈ && ok₉ && ok₁₀ && ok₁₁ && ok₁₂ && ok₁₃ then 0 else 1
+  let ok₁₄ ← runGroup "TensorTypeInstance" OpenCLTests.TensorTypeInstance.run
+  return if ok₁ && ok₂ && ok₃ && ok₄ && ok₅ && ok₆ && ok₇ && ok₈ && ok₉ && ok₁₀ && ok₁₁ && ok₁₂ && ok₁₃ && ok₁₄ then 0 else 1

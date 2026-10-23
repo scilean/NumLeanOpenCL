@@ -1651,6 +1651,46 @@ body `ofBuffer (Buffer.ofArray (Vector.copyGather ⟨src.toBuffer.toArray, _⟩ 
   repeated w=3". A `push` loop copies the table on every push (`lean_usize_array_push` allocates), so the
   test tables of 10^6 entries are built with `USizeArray.mk` of an `Array`.
 
+#### (d) `instance instTensorTypeCLBuffer : TensorType (CLBuffer K)` (2026-10-23)
+
+`NumLeanOpenCL/Data/Tensor/TensorType.lean` (imported by `Data/Tensor.lean`, covered by the `tensorTarget`
+audit), no externs of its own. Binders `{K n} [ByteRepr K n] [NeZero n] {KCL} [OpenCLType K KCL] [CLScalar K
+KCL] [HasDefaultFlatRepr KCL (CLBuffer K)]`; the instance is `TensorType (CLBuffer K) (K := KCL)`.
+
+- **Wrappers.** `CLScalar.copySlice`, `copySliceSelf`, `swapSliceSelf`, `copyGather` on `Tensor KCL (Fin _)`.
+  The logical body of each is NumLean's generic `ArrayType.copySlice`, … at `Ks := CLBuffer K`; each is
+  `@[expose, implemented_by …Impl]` (`expose`, so that the instance laws can unfold it across the module
+  boundary). `…Impl` are ordinary (safe) definitions: the `CLBuffer` operation of s1–s3 on `.data`, then
+  `CLScalar.tensorOfBuffer`, which rebuilds the tensor from the result buffer and a real size proof
+  (`CLBuffer.size_copySlice`, … and `CLScalar.size_data_eq`, from `CLScalar.arraySize_eq`); no `lcProof`,
+  nothing is trusted about sizes.
+- **Laws.** The instance's laws are `Tensor.toVector_ofVector _` (the three layout operations) and
+  `ArrayType.toVector_copyGather`, as in NumLean's generic instance; no new lemma, nothing about floats.
+- **Selection.** NumLean's `NumLean.instTensorType` (all `ArrayType Ks K`) also resolves on `CLBuffer K`; the
+  instance here is declared later at the same priority and is tried first. `Tests/OpenCLTests/TensorTypeInstance.lean`
+  synthesises `TensorType (CLBuffer Float32)` and `TensorType (CLBuffer Complex32)` in `run_cmd` at build time and
+  fails the build unless the head constant of the instance found is `NumLean.instTensorTypeCLBuffer`, with a
+  control that `TensorType (Buffer Float32)` resolves to `NumLean.instTensorType` (so the check can tell them
+  apart). It deliberately does not use `rfl` against `inferInstance`: the wrappers unfold to the generic
+  definitions, so the two instances are definitionally close and `rfl` would pass for either. `#synth` output
+  is also printed.
+- **Generated C** (scratch `/tmp/s3/Probe4.lean`, `lake env lean --stdin -c`): `TensorType.copySlice (Ks :=
+  CLBuffer Float32)` on `(CL Float32)^[40]` compiles to `CLScalar.copySliceImpl` specialised at the call: the
+  descriptor (`HTuple.toVector` of shape and strides, an `Array.mapMUnsafe` to `USize` over the rank entries,
+  `loopShape`/`loopStrides`, the offsets `lean_usize_of_nat`) and one call
+  `numleanopencl_buffer_copy_slice(n, inst, src, dst, extents, srcOff, srcStrides, dstOff, dstStrides)`.
+  `tensorOfBuffer` compiles to `lean_inc` of the result (the proof is erased). `TensorType.copyGather` at
+  `(CL Float32)^[7 * 3]` is one call `numleanopencl_buffer_copy_gather(n, inst, m, n', width, src, map)`.
+  No `of_elem`, `push_elem` or per-element loop (the only loops are over the rank entries), and the `Tensor`
+  and `LookupMap` structures are their storage and table at run time.
+- **Tests** (`OpenCLTests.TensorTypeInstance`, `Float32` and `Complex32`, run as group "TensorTypeInstance"):
+  `TensorType.copySlice (Ks := CLBuffer K)` of a column-major block into a row-major one (5×7, 300×300),
+  `copySliceSelf` and `swapSliceSelf` of interleaved ranges, `copyGather` at widths 3 and 16, each against the
+  same call on `Buffer K` (`Tensor.ofHost` data, bit for bit), with counters: exclusive `copySlice` is 1
+  launch and nothing else, also at 300×300 (no cost per element); shared `dst` adds 1 allocation and keeps the
+  original; `copySliceSelf`/`swapSliceSelf` 1 launch; `copyGather` 1 launch, 2 allocations, `m * 8` bytes up;
+  0 syncs throughout.
+
 ## Phase 5: `TensorRingOps` and `TensorScatterAddOps` kernels
 
 - Kernels for `tensorSum`, `tensorAxpy`, `tensorAxpySelf`, `tensorScal`, `tensorDot` (sesquilinear,
