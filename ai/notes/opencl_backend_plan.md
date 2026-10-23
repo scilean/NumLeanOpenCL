@@ -2438,6 +2438,46 @@ Lean `NumLeanOpenCL/Data/Ring/Scatter.lean`, tests `Tests/OpenCLTests/RingScatte
   single destination of 10^6 sources is one work item adding sequentially (the spec's order), which is the
   worst case for the device.
 
+#### (i) The instances `TensorRingOps (CLBuffer K) KCL` and `TensorScatterAddOps (CLBuffer K) KCL` (2026-10-23)
+
+`NumLeanOpenCL/Data/Ring/Instances.lean` (imported by the aggregator `Data/Ring.lean`), tests in
+`Tests/OpenCLTests/RingInstance.lean` (group `RingInstance`).
+
+- **Instances.** `NumLean.instTensorRingOpsCLBuffer` (the nine fields are `CLScalar.tensorSum`, `tensorAxpy`,
+  `tensorAxpySelf`, `tensorScal`, `tensorDot`, `tensorMul`, `tensorGemv`, `tensorGer`, `tensorGemm`) and
+  `NumLean.instTensorScatterAddOpsCLBuffer` (`CLScalar.tensorScatterAdd`), both at default priority with the
+  binders of `instTensorTypeCLBuffer` plus `[RingOps K] [Star K] [RingOps KCL] [Star KCL] [CLRingScalar K KCL]`. They
+  win over NumLean's low-priority `instTensorRingOpsOfArrayType`/`instTensorScatterAddOpsOfArrayType`. No
+  `LawfulTensorRingOps` instance (floating-point sums are not the exact ones); the laws are the wrappers'
+  refinement lemmas.
+- **Selection** (build-time `run_cmd`s, head constant of the instance found, as `TensorTypeInstance`): both classes
+  at `(CLBuffer Float32) CLFloat32` and `(CLBuffer Complex32) CLComplex32` resolve to the new instances; the control
+  `Buffer Float32` resolves to the generic ones (checked by name, so the check can tell them apart). The `#synth`
+  output is printed. `instanceHead` is shared from `OpenCLTests.TensorTypeInstance` (a second definition of it in
+  the root namespace clashes at import).
+- **Class path.** Each method is called through the class, under `[TensorRingOps Ks K]`/`[TensorScatterAddOps Ks K]`
+  binders (`viaSum`, …), because the methods do not elaborate directly at a concrete storage. For both scalar types
+  the result is bit-identical to the wrapper on the same fresh operands, and the counters are exactly those of
+  the wrapper (0 syncs, 0 bytes up and down, 0 scalar transfers in all rows):
+
+  | method (4096-vectors; 17×33 matrices; 17×33×9 gemm) | launches | allocations |
+  |---|---|---|
+  | `tensorAxpy`, `tensorScal`, `tensorMul`, `tensorAxpySelf` (halves of 8192) | 1 | 0 |
+  | `tensorGemv`, `tensorGer`, `tensorGemm` | 1 | 0 |
+  | `tensorScatterAdd` (injective destination) | 1 | 0 |
+  | `tensorSum`, `tensorDot` | 2 | 2 |
+
+- **Smoke** (`(CL Float32)^[4096]`, exclusive operand): NumLean's `x + y`, `x - y`, `(2 : CLFloat32) • x` and `Axpy.axpy 3 x y`
+  are each 1 launch, 0 allocations, 0 syncs, and equal the host evaluation bitwise (`instAdd` is `tensorAxpy 1 y x`
+  with the operands swapped so that the left operand is mutated).
+- **Generated C** (scratch `/tmp/ring_probe2/Probe.lean`, outside the repository, `lake env lean --stdin -c`): the four
+  functions `TensorRingOps.tensorAxpy`, `tensorSum`, `tensorGemm` and `TensorScatterAddOps.tensorScatterAdd` at
+  `Ks := CLBuffer Float32` on `(CL Float32)^[…]` compile to the wrapper `…Impl` specialised at the call (the class
+  dictionary is gone: no `lean_apply`, 0 in the whole file) with the descriptor building (extents, offsets and
+  strides as `USize` arrays, an `Array.mapMUnsafe` over the rank entries) and exactly one extern call each:
+  `numleanopencl_ring_axpy`, `numleanopencl_ring_sum`, `numleanopencl_ring_gemm`, `numleanopencl_ring_scatter_add`. No
+  per-element loop, no `ugetImpl`/`of_elem`/`push_elem` on the data.
+
 ## Phase 6: End to end, benchmarks, documentation
 
 - The NumLean tensor algebra on GPU tensors, through the normal API only: `x + y`, `x - y`,
