@@ -3232,7 +3232,7 @@ NumLean's generic `maxEntry`/`softmax` still cannot route to these functions; th
 - [ ] `CL K` rename: tests, benchmarks, examples, docstrings and README
 - [ ] the exception list of (a) recorded under "Settled in the PR #2 review"
 - [x] the order-preserving max kernel and `CLTensor.maxEntry` with its spec theorem against `Tensor.maxEntry`
-- [ ] the `sumExpSub` kernel, `CLTensor.sumExpSub` and `CLTensor.logSumExp`
+- [x] the `sumExpSub` kernel, `CLTensor.sumExpSub` and `CLTensor.logSumExp`
 - [ ] the fused softmax kernel and `CLTensor.softmax`
 - [ ] tests: exact max (NaN payloads, ±0, -∞), tolerance tests for sumExpSub/logSumExp/softmax, and counters
 - [ ] benchmark rows at `n = 10^6, 10^7`
@@ -3437,3 +3437,60 @@ The full proof through the IEEE model went through, with no extra hypothesis and
   and folds the rounds left to right. That changes `orderedTree` and is later work (the benchmark step).
 
 (Later steps add their findings here.)
+
+### The `sumExpSub` kernel, `CLTensor.sumExpSub` and `CLTensor.logSumExp` (`Spec/SumExp.lean`, `Data/CLTensor/SoftMax.lean`)
+
+- **Spec** (`NumLeanOpenCL/Spec/SumExp.lean`, a new module, because `Spec/Reduce.lean` stays free of `ROps`).
+  `Spec.sumExpSubWith ex xs xmap m := treeSum (numel shape) (fun j => ex (entryAt xs xmap j - m))`, and
+  `Spec.sumExpSub := sumExpSubWith ROps.exp`. It is the dot's strided lane/halving tree (`L = 256`, `G = 64`) with the term
+  formed per element. Theorems:
+  - `map_sumExpSubWith` and `map_sumExpSub` (from `map_treeSum`; `φ` preserves `0`, `+`, `-` and takes `exp` to `exp`);
+  - `sumExpSubWith_eq_sum`: over an `AddCommMonoid` the tree is `∑ i : FinHTuple shape, ex (x i - m)` (an instance of
+    `treeSum_eq_sum`);
+  - `sumExpSubWith_id_eq_foldl` (in `SoftMax.lean`, namespace `OpenCL.Spec`): over an `AddCommMonoid` the tree at the identity
+    layout is `Fin.foldl (n + 1) (fun s i => s + ex (x[i] - m)) 0`, the shape of NumLean's `Rounding.sumExpSub`. So the tree
+    and NumLean's sequential definition differ only in the order of the additions.
+- **Kernel** (`opencl/rops.cl`, same program as the max, options `-DT=float -DR=float -DIS_COMPLEX=0`).
+  `rsumexp_stage1(x, xoff, total, rank, ext, xstr, partials, m_val, m_buf, m_on_device)`: lane `p = g·256 + v` runs
+  `acc = 0; d = x[xmap i] - m; t = exp(d); acc = acc + t` for `i = p, p + P, …` (one float operation per statement, the
+  OpenCL built-in `exp`, as `SCALAR_OP_EXP`), then the halving tree. `m` is the rule-2 triple `m_on_device ? m_buf[0] :
+  m_val`, read once per work item. Stage 2 is `reduce_stage2` of `reduce.cl` itself (the same options, so no copy): the
+  extern gets its kernel from the program `reduce`.
+- **C** (`numleanopencl_rops_sumexpsub(n, inst, dflt, m, xs, extents, off, strides)`). `numleanopencl_rops_max` and it now
+  share one static `rops_run` (kernel names, program of stage 2, lane and group counts, optional scalar `m`). `m` is set with
+  `numleanopencl_scalar_set_args` after the 7 layout arguments: a host scalar by value (0 bytes up), a pending one as its
+  `cl_mem` (no sync). `total = 0` (not reachable from Lean) gives a host `+0`, the value of the tree on no terms.
+- **Lean** (module `NumLeanOpenCL.Data.CLTensor.SoftMax`, namespace `NumLean.CLTensor`).
+  - `sumExpSubRaw` (extern, keeps `CLFloat32` and `[Inhabited CLFloat32]`), `sumExpSubImpl`, and
+    `@[expose, implemented_by sumExpSubImpl] def sumExpSub (x : (CL Float32)^[n + 1]) (m : CL Float32) : CL Float32 :=
+    Spec.sumExpSub x (Layout.id _) m`.
+  - `@[expose] def logSumExp x := let m := maxEntry x; m + ROps.log (sumExpSub x m)`: NumLean's `Rounding.logSumExp` with the
+    tree sum. The `log` and `+` are the device-scalar kernels, pending in, pending out, no sync.
+  - Theorems: `sumExpSub_def`, `logSumExp_def`, `logSumExp_eq : logSumExp x = Tensor.maxEntry x + ROps.log (sumExpSub x
+    (Tensor.maxEntry x))`, `toHost_sumExpSub` (the host value is `Spec.sumExpSub` on `Tensor.toHost x` with `toHost m`) and
+    `toHost_logSumExp`.
+- **Documented bound** (module doc of `SoftMax.lean`; a documented bound, not a theorem: NumLean's rounding bounds are for left
+  folds, and instantiating them for a tree is out of scope). With `W = Σ exp(dᵢ)`, `dᵢ = fl(xᵢ - m)` (the same `dᵢ` on the host
+  and on the device, since `-` is correctly rounded) and `N` terms:
+  - the device `exp` differs from the host's by a few ulps per term (rule 5): the tests allow 8 ulp, `2^-20·W` in all;
+  - between the tree on the device and the same tree on the host (`Spec.sumExpSub`): only the `exp` ulps,
+    `|dev − spec| ≤ 2^-20·W·1.01 + (N+2)·2^-126`;
+  - between the tree and NumLean's sequential `Rounding.sumExpSub`: the Phase 5 summation bound with this `W`,
+    `|tree − seq| ≤ 2·γ(N+2)·W + (N+2)·2^-126`, plus the `exp` ulps times `W`;
+  - `logSumExp`: the sum's bound divided by `max W 1` passes to the `log` (`s ≥ 1` when the maximum is finite: its term is
+    `exp 0`), plus `2^-20·|log W|` for the device `log` and `2^-22·|result|` for the final addition.
+- **Tests** (`Tests/OpenCLTests/CLTensorSoftMax.lean`, group `CLTensorSoftMax`, imported by `Tests.lean`). 32 `sumExpSub` and
+  24 `logSumExp` cases. Data: entries in `[-5, 5)`, in `[-1000, 1000)` (almost all terms underflow), in `[-104, 0]` with the
+  maximum first (terms down to the denormals); `N = 1, 31, 4096, 10^6`; one entry `-∞`; a NaN; `+∞` (`∞ - ∞ = NaN`); all `-∞`
+  (`-∞ - -∞ = NaN`); host shifts `5, 0, -3.5, 40` for `N = 31, 4096`. For each case: NaN agreement with the spec on the host
+  and with NumLean's sequential definition (for `N ≤ 10^6`); the bounds above against both (failing); the bits against the
+  spec on the host (reported, not failing); determinism under the local-size caps 256, 64, 7, 1 and over 10 runs.
+- **Results** (Iris Xe, this run). Against the spec on the host: `sumExpSub` 6 of 32 cases differ in bits, `logSumExp` 1 of 24,
+  always by 1 ulp (the device `exp`); NaN cases agree. Against NumLean's sequential definitions the tree is the more accurate
+  one: for `N = 10^6` and entries in `[-5, 5)`, `sumExpSub` is 19706 ulp from the host's sequential float32 fold (relative
+  `2.3·10⁻³`, the fold's error; `W = 95488.263`, the device sum `95488.266`), and `logSumExp` 846 ulp; at `N ≤ 4096` the distance
+  is at most 26 ulp.
+- **Counters**, before readback, asserted: `sumExpSub` 2 launches, 2 allocations (the partials and the result), with a pending
+  or a host `m`; `logSumExp` 6 launches (max 2, sum 2, `log`, `+`) and **4 allocations**: the max (2), the sum (2), and the
+  device-scalar `log` and `+` write into an exclusive pending operand (0 allocations each, Phase 2 (i)). 0 syncs, 0 bytes up,
+  0 bytes down everywhere.

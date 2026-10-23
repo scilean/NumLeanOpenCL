@@ -345,6 +345,13 @@ LEAN_EXPORT lean_obj_res numleanopencl_rops_max(b_lean_obj_arg n, b_lean_obj_arg
                                                 b_lean_obj_arg xs, b_lean_obj_arg extents, size_t off,
                                                 b_lean_obj_arg strides);
 
+// `CLTensor.sumExpSubRaw`: the tree sum of `exp (x - m)` over a layout of a `Float32` buffer, with the
+// scalar `m` (host or pending) as an argument of the kernel, as a pending device scalar (2 launches, 2
+// allocations, 0 syncs). See the definition for the details.
+LEAN_EXPORT lean_obj_res numleanopencl_rops_sumexpsub(b_lean_obj_arg n, b_lean_obj_arg inst, b_lean_obj_arg dflt,
+                                                      b_lean_obj_arg m, b_lean_obj_arg xs, b_lean_obj_arg extents,
+                                                      size_t off, b_lean_obj_arg strides);
+
 // ---------------------------------------------------------------------------------------------
 // Device scalars (`NumLeanOpenCL/Data/Scalar/Basic.lean`): `CLFloat32`, `CLComplex32` at run time.
 // ---------------------------------------------------------------------------------------------

@@ -7,6 +7,7 @@ public import NumLeanOpenCL.Data.Tensor
 public import NumLeanOpenCL.Spec.Reduce
 public import NumLeanOpenCL.Spec.ReduceSum
 public import NumLeanOpenCL.Spec.OrderedTree
+public import NumLeanOpenCL.Spec.SumExp
 public import NumLeanOpenCL.Data.Ring
 public import NumLeanOpenCL.Spec.Gemv
 public import NumLeanOpenCL.Spec.MaxFloat32
