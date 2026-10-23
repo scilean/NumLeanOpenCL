@@ -7,3 +7,4 @@ public import NumLeanOpenCL.Data.Tensor
 public import NumLeanOpenCL.Spec.Reduce
 public import NumLeanOpenCL.Spec.ReduceSum
 public import NumLeanOpenCL.Data.Ring
+public import NumLeanOpenCL.Spec.Gemv

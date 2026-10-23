@@ -468,3 +468,230 @@ LEAN_EXPORT lean_obj_res numleanopencl_ring_dot(b_lean_obj_arg n, b_lean_obj_arg
     b_lean_obj_arg strs[2] = {x_strides, y_strides};
     return reduce_run(kind, n, 2, bufs, extents, offs, strs);
 }
+
+// ---------------------------------------------------------------------------------------------
+// `tensorGemv` (`opencl/gemv.cl`)
+// ---------------------------------------------------------------------------------------------
+
+// The largest element offset of layout `l` of `L` (from its offset), in `*hi`; 0 on overflow.
+static int ring_max_offset(const numleanopencl_layout* L, size_t l, size_t* hi) {
+    size_t h = L->off[l];
+    for (size_t d = 0; d < L->rank; d++) {
+        size_t p;
+        if (__builtin_mul_overflow(L->ext[d] - 1, L->str[l][d], &p) || __builtin_add_overflow(h, p, &h)) return 0;
+    }
+    *hi = h;
+    return 1;
+}
+
+// Copies `A` (rows `R`, layout 0; columns `C`, layout 0, offsets relative to the row offset) into a new
+// row-major `[rows, cols]` buffer, and `x` (columns, layout 1) into a new contiguous one: exact data
+// movement (`copy_layout`), 2 allocations. Afterwards `R` (layout 0) and `C` describe the packed
+// buffers: the columns are one axis of stride 1, the rows have the strides of the row-major packing.
+static cl_int gemv_pack(numleanopencl_layout* R, numleanopencl_layout* C, size_t eb, cl_mem a, cl_mem x, cl_mem* pa,
+                        cl_mem* px, char* err, size_t errlen) {
+    size_t ra = R->rank, rc = C->rank;
+    if (ra + rc > NUMLEANOPENCL_LAYOUT_AXES) lean_internal_panic("NumLeanOpenCL: tensorGemv: too many axes");
+    // `A`: the row axes then the column axes, into row-major strides.
+    numleanopencl_layout P;
+    P.nlayouts = 2;
+    P.rank = ra + rc;
+    P.total = R->total * C->total;
+    P.off[0] = R->off[0];
+    P.off[1] = 0;
+    for (size_t d = 0; d < ra; d++) {
+        P.ext[d] = R->ext[d];
+        P.str[0][d] = R->str[0][d];
+    }
+    for (size_t d = 0; d < rc; d++) {
+        P.ext[ra + d] = C->ext[d];
+        P.str[0][ra + d] = C->str[0][d];
+    }
+    size_t stride = 1;
+    for (size_t d = P.rank; d-- > 0;) {
+        P.str[1][d] = stride;
+        stride *= P.ext[d];
+    }
+    cl_int e;
+    *pa = numleanopencl_alloc(P.total * eb, CL_MEM_READ_WRITE, NULL, &e);
+    if (!*pa) return e;
+    e = numleanopencl_layout_copy(&P, eb, a, *pa, err, errlen);
+    if (e != CL_SUCCESS) return e;
+    // `x`: the column axes into a contiguous buffer.
+    numleanopencl_layout Q;
+    Q.nlayouts = 2;
+    Q.rank = rc;
+    Q.total = C->total;
+    Q.off[0] = C->off[1];
+    Q.off[1] = 0;
+    stride = 1;
+    for (size_t d = rc; d-- > 0;) {
+        Q.ext[d] = C->ext[d];
+        Q.str[0][d] = C->str[1][d];
+        Q.str[1][d] = stride;
+        stride *= C->ext[d];
+    }
+    *px = numleanopencl_alloc(Q.total * eb, CL_MEM_READ_WRITE, NULL, &e);
+    if (!*px) return e;
+    e = numleanopencl_layout_copy(&Q, eb, x, *px, err, errlen);
+    if (e != CL_SUCCESS) return e;
+    // The packed descriptors.
+    R->off[0] = 0;
+    for (size_t d = 0; d < ra; d++) R->str[0][d] = P.str[1][d];
+    C->rank = 1;
+    C->ext[0] = C->total;
+    C->off[0] = 0;
+    C->off[1] = 0;
+    C->str[0][0] = 1;
+    C->str[1][0] = 1;
+    return CL_SUCCESS;
+}
+
+// `CLScalar.tensorGemvRaw (kind lgL : UInt32) (alpha beta : @& KCL) (A x : @& CLBuffer K) (y : CLBuffer K)
+// (rowExtents colExtents : @& Array USize) (aOff : USize) (aRowStrides aColStrides : @& Array USize)
+// (xOff : USize) (xStrides : @& Array USize) (yOff : USize) (yStrides : @& Array USize)`:
+// `y[yOff + Σ i·yStride] := alpha * dot i + beta * y[…]` for every row `i` below `rowExtents`, where `dot i`
+// is the row dot of `OpenCL.Spec.gemvRowDot` over the columns `j` below `colExtents` of `A[aOff + Σ i·aRowStride
+// + Σ j·aColStride] * x[xOff + Σ j·xStride]`: `lgL = 0` the sequential fold (`gemv_short`), `lgL =
+// NUMLEANOPENCL_REDUCE_LOG2_LANES` the 256-lane tree (`gemv_long`); the Lean side chooses `lgL` with
+// `gemvLog2Lanes`. `alpha`, `beta`, `A`, `x` are borrowed, `y` owned.
+// * No row: `y` itself, no OpenCL call. No column: still `alpha * 0 + beta * y` at every row.
+// * The layouts must stay in their buffers (an internal panic otherwise); the `y` layout is trusted to be
+//   injective.
+// * `y` an exclusive buffer object other than `A` and `x`: written in place; shared: copied on the device
+//   first (1 allocation); a host view: uploaded (1 allocation and its bytes up). Host-view `A`/`x` are
+//   uploaded to temporaries.
+// * More than `MAX_RANK` column axes after merging: `A` and `x` are packed into contiguous temporaries first
+//   (2 allocations and the launches of `copy_layout`). More than `MAX_RANK` row axes: one launch per index
+//   of the outer row axes.
+// * `alpha`, `beta` by `numleanopencl_scalar_set_args` (host: by value, pending: their `cl_mem`, no sync).
+LEAN_EXPORT lean_obj_res numleanopencl_ring_gemv(b_lean_obj_arg n, b_lean_obj_arg inst, uint32_t kind, uint32_t lgl,
+                                                 b_lean_obj_arg alpha, b_lean_obj_arg beta, b_lean_obj_arg a,
+                                                 b_lean_obj_arg x, lean_obj_arg y, b_lean_obj_arg row_extents,
+                                                 b_lean_obj_arg col_extents, size_t a_off, b_lean_obj_arg a_row_strides,
+                                                 b_lean_obj_arg a_col_strides, size_t x_off, b_lean_obj_arg x_strides,
+                                                 size_t y_off, b_lean_obj_arg y_strides) {
+    (void)inst;
+    numleanopencl_view va, vx, vy;
+    numleanopencl_view_of(n, a, &va);
+    numleanopencl_view_of(n, x, &vx);
+    numleanopencl_view_of(n, y, &vy);
+    const char* opts;
+    size_t eb = ring_check_elem(kind, &vy, &opts);
+    if (lgl != 0 && lgl != NUMLEANOPENCL_REDUCE_LOG2_LANES) lean_internal_panic("NumLeanOpenCL: tensorGemv: bad lane count");
+    // Rows `(A rows, y)` and columns `(A columns relative to the row offset, x)`.
+    numleanopencl_layout R, C;
+    size_t roffs[2] = {a_off, y_off};
+    b_lean_obj_arg rstrs[2] = {a_row_strides, y_strides};
+    numleanopencl_layout_read(&R, row_extents, 2, roffs, rstrs);
+    if (R.total == 0) return y;
+    size_t coffs[2] = {0, x_off};
+    b_lean_obj_arg cstrs[2] = {a_col_strides, x_strides};
+    numleanopencl_layout_read(&C, col_extents, 2, coffs, cstrs);
+    if (!numleanopencl_layout_in_bounds(&R, 1, vy.count)) lean_internal_panic("NumLeanOpenCL: tensorGemv: y layout out of bounds");
+    if (C.total > 0) {
+        size_t ar, ac;
+        if (!ring_max_offset(&R, 0, &ar) || !ring_max_offset(&C, 0, &ac) || __builtin_add_overflow(ar, ac, &ar) ||
+            ar >= va.count || !numleanopencl_layout_in_bounds(&C, 1, vx.count))
+            lean_internal_panic("NumLeanOpenCL: tensorGemv: A or x layout out of bounds");
+    }
+    if (!numleanopencl_ensure_init()) return numleanopencl_panic_init(y);
+    // Build every program before allocating anything.
+    char err[4096];
+    numleanopencl_kernel* k = numleanopencl_get_kernel("gemv", opts, lgl == 0 ? "gemv_short" : "gemv_long", err, sizeof err);
+    if (!k) return numleanopencl_panic_msg(y, err);
+    int pack = C.rank > NUMLEANOPENCL_MAX_RANK;
+    if (pack) {
+        char lopts[64];
+        snprintf(lopts, sizeof lopts, "-DELEM_BYTES=%zu", eb);
+        if (!numleanopencl_get_kernel("layout", lopts, "copy_layout", err, sizeof err)) return numleanopencl_panic_msg(y, err);
+    }
+    cl_int e;
+    const char* what;
+    lean_object* r = numleanopencl_buffer_unshare(y, &vy, y != a && y != x, &e, &what);
+    if (!r) return numleanopencl_panic_cl(y, what, e);
+    cl_mem amem = NULL, xmem = NULL, pa = NULL, px = NULL;
+    int got_a = 0, got_x = 0;
+    what = "clCreateBuffer";
+    e = numleanopencl_view_device_mem(&va, &amem);
+    if (e == CL_SUCCESS) {
+        got_a = 1;
+        e = numleanopencl_view_device_mem(&vx, &xmem);
+    }
+    if (e == CL_SUCCESS) got_x = 1;
+    if (e == CL_SUCCESS && pack) {
+        e = gemv_pack(&R, &C, eb, amem, xmem, &pa, &px, err, sizeof err);
+        what = "copy_layout kernel";
+        amem = pa;
+        xmem = px;
+    }
+    if (e == CL_SUCCESS) {
+        // `(A, aoff, y, yoff, rtotal, rrank, rext, arstr, ystr, x, xoff, ctotal, crank, cext, acstr, xstr,
+        // alpha triple, beta triple)`, one launch per index of the outer row axes.
+        cl_mem ymem = numleanopencl_buffer_mem(r);
+        size_t router = R.rank > NUMLEANOPENCL_MAX_RANK ? R.rank - NUMLEANOPENCL_MAX_RANK : 0;
+        cl_uint rrank = (cl_uint)(R.rank - router), crank = (cl_uint)C.rank;
+        cl_ulong4 rext, arstr, ystr, cext, acstr, xstr;
+        cl_ulong rinner = 1, ctotal = (cl_ulong)C.total, xoff = (cl_ulong)C.off[1];
+        for (cl_uint d = 0; d < NUMLEANOPENCL_MAX_RANK; d++) {
+            int used = d < rrank;
+            rext.s[d] = used ? R.ext[router + d] : 1;
+            arstr.s[d] = used ? R.str[0][router + d] : 0;
+            ystr.s[d] = used ? R.str[1][router + d] : 0;
+            rinner *= rext.s[d];
+            int cused = d < crank;
+            cext.s[d] = cused ? C.ext[d] : 1;
+            acstr.s[d] = cused ? C.str[0][d] : 0;
+            xstr.s[d] = cused ? C.str[1][d] : 0;
+        }
+        numleanopencl_scalar_arg sa, sb;
+        numleanopencl_arg alpha_args[3], beta_args[3];
+        numleanopencl_scalar_set_args(alpha, eb, &sa, alpha_args);
+        numleanopencl_scalar_set_args(beta, eb, &sb, beta_args);
+        size_t local, global;
+        size_t* plocal;
+        if (lgl == 0) {
+            global = (size_t)rinner;
+            plocal = NULL;
+            if (numleanopencl_local_size_cap() > 0) {
+                local = numleanopencl_local_size(k, numleanopencl_local_size_cap());
+                global = (global + local - 1) / local * local;
+                plocal = &local;
+            }
+        } else {
+            local = numleanopencl_local_size(k, (size_t)1 << NUMLEANOPENCL_REDUCE_LOG2_LANES);
+            global = (size_t)rinner * local;
+            plocal = &local;
+        }
+        size_t idx[NUMLEANOPENCL_LAYOUT_AXES] = {0};
+        for (;;) {
+            cl_ulong aoff = R.off[0], yoff = R.off[1];
+            for (size_t d = 0; d < router; d++) {
+                aoff += idx[d] * R.str[0][d];
+                yoff += idx[d] * R.str[1][d];
+            }
+            numleanopencl_arg args[22] = {
+                {sizeof amem, &amem},   {sizeof aoff, &aoff},     {sizeof ymem, &ymem},   {sizeof yoff, &yoff},
+                {sizeof rinner, &rinner}, {sizeof rrank, &rrank}, {sizeof rext, &rext},   {sizeof arstr, &arstr},
+                {sizeof ystr, &ystr},   {sizeof xmem, &xmem},     {sizeof xoff, &xoff},   {sizeof ctotal, &ctotal},
+                {sizeof crank, &crank}, {sizeof cext, &cext},     {sizeof acstr, &acstr}, {sizeof xstr, &xstr},
+                alpha_args[0],          alpha_args[1],            alpha_args[2],          beta_args[0],
+                beta_args[1],           beta_args[2],
+            };
+            e = numleanopencl_launch(k, 22, args, 1, &global, plocal);
+            what = lgl == 0 ? "gemv_short kernel" : "gemv_long kernel";
+            if (e != CL_SUCCESS) break;
+            size_t d = router;
+            while (d > 0 && ++idx[d - 1] == R.ext[d - 1]) idx[--d] = 0;
+            if (d == 0) break;
+        }
+    }
+    // Temporaries are released after the enqueue (safe with pending commands).
+    if (pa) clReleaseMemObject(pa);
+    if (px) clReleaseMemObject(px);
+    if (got_a) numleanopencl_view_release(&va);
+    if (got_x) numleanopencl_view_release(&vx);
+    if (e == CL_BUILD_PROGRAM_FAILURE) return numleanopencl_panic_msg(r, err);
+    if (e != CL_SUCCESS) return numleanopencl_panic_cl(r, what, e);
+    return r;
+}

@@ -3,3 +3,4 @@ module
 public import NumLeanOpenCL.Data.Ring.Basic
 public import NumLeanOpenCL.Data.Ring.Elementwise
 public import NumLeanOpenCL.Data.Ring.Reduce
+public import NumLeanOpenCL.Data.Ring.Gemv

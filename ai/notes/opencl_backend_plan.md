@@ -2194,6 +2194,84 @@ tests `Tests/OpenCLTests/RingReduce.lean` (group `RingReduce`). Logical bodies: 
   readback 2.2 ms; the host evaluation of `OpenCL.Spec.tensorSum (Ks := Buffer Float32)` through the generic
   test closure 1370 ms (195 ms in the specialised path of (a)).
 
+#### (e) `tensorGemv`: a GPU spec, short rows sequential, long rows by the tree (2026-10-23)
+
+Spec `NumLeanOpenCL/Spec/Gemv.lean` (imported by the root), kernels `opencl/gemv.cl`, the extern in
+`c/numleanopencl_ring.c`, Lean `NumLeanOpenCL/Data/Ring/Gemv.lean`, tests `Tests/OpenCLTests/RingGemv.lean`
+(group `RingGemv`).
+
+- **The GPU spec** (this settles "the row dots of `tensorGemv` where it applies"). `OpenCL.Spec.tensorGemv alpha
+  beta A amap x xmap y ymap hymap := ofVector (Layout.map ymap y.toVector fun i yi => alpha * gemvRowDot A amap x
+  xmap i + beta * yi)`, generic in the storage, with `gemvRowDot … i := treeReduce (gemvLog2Lanes c) 0 c (fun j =>
+  A.atLayout amap (i.prod (gemvCol j)) * x.atLayout xmap (gemvCol j))`, `c = cols.numel`, `gemvCol j =
+  IndexType.fromFin j` (row-major, the element order of `entryAt`). `gemvLog2Lanes c := if c < gemvTreeMinCols
+  then 0 else reduceLog2Lanes`: one lane is the sequential fold from `0` (`gemvRowDot_of_lt`, via
+  `treeReduce_zero_zero`), NumLean's order (the law against `Vector.tensorGemv` comes in s12); otherwise one
+  group of 256 lanes and the halving tree (no second stage). Laws: `gemvLog2Lanes_of_lt`, `gemvLog2Lanes_of_le`,
+  `gemvRowDot_of_lt`, `toVector_tensorGemv`.
+- **The threshold `gemvTreeMinCols = 128`** (a literal, never queried). Measured with `measureThreshold`
+  (printed by the test; Intel Iris Xe, `Float32`, median of five, each call with the readback of `y`, ms;
+  "item" = one work item per row, "group" = one work-group per row):
+
+  | rows × cols | 32 | 64 | 128 | 256 | 512 | 1024 | 4096 |
+  |---|---|---|---|---|---|---|---|
+  | 16, item / group | 0.44 / 0.39 | 0.51 / 0.38 | 0.68 / 0.38 | 0.94 / 0.39 | 1.54 / 0.40 | 2.72 / 0.42 | 6.53 / 0.22 |
+  | 256, item / group | 0.21 / 0.21 | 0.28 / 0.28 | 0.34 / 0.28 | 0.46 / 0.21 | 0.48 / 0.18 | 0.76 / 0.17 | 2.46 / 0.26 |
+  | 4096, item / group | 0.23 / 0.38 | 0.26 / 0.31 | 0.45 / 0.36 | 0.70 / 0.41 | 1.53 / 0.63 | 5.05 / 1.26 | 39.1 / 4.91 |
+
+  With many rows the per-row work item wins up to 64 columns and loses from 128; with few rows the group wins
+  from 32 on, where both are dominated by the fixed cost. 128 is the crossover of the many-row case (the 256
+  suggested by the plan is on the safe side of it but leaves 128–255 columns 1.5–2× slower). The tests run
+  5×127 (sequential) and 5×128 (tree).
+- **Kernels** (`gemv.cl`, the options of `ring.cl`): arguments `(A, aoff, y, yoff, rtotal, rrank, rext, arstr, ystr,
+  x, xoff, ctotal, crank, cext, acstr, xstr, alpha triple, beta triple)`: the row descriptor `(A rows, y)` then the
+  column descriptor `(A columns, x)`, the element `(i, j)` of `A` at `aoff + Σ i·arstr + Σ j·acstr`.
+  `gemv_short`: one work item per row, `acc = 0; acc = acc + A(i,j) * x(j)` in order, global size the rows
+  (local NULL, or the test cap with the global size rounded up). `gemv_long`: one work-group per row, the
+  virtual lanes `v = lid, lid + lsz, …` of `reduce.cl` (`acc_v` over `j = v, v + 256, …` from `0`), the halving
+  tree in local memory, work item 0 writes. Both write `y(i) = alpha * acc + beta * y(i)` (`s_mul`, `s_mul`,
+  `s_add`), `alpha`/`beta` dual (rule 2).
+- **Extern** `numleanopencl_ring_gemv(n, inst, kind, lgL, alpha, beta, A, x, y, rowExtents, colExtents, aOff,
+  aRowStrides, aColStrides, xOff, xStrides, yOff, yStrides)` (18 arguments; `y` owned, the rest borrowed). `lgL`
+  is `gemvLog2Lanes c` from Lean (0 or 8, checked), so the kernel path and the logical body cannot disagree.
+  The row descriptor and the column descriptor are each normalised by `numleanopencl_layout_read` (the
+  column offsets of `A` relative to the row offset). Bounds: `y`'s layout; `A`'s largest offset (row maximum +
+  column maximum) and `x`'s, only when there is a column. No row: `y`, no OpenCL call. No column: still one
+  launch writing `alpha * 0 + beta * y`. More than 4 row axes: one launch per index of the outer row axes
+  (rows are independent). More than 4 column axes: `A` is copied into a row-major `[rows, cols]` temporary and
+  `x` into a contiguous one (`numleanopencl_layout_copy`, exact; 2 allocations), then the columns are one axis.
+  `y` through `numleanopencl_buffer_unshare` (in place when exclusive and not `A`/`x`); host-view `A`/`x`
+  uploaded to temporaries.
+- **Lean.** `CLScalar.tensorGemvRaw` (`@[extern] unsafe`), `tensorGemvBuf` (`(OpenCL.Spec.tensorGemv …).data`,
+  `implemented_by tensorGemvBufImpl`, which splits `amap`'s strides with `amap.stride.fst`/`.snd` as NumLean's
+  `ArrayType.tensorGemvImpl`), `size_tensorGemvBuf`, `tensorGemvImpl`, the wrapper `CLScalar.tensorGemv`
+  (`@[expose, implemented_by]`, body `OpenCL.Spec.tensorGemv` at `Ks := CLBuffer K`), `tensorGemv_eq` (`rfl`),
+  `toHost_gemvRowDot` and `toHost_tensorGemv` (on the host, the same spec on the host data; from
+  `map_treeReduce` and the data laws).
+- **Counts** (exact in the tests; 0 syncs, 0 bytes down; the same for all four host/pending combinations of
+  `alpha` and `beta`):
+
+  | case | launches | allocations | bytes up |
+  |---|---|---|---|
+  | exclusive `y` | 1 | 0 | 0 |
+  | shared `y` (original unchanged) | 1 | 1 | 0 |
+  | host-view `y` / host-view `A` | 1 | 1 | `yn·e` / `an·e` |
+  | rank-5 rows `(3,2,3,2,2)` without merges (host loop) | 3 | 0 | 0 |
+  | rank-5 columns without merges, `A` 4×(3,2,3,2,2) column-major: pack | 1 + 12 + 3 | 2 | 0 |
+  | no row (`0×7`) | 0 | 0 | 0 |
+  | no column (`5×0`) | 1 | 0 | 0 |
+
+- **Observations** (Intel Iris Xe, `lake test`, 2026-10-23; data `± (1 + k/1000)·2^e`, `e ∈ [-10, 10]`, some
+  `-0`; `alpha = 1.37`, `beta = -0.625`, complex `⟨0.75, -1.25⟩`, `⟨-0.5, 0.375⟩`). All 168 comparisons with the
+  host evaluation of `OpenCL.Spec.tensorGemv (Ks := Buffer K)` (21 shapes/layouts × 4 scalar combinations × 2
+  types: 1×1, 17×33, 5×127, 5×128, 31×4096, 4096×31, 1000×1000, 1×10^6, 10^6×1, row-major and transposed `A`,
+  strided `x`/`y`, rank-2 rows and columns, rank-5 rows and columns, 0×7, 5×0) are **bit-identical** (0
+  mismatches, max 0 ulp; failing tolerance 2 ulp per component). Short rows are bit-identical to NumLean's
+  sequential `ArrayType.tensorGemv` (checked). Long rows within `|gpu − seq| ≤ 2·γ(c+4)·(|α|·W_i + |β|·|y_i|) +
+  (c+4)·(1+|α|)·2^-126` per component (`W_i = Σ_j |A(i,j)||x_j|`, moduli): observed relative differences ≤
+  `6·10^-6` (31×4096), `≤ 5.2·10^-4` (`Float32` 1×10^6, bound factor 0.127), `≤ 10^-6` (1000×1000). Identical
+  bits under the local-size caps 256, 64, 32, 1 (17×33, 31×4096, 1000×1000, both paths) and over 10 runs.
+
 ## Phase 6: End to end, benchmarks, documentation
 
 - The NumLean tensor algebra on GPU tensors, through the normal API only: `x + y`, `x - y`,
