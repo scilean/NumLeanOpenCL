@@ -1883,11 +1883,16 @@ and `View.extract`. `lake build NumLeanOpenCL tests` and `lake test` are green w
     logical body is NumLean's generic one, unless that one's `alpha`/`beta` order cannot be
     matched; then define a GPU spec.
   - Reductions use the fixed tree of rule 5, defined once in Lean and used as the logical body of
-    `tensorSum`, `tensorDot` and the row dots of `tensorGemv` where it applies.
+    `tensorSum`, `tensorDot` and the row dots of `tensorGemv` where it applies. *As built:* `treeReduce 8 6`
+    in `NumLeanOpenCL/Spec/Reduce.lean` (see (a)); GEMV rows below `gemvTreeMinCols = 128` columns are the
+    sequential fold, equal to NumLean's GEMV (see (e)); GEMM's logical body is NumLean's generic one (see (g)).
   - Use the in-place variants when the output argument is exclusive.
 - `tensorScatterAdd`: deterministic in source order per destination, bit for bit equal to the
   ordered NumLean spec. Build the inverse map (CSR by destination, stable in source order) on the
   host from the `LookupMap` table, upload it, then one work item per destination. No atomics.
+  *As built:* the merged `TensorScatterAddOps.tensorScatterAdd` takes affine layouts, not a `LookupMap`,
+  so the CSR is built from the destination layout, with an elementwise fast path when it is provably
+  injective (see (h)).
 - `instance : TensorRingOps (CLBuffer K) (CL K)` and `TensorScatterAddOps` at default priority,
   so they win over NumLean's low-priority generic `ArrayType` instances (`#synth` tests).
 - Tests: every operation against the host evaluation of its logical body within a documented
@@ -2678,6 +2683,18 @@ patterns finds nothing; the build-time audit covers `NumLeanOpenCL.Data.CLBuffer
 `.Scalar`, `.Tensor`, `NumLeanOpenCL.Data.Ring` and `NumLeanOpenCL.Spec` and finds only `propext`,
 `Classical.choice`, `Quot.sound`); determinism checks and tests are green; `lake build NumLeanOpenCL tests` and
 `lake test` pass without new warnings.
+
+**Carried to Phase 6.**
+- Benchmarks: GEMM at 1024³ `Float32` is 24.7 GFLOP/s with tile 16 and no register blocking, about 90× the
+  host GEMM (measured in (g)); record it again with the Phase 6 method, and note register blocking as the
+  known next optimisation if the numbers are wanted higher. The scatter CSR path costs 36–38 ms per call at
+  10⁶ into one destination (host construction dominates); the injective fast path is 0.13 ms.
+- End-to-end checks can rely on `instTensorRingOpsCLBuffer`/`instTensorScatterAddOpsCLBuffer` (class path
+  verified in `RingInstance`/`RingMatrix`); `NUMLEAN_TEST_ONLY=<group> lake test` runs one test group.
+- `README.md` and `NUMLEAN_GAPS.md` must keep: no `LawfulTensorRingOps` instance (float sums are not exact),
+  scatter-add from layouts instead of a `LookupMap`, and which operations pack operands or loop on the host
+  (more than 4 axes after merging; counts in the table above).
+- `ofFn` and `View.extract` are still per-element paths.
 
 ## Phase 6: End to end, benchmarks, documentation
 
