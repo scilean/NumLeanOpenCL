@@ -186,8 +186,12 @@ Each is `O(n)` launches where one or two kernels would do. The same holds for ev
 `Tensor.ofFn fun i => f x[i]`. The README lists `ofFn` as a per-element path to avoid, but NumLean offers no
 vectorized alternative, so `exp`, `abs`, `max`, `sqrt` over a tensor have none.
 
-**Local workaround.** None in the library (the logical bodies stay NumLean's). Applications build the host tensor
-and upload it, or use the operations that are kernels (`+`, `•`, `Axpy.axpy`, `inner`, GEMV/GEMM, `mul`).
+**Local workaround.** The logical bodies stay NumLean's. The backend ships the three measured above as kernels:
+`CLTensor.maxEntry` (2 launches, equal to `Tensor.maxEntry` bit for bit), `CLTensor.logSumExp` (6 launches) and
+`CLTensor.softmax` (5 launches), on `(CL Float32)^[n + 1]` (`NumLeanOpenCL/Data/CLTensor/`). GPU code calls these. The hook
+below is still needed for NumLean's own `Tensor.maxEntry`, `Rounding.logSumExp` and `Rounding.softmax` to route to them, and
+for every other `Tensor.ofFn fun i => f x[i]`, which has no kernel. Otherwise applications build the host tensor and upload
+it, or use the operations that are kernels (`+`, `•`, `Axpy.axpy`, `inner`, GEMV/GEMM, `mul`).
 
 **Suggested API.** A storage-level class with op codes, routed like `TensorType`, so that a backend implements
 it as one kernel and a generic instance as a loop:
@@ -221,6 +225,12 @@ and reductions next to `tensorSum`: `TensorRingOps.tensorMax : Tensor K (Fin n) 
 `ROps.max`), so that `maxEntry`, `sumExp`, `logSumExp` and `softmax` become `tensorMax`, `tensorSum ∘ mapOp .exp`
 and `zipOp .div`, each a constant number of kernels. A closure-taking `Tensor.map (f : K → K)` cannot be a kernel
 (arbitrary Lean code), which is why the hook is a closed set of op codes.
+
+`tensorMax` can be exact: the backend's max tree is order-preserving (adjacent pairs over contiguous chunks, padded with `-∞`),
+and `ROps.max` on `Float32` is associative with identity `-∞`, so the tree equals the sequential `Tensor.maxEntry` bit for bit
+(NaN payloads and signed zeros included; `Spec.tensorMax_eq_maxEntry`). A `tensorMax` method could therefore carry a `Lawful`
+law (`tensorMax xs xmap = Fin.foldl _ (fun m i => ROps.max m xs[xmap i]) …`), unlike `tensorSum`, whose tree differs from the
+sequential fold.
 
 ## Definitions that read a device scalar on the host
 

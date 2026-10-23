@@ -3225,20 +3225,20 @@ NumLean's generic `maxEntry`/`softmax` still cannot route to these functions; th
 
 ### (d) Checklist of this round
 
-- [ ] this review section
-- [ ] `CL K` rename: runtime/scalar/buffer modules
-- [ ] `CL K` rename: tensor/layout modules
-- [ ] `CL K` rename: ring/reduction/GEMM modules
-- [ ] `CL K` rename: tests, benchmarks, examples, docstrings and README
-- [ ] the exception list of (a) recorded under "Settled in the PR #2 review"
+- [x] this review section
+- [x] `CL K` rename: runtime/scalar/buffer modules
+- [x] `CL K` rename: tensor/layout modules
+- [x] `CL K` rename: ring/reduction/GEMM modules
+- [x] `CL K` rename: tests, benchmarks, examples, docstrings and README
+- [x] the exception list of (a) recorded under "Settled in the PR #2 review"
 - [x] the order-preserving max kernel and `CLTensor.maxEntry` with its spec theorem against `Tensor.maxEntry`
 - [x] the `sumExpSub` kernel, `CLTensor.sumExpSub` and `CLTensor.logSumExp`
 - [x] the fused softmax kernel and `CLTensor.softmax`
-- [ ] tests: exact max (NaN payloads, ±0, -∞), tolerance tests for sumExpSub/logSumExp/softmax, and counters
+- [x] tests: exact max (NaN payloads, ±0, -∞), tolerance tests for sumExpSub/logSumExp/softmax, and counters
 - [x] benchmark rows at `n = 10^6, 10^7`
-- [ ] README and `NUMLEAN_GAPS.md` (the `CLTensor.*` note and the `CL K` style)
-- [ ] the audit/`programSource` update for the new kernel sources
-- [ ] the round's closing summary
+- [x] README and `NUMLEAN_GAPS.md` (the `CLTensor.*` note and the `CL K` style)
+- [x] the audit/`programSource` update for the new kernel sources
+- [x] the round's closing summary
 
 ### Settled in the PR #2 review
 
@@ -3567,3 +3567,41 @@ The full proof through the IEEE model went through, with no extra hypothesis and
   device time is 264 µs, so the rest is launch overhead of 6 launches plus the readback); the CPU side is a single thread of NumLean's
   `Float32` code; the CPU `logSumExp`/`softmax` use NumLean's sequential sums, the GPU ones a tree and the device `exp`, so the values
   differ within the tolerances above (the `logSumExp` checksums at 10^7 are 16.2928 and 16.2786).
+
+### Closing summary of the PR #2 review (round 1)
+
+**Style.** `CL K` / `(CL K)^[n]` / `Tensor (CL K) I` replace `KCL` in every signature, statement, binder and docstring of the library,
+tests, benchmark and README (r2–r4). `CL K` elaborated everywhere; `(CL K)^[n]` needs `NumLean.Data.Tensor.Notation`. Remaining `KCL`
+(the exception list, "Final exception list" above): `variable` lines and their continuation binders, instance and test-function
+headers `{KCL : Type} [OpenCLType K KCL]`, the `(KCL := …)` named arguments, the declarations of `OpenCLType`, `CL`, `CLScalar`,
+`CLRingScalar` with their docstrings, the README's `class OpenCLType K KCL`, and the `@[extern] unsafe def …Raw` launchers (an
+`OpenCLType` binder would become an extern argument).
+
+**API added** (namespace `NumLean.CLTensor`, on `(CL Float32)^[n + 1]`, files `NumLeanOpenCL/Data/CLTensor/{MaxEntry,SoftMax}.lean`,
+specs `NumLeanOpenCL/Spec/{OrderedTree,MaxFloat32,SumExp}.lean`, kernels `opencl/rops.cl`, C `c/numleanopencl_rops.c`):
+`maxEntry` (exact: `maxEntry_eq`, equal to `Tensor.maxEntry` bit for bit, via the proved order-preserving tree and the proved
+associativity and `-∞` identity of `Float32` `ROps.max`), `sumExpSub`, `logSumExp`, `softmax` (host-image theorems `toHost_*`,
+documented bounds, tolerance tests).
+
+**Counts** (operands on the device, exclusive `x`; 0 syncs, 0 bytes up/down, asserted): `maxEntry` 2 launches / 2 allocations,
+`sumExpSub` 2 / 2, `logSumExp` 6 / 4, `softmax` 5 / 4 (5 / 5 for a shared `x`). NumLean's generic versions: 999 / 4001 / 6999 launches
+on 1000 elements.
+
+**Tests.** `OrderedTreeSpec` (`#guard`s and a run-time group: tree shape, tree = fold, signed zeros, NaN canonicalization),
+`CLTensorMax` (77 cases, 0 bit mismatches under local-size caps 256/64/7/1 and 10 repeats, raw device NaN bits), `CLTensorSoftMax`
+(`sumExpSub` 32, `logSumExp` 24, `softmax` 15 cases: NaN agreement, tolerances against the spec on the host and against
+`Rounding.*`, determinism, counters), and the audit (9 sources). `lake build NumLeanOpenCL tests` has no new warnings and `lake test`
+exits 0 with no FAILED.
+
+**Benchmarks** (Intel Iris Xe, speedup CPU / GPU wall): `maxEntry` 25× / 15×, `logSumExp` 15× / 40×, `softmax` 45× / 46× at
+`n = 10^6` / `10^7`. The max tree reads 9.4 GB/s at 10^7 against 47.5 GB/s for `tensorSum`.
+
+**Documentation.** README: the API entry with counts, exactness and the routing statement (generic `maxEntry`/`logSumExp`/`softmax`
+stay per-element until the `tensorMax` / op-code `map` hook exists; GPU code calls `CLTensor.*`), the changed per-element row, the
+new test groups and benchmark rows, the style note. `NUMLEAN_GAPS.md`: the hook entry is kept; it now names `CLTensor.*` as the local
+workaround and notes that the order-preserving tree makes a `tensorMax` hook exact, so it could carry a `Lawful` law.
+
+**Left for later** (out of scope, from (c), plus what the work found): GEMM register blocking / local-memory tiling beyond tile 16;
+the zero fill of `matVecMul`/`matMul` (a NumLean API question); an opt-in flag for devices without correctly rounded `/` and `sqrt`;
+a faster order-preserving max tree (coalesced loads; the spec would change with it); a theorem instantiating NumLean's rounding bounds
+for the tree sum of `sumExpSub`; the NumLean hook itself.
