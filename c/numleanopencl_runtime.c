@@ -153,6 +153,25 @@ LEAN_EXPORT lean_obj_res numleanopencl_counters_debug_add(uint32_t idx, uint64_t
 }
 
 // ---------------------------------------------------------------------------------------------
+// Local-size cap (test knob)
+// ---------------------------------------------------------------------------------------------
+
+static _Atomic size_t g_local_size_cap = 0;
+
+size_t numleanopencl_local_size_cap(void) {
+    return atomic_load_explicit(&g_local_size_cap, memory_order_relaxed);
+}
+
+// `NumLean.OpenCL.debugSetLocalSizeCap (n : @& Nat) : IO Unit`: 0 removes the cap. A `Nat` that is not
+// a scalar is an IO error.
+LEAN_EXPORT lean_obj_res numleanopencl_debug_set_local_size_cap(b_lean_obj_arg n, lean_obj_arg world) {
+    (void)world;
+    if (!lean_is_scalar(n)) return numleanopencl_io_error_msg("debugSetLocalSizeCap: the cap is too large");
+    atomic_store_explicit(&g_local_size_cap, lean_unbox(n), memory_order_relaxed);
+    return lean_io_result_mk_ok(lean_box(0));
+}
+
+// ---------------------------------------------------------------------------------------------
 // Device enumeration and selection
 // ---------------------------------------------------------------------------------------------
 

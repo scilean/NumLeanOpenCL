@@ -18,6 +18,7 @@ import OpenCLTests.TensorTypeMatrix
 import OpenCLTests.TensorTypeCounts
 import OpenCLTests.ReduceSpec
 import OpenCLTests.RingElementwise
+import OpenCLTests.RingReduce
 import OpenCLTests.Audit
 
 open NumLean
@@ -60,4 +61,5 @@ def main (args : List String) : IO UInt32 := do
   let ok₁₆ ← runGroup "TensorTypeCounts" OpenCLTests.TensorTypeCounts.run
   let ok₁₇ ← runGroup "ReduceSpec" OpenCLTests.ReduceSpec.run
   let ok₁₈ ← runGroup "RingElementwise" OpenCLTests.RingElementwise.run
-  return if ok₁ && ok₂ && ok₃ && ok₄ && ok₅ && ok₆ && ok₇ && ok₈ && ok₉ && ok₁₀ && ok₁₁ && ok₁₂ && ok₁₃ && ok₁₄ && ok₁₅ && ok₁₆ && ok₁₇ && ok₁₈ then 0 else 1
+  let ok₁₉ ← runGroup "RingReduce" OpenCLTests.RingReduce.run
+  return if ok₁ && ok₂ && ok₃ && ok₄ && ok₅ && ok₆ && ok₇ && ok₈ && ok₉ && ok₁₀ && ok₁₁ && ok₁₂ && ok₁₃ && ok₁₄ && ok₁₅ && ok₁₆ && ok₁₇ && ok₁₈ && ok₁₉ then 0 else 1

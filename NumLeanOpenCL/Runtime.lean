@@ -94,4 +94,10 @@ opaque buildProgram (name options : @& String) : IO Unit
 @[extern "numleanopencl_program_builds_get"]
 opaque programBuilds : IO Nat
 
+/-- Test knob: caps the local (work-group) size of the ring and reduction kernels at `n` (0 removes the
+cap). The results must not depend on it (plan rule 5); the tests run the reductions under several caps
+and compare the bits. Process-wide, not reset by `resetCounters`. -/
+@[extern "numleanopencl_debug_set_local_size_cap"]
+opaque debugSetLocalSizeCap (n : @& Nat) : IO Unit
+
 end NumLean.OpenCL

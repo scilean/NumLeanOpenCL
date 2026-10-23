@@ -173,3 +173,17 @@ cl_int numleanopencl_launch(numleanopencl_kernel* k, cl_uint nargs, const numlea
     if (e == CL_SUCCESS) numleanopencl_count_kernel_launch();
     return e;
 }
+
+size_t numleanopencl_local_size(numleanopencl_kernel* k, size_t want) {
+    const numleanopencl_runtime* rt = numleanopencl_rt();
+    size_t lsz = want;
+    if (rt && rt->max_work_group_size < lsz) lsz = rt->max_work_group_size;
+    size_t kmax = 0;
+    if (clGetKernelWorkGroupInfo(k->kernel, rt ? rt->device : NULL, CL_KERNEL_WORK_GROUP_SIZE, sizeof kmax, &kmax,
+                                 NULL) == CL_SUCCESS &&
+        kmax > 0 && kmax < lsz)
+        lsz = kmax;
+    size_t cap = numleanopencl_local_size_cap();
+    if (cap > 0 && cap < lsz) lsz = cap;
+    return lsz > 0 ? lsz : 1;
+}

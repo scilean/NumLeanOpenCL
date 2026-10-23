@@ -122,6 +122,15 @@ typedef struct {
 cl_int numleanopencl_launch(numleanopencl_kernel* k, cl_uint nargs, const numleanopencl_arg* args,
                             cl_uint work_dim, const size_t* global, const size_t* local);
 
+// The local size for a launch of `k` that wants `want` work items per work-group: `min(want, the
+// device's maximal work-group size, the kernel's CL_KERNEL_WORK_GROUP_SIZE, the test cap)`, at least 1.
+// Kernels that use it must not depend on the local size for their result (plan rule 5).
+size_t numleanopencl_local_size(numleanopencl_kernel* k, size_t want);
+
+// The test knob `OpenCL.debugSetLocalSizeCap` (`c/numleanopencl_runtime.c`): 0 means no cap. The ring
+// and reduction kernels honour it.
+size_t numleanopencl_local_size_cap(void);
+
 // ---------------------------------------------------------------------------------------------
 // Buffers (plan rule 1): `CLBuffer K` at run time.
 // ---------------------------------------------------------------------------------------------
@@ -273,6 +282,10 @@ cl_int numleanopencl_layout_swap(const numleanopencl_layout* L, size_t eb, cl_me
 // The scalar kinds of the ring program: the values of `CLRingScalar.kind` in Lean.
 #define NUMLEANOPENCL_RING_FLOAT32 0u
 #define NUMLEANOPENCL_RING_COMPLEX32 1u
+// The reduction tree (`opencl/reduce.cl`): `log₂` of the lanes per group and of the groups. Must equal
+// `NumLean.OpenCL.Spec.reduceLog2Lanes` / `reduceLog2Groups` and LOG2_LANES / LOG2_GROUPS in reduce.cl.
+#define NUMLEANOPENCL_REDUCE_LOG2_LANES 8
+#define NUMLEANOPENCL_REDUCE_LOG2_GROUPS 6
 // The most by-value arguments after the layout arguments of a ring kernel.
 #define NUMLEANOPENCL_RING_MAX_EXTRA 12
 
@@ -281,12 +294,14 @@ cl_int numleanopencl_layout_swap(const numleanopencl_layout* L, size_t eb, cl_me
 const char* numleanopencl_ring_options(uint32_t kind, size_t* eb);
 
 // Launches the ring kernel `k` once per index of the outer axes of the descriptor `L` (`total > 0`;
-// all asynchronous, global size the inner element count, local size NULL), with the arguments
+// all asynchronous, global size the inner element count, local size NULL unless capped), with the arguments
 // `(mems[0], off_0, …, mems[nl-1], off_{nl-1}, inner, rank, ext, str_0, …, str_{nl-1}, extra…)`:
 // layout `l` walks the buffer `mems[l]` (offsets and `inner` as `ulong`, `rank` as `uint`, extents and
 // strides as `ulong4`, unused axes extent 1 and stride 0), then `n_extra <=
 // NUMLEANOPENCL_RING_MAX_EXTRA` by-value arguments (e.g. the scalar triple of
-// `numleanopencl_scalar_set_args`). Returns the OpenCL error code.
+// `numleanopencl_scalar_set_args`). With the test cap `numleanopencl_local_size_cap` set, the local size
+// is `numleanopencl_local_size(k, cap)` and the global size is rounded up to a multiple of it (the
+// kernels skip the work items beyond `total`). Returns the OpenCL error code.
 cl_int numleanopencl_ring_launch(const numleanopencl_layout* L, numleanopencl_kernel* k, const cl_mem* mems,
                                  const numleanopencl_arg* extra, cl_uint n_extra);
 

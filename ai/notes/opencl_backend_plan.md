@@ -2119,6 +2119,81 @@ The pattern of (b), two more operations in `opencl/ring.cl`, `c/numleanopencl_ri
   `Buffer K` (0 mismatches, max 0 ulp; failing tolerance 2 ulp per component). 10 runs on fresh exclusive operands
   give identical bits in every case.
 
+#### (d) `tensorSum` and `tensorDot`: the two-stage tree reductions (2026-10-23)
+
+`opencl/reduce.cl`, the externs in `c/numleanopencl_ring.c`, Lean `NumLeanOpenCL/Data/Ring/Reduce.lean`,
+tests `Tests/OpenCLTests/RingReduce.lean` (group `RingReduce`). Logical bodies: `OpenCL.Spec.tensorSum` /
+`OpenCL.Spec.tensorDot` of (a) at `Ks := CLBuffer K` (`CLScalar.tensorSum_eq`, `tensorDot_eq`, `rfl`).
+
+- **Kernel mapping of the tree** (`L = 256`, `G = 64`, `P = 16384`; literals `LOG2_LANES 8`, `LOG2_GROUPS 6`
+  in `reduce.cl` and `NUMLEANOPENCL_REDUCE_LOG2_*` in the header, equal to `reduceLog2Lanes`/`reduceLog2Groups`):
+  - stage 1, `reduce_sum_stage1(x, xoff, total, rank, ext, xstr, partials)` and
+    `reduce_dot_stage1(x, xoff, y, yoff, total, rank, ext, xstr, ystr, partials)` (the ring argument order of (b)
+    plus the partials), `G` work-groups: virtual lane `v` of group `g` is lane `p = g·L + v` and computes
+    `acc = 0; acc = acc + f(i)` for `i = p, p + P, …` below `total` (`laneSum`), `f(i) = x[xmap i]` or
+    `star x[xmap i] * y[ymap i]` (complex: `s_star` then `s_mul`, one float operation per statement), `i` the
+    row-major index of the shape split by `layout_offsets` (at most `MAX_RANK` axes). The `L` lane values go to
+    `__local T buf[L]`; `halving_tree`: `for s = L/2 … 1: buf[v] = buf[v] + buf[v + s]` for `v < s`, a barrier
+    before each level (and after the last), gives the group sum (`groupSum`), written by work item 0 to
+    `partials[g]`;
+  - stage 2, `reduce_stage2(partials, out)`, one work-group: the same `halving_tree` over the `G` partials
+    (`treeReduce`), `out[0] = buf[0]`;
+  - **independent of the work-group size**: the local size is `numleanopencl_local_size(k, want)` = `min(want,
+    CL_DEVICE_MAX_WORK_GROUP_SIZE, CL_KERNEL_WORK_GROUP_SIZE, the test cap)` with `want = L` (stage 1) or `G`
+    (stage 2); a work item takes the virtual lanes `v = lid, lid + lsz, …` in every loop (lane sums and each
+    level of the halving tree), so what is added to what depends only on lane numbers. Every work item runs the
+    same number of barriers. No atomics; the two stages are two launches of the in-order queue.
+- **Test knob** `OpenCL.debugSetLocalSizeCap (n : @& Nat) : IO Unit` (`numleanopencl_debug_set_local_size_cap`,
+  0 = no cap, process-wide). The reductions honour it through `numleanopencl_local_size`; the elementwise ring
+  launcher too: with a cap set it passes an explicit local size `numleanopencl_local_size(k, cap)` and rounds the
+  global size up to a multiple (the kernels skip `g >= total`); without one the local size stays NULL.
+- **Externs** `numleanopencl_ring_sum(n, inst, dflt, kind, xs, extents, off, strides)` and
+  `numleanopencl_ring_dot(n, inst, dflt, kind, xs, ys, extents, xOff, xStrides, yOff, yStrides)` (all borrowed),
+  sharing `reduce_run`: the result is a **pending** scalar (a one-element buffer object). `N = 0`: the host scalar
+  `+0` (the spec value: every lane is `0` and `0 + 0 = +0`), no OpenCL call. Every program is built before
+  any allocation. A host-view operand is uploaded to a temporary. More than `MAX_RANK` axes after merging: each
+  operand is first packed into a contiguous row-major temporary with `numleanopencl_layout_copy` (exact data
+  movement; the reduction then runs on rank 1, stride 1). The partials (`G` elements) and packs are released
+  right after the enqueue.
+- **Lean.** `CLScalar.tensorSumRaw`/`tensorDotRaw` are `@[extern] unsafe def`s returning `KCL` with a borrowed
+  `[_dflt : @& Inhabited KCL]` and the body `default`; `tensorSumImpl`/`tensorDotImpl` supply `⟨0⟩`. Generated C
+  (scratch `/tmp/ring_probe/Probe5.lean`, `lake env lean --stdin -c`): the instance is a single-field structure,
+  so it is passed as its value, a closed term `numleanopencl_float32_to_device(0)` (resp. complex) built once
+  (`lean_obj_once`); the C side ignores it. `CLScalar.tensorSum x (Layout.id h(n))` on `(CL Float32)^[n]` is the
+  descriptor building and one `numleanopencl_ring_sum(4, inst, zero, 0, x, extents, off, strides)`;
+  `tensorScal (tensorSum x) y` is that call followed by the `tensorScalImpl` call with the pending result as
+  the borrowed `a` (released afterwards): no sync between them, no per-element loop. The wrappers are
+  `@[expose, implemented_by]` (so `tensorSum_eq := rfl` across modules). Refinement: `CLScalar.atLayout_toHost`,
+  `toHost_tensorSum` / `toHost_tensorDot` (the host value is `OpenCL.Spec.tensorSum (Ks := Buffer K)` /
+  `tensorDot` of the `Tensor.toHost` data, from `OpenCL.Spec.map_tensorSum`/`map_tensorDot` and the data laws).
+  The class fields of `CLRingScalar` take `(n := e)` (the element size is not determined by their types).
+- **Counts** (exact in the tests; 0 syncs, 0 bytes down everywhere):
+
+  | case | launches | allocations | bytes up |
+  |---|---|---|---|
+  | `tensorSum`/`tensorDot`, device operands | 2 | 2 (partials, result) | 0 |
+  | host-view `x` | 2 | 3 | `n·e` |
+  | rank-5 layouts that do not merge (`(3,2,3,2,2)`): sum, one pack | 2 + 3 | 3 | 0 |
+  | same, dot, two packs | 2 + 6 | 4 | 0 |
+  | empty shape (result `+0`, host scalar) | 0 | 0 | 0 |
+  | `tensorScal (tensorSum x) y`, `y` exclusive, before readback | 3 | 2 | 0 |
+  | reading `y` back (`Tensor.toHost`) | 0 | 0 | 0 (1 sync, `n·e` bytes down) |
+
+- **Observations** (Intel Iris Xe, `lake test`, 2026-10-23). Data: mixed signs and magnitudes `± (1 +
+  k/1000)·2^e`, `e ∈ [-10, 10]`, some `-0`. All 46 comparisons with the host evaluation of the spec (`Float32`
+  and `Complex32`; contiguous `n = 0, 1, 31, 4096, 10^6`, strided, transposed 5×7 and 1000×1000, broadcast
+  `x`, empty 2-D, rank-5 pack; plus `tensorScal (tensorSum x) y`) are **bit-identical** (0 mismatches, max 0
+  ulp; failing tolerance 2 ulp per component). The bits are identical under the local-size caps 256, 64, 32 and
+  1 (at `n = 10^6` and on the transposed 5×7 layout) and over 10 runs; `tensorScal` under a cap of 7 (global size
+  rounded up) equals the uncapped result. Sanity check against NumLean's sequential `ArrayType.tensorSum`/
+  `tensorDot` on `Buffer K`: tolerance per component `|gpu − seq| ≤ 2·γ(N+2)·W + (N+2)·2^-126` (`γ(k) =
+  ku/(1-ku)`, `u = 2^-24`; `W = Σ|xᵢ|` component-wise for the sum, `Σ|xᵢ||yᵢ|` for the dot): observed
+  `|gpu − seq|/W ≤ 4·10^-5` (sum, `10^6`), `≤ 1.5·10^-4` (complex dot, `10^6`), 0 for `n ≤ 31`, against bound
+  factors `0.127` at `10^6`. The complex dot conjugates the left operand (`star ⟨1,2⟩ * ⟨3,4⟩ = ⟨11,-2⟩`).
+  **Timing** at `10^6` `Float32` (median of five, programs built): `tensorSum` + readback 1.9 ms, `tensorDot` +
+  readback 2.2 ms; the host evaluation of `OpenCL.Spec.tensorSum (Ks := Buffer Float32)` through the generic
+  test closure 1370 ms (195 ms in the specialised path of (a)).
+
 ## Phase 6: End to end, benchmarks, documentation
 
 - The NumLean tensor algebra on GPU tensors, through the normal API only: `x + y`, `x - y`,
