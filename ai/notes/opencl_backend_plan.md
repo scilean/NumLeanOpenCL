@@ -1548,6 +1548,55 @@ strict audit covers it).
   merge fails "rank 5 merged" (3 launches instead of 1); dropping the outermost source stride in the
   kernel fails "contiguous" on the data.
 
+#### (b) `CLBuffer.copySliceSelf` and `swapSliceSelf`: one parallel pass, no temporary (2026-10-23)
+
+Kernels `copy_layout` (with one `cl_mem` as source and destination) and the new `swap_layout(data, off,
+off2, total, rank, ext, str, str2)` in `opencl/layout.cl`, the shared index split `layout_offsets`;
+C `numleanopencl_buffer_copy_slice_self` / `numleanopencl_buffer_swap_slice_self` in
+`c/numleanopencl_layout.c` (both layouts normalised together by `numleanopencl_layout_read`, the host loop
+above `MAX_RANK` as for `copySlice`, a common `layout_launch`); Lean `CLBuffer.copySliceSelf` (`data`,
+`srcMap dstMap`, `hdst`, `h : Disjoint srcMap.range dstMap.range`, `hsize`) and `CLBuffer.swapSliceSelf`
+(`data`, `map map'`, `hmap`, `hmap'`, `h`, `hsize`), `@[implemented_by]` the unsafe `copySliceSelfImpl` /
+`swapSliceSelfImpl`, which call the `@[extern] unsafe def` `copySliceSelfRaw` / `swapSliceSelfRaw`.
+Logical bodies `ofBuffer (Buffer.ofArray (Vector.copySliceSelf …).toArray)` and `… Vector.swapSliceSelf …`;
+laws `size_copySliceSelf`, `size_swapSliceSelf`, `toArray_toBuffer_copySliceSelf`,
+`toArray_toBuffer_swapSliceSelf` (all `simp [def]`).
+
+- **Why no temporary buffer.** NumLean's spec reads only the *original* data:
+  `Vector.copySliceSelf data srcMap dstMap hdst h = Layout.map₂ dstMap srcMap data fun _ _ src => src`, and
+  `Vector.swapSliceSelf data map map' … = let data' := Layout.map₂ map' map data (fun _ _ y => y);
+  Layout.map₂ map map' data' (fun i _ _ => data[map' i])`, whose second step reads `data` (not `data'`) at
+  `map' i`. Their simp lemmas `getElem_copySliceSelf` and `getElem_swapSliceSelf` give the result at every
+  flat index `j`: for `copySliceSelf`, `data[srcMap (dstMap⁻¹ j)]` if `j ∈ dstMap.rangeNat`, else `data[j]`; for
+  `swapSliceSelf`, `data[map' (map⁻¹ j)]` if `j ∈ map.rangeNat`, else `data[map (map'⁻¹ j)]` if
+  `j ∈ map'.rangeNat`, else `data[j]`. So an index `i` of the shape writes, and only writes, to the flat
+  indices `dstMap i` (copy) or `map i` and `map' i` (swap), and every value written is an original `data`
+  value. The hypotheses make these writes collision free and invisible to the reads: `dstMap` injective means
+  two work items never write the same element; `Disjoint srcMap.range dstMap.range` means no element
+  that one work item reads (`srcMap i'`) is written by any work item (`dstMap i`). For the swap, `map`
+  and `map'` are injective with disjoint ranges, so the `2·total` elements `map i`, `map' i` are all
+  different: the elements a work item reads and writes are touched by no other work item. A source layout
+  may be non-injective (a broadcast): only reads repeat. Hence one pass in any order of the work items,
+  each reading its elements from the original data, equals the spec: no element is read after being
+  written, and no copy of `data` is needed. `swap_layout` reads both elements before writing either, which
+  is what a single work item needs. The result does not depend on the work-group size or the schedule.
+- **Ownership** (`data` is owned, no second buffer): an exclusive device buffer is written in place (1
+  launch, 0 allocations, 0 syncs, for rank at most 4 after merging); a shared one is copied on the device
+  first (`numleanopencl_buffer_unshare`, 1 allocation, the original intact); a host-view `data` is uploaded
+  (1 allocation, `m * n` bytes up). An empty shape (a zero extent) makes no OpenCL call and returns `data`.
+  Both layouts must stay below the element count (internal panic otherwise); injectivity and disjointness
+  are trusted from the Lean proofs.
+- **Tests** (`OpenCLTests.TensorTypeKernels`, `runSelfAll` on `Float32` with ±0, ±∞, NaN, a subnormal and
+  `UInt8`): interleaved ranges (the even and odd elements of a buffer, `(id.pair (point h(2) c)).linearize`,
+  disjoint by `disjoint_range_pair_right`, `disjoint_range_point`, `disjoint_range_linearize`; also columns
+  0 and 2 of an 8×3 matrix, stride 3), two blocks, adjacent blocks, rows 0 and 3 of a 4×6 matrix
+  (`disjoint_range_pair_left`), an empty shape and a broadcast source row for `copySliceSelf`. Each case
+  runs `copySliceSelf`, `swapSliceSelf` and the reversed `copySliceSelf` against the host
+  `TensorType.copySliceSelf`/`swapSliceSelf` on `Buffer K`, bit for bit, with exact counters for exclusive,
+  shared and host-view `data` (1 launch; plus 1 allocation; plus 1 allocation and `m * n` bytes up; empty:
+  all zeros). Mutation check (done, reverted): dropping the second write of `swap_layout` fails
+  "Float32 interleaved swap".
+
 ## Phase 5: `TensorRingOps` and `TensorScatterAddOps` kernels
 
 - Kernels for `tensorSum`, `tensorAxpy`, `tensorAxpySelf`, `tensorScal`, `tensorDot` (sesquilinear,

@@ -259,6 +259,12 @@ size_t numleanopencl_layout_launches(const numleanopencl_layout* L);
 cl_int numleanopencl_layout_copy(const numleanopencl_layout* L, size_t eb, cl_mem src, cl_mem dst,
                                  char* err, size_t errlen);
 
+// Exchanges `data[L(0)]` and `data[L(1)]` for a two-layout descriptor with `total > 0` whose layouts
+// are injective with disjoint ranges: launches `swap_layout` of `opencl/layout.cl` like
+// `numleanopencl_layout_copy`, one pass, no temporary. Returns the OpenCL error code.
+cl_int numleanopencl_layout_swap(const numleanopencl_layout* L, size_t eb, cl_mem data, char* err,
+                                 size_t errlen);
+
 // ---------------------------------------------------------------------------------------------
 // Device scalars (`NumLeanOpenCL/Data/Scalar/Basic.lean`): `CLFloat32`, `CLComplex32` at run time.
 // ---------------------------------------------------------------------------------------------
