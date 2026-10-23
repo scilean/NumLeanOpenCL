@@ -104,3 +104,11 @@ lean_exe powerIteration where
   root := `Examples.PowerIteration
   moreLinkLibs := #[libNumLeanOpenCLNative]
   moreLinkArgs := numLeanNativeLinkArgs
+
+/-- The benchmark (`Benchmarks/OpenCLBenchmark.lean`): `lake exe openclBenchmark [--quick]`. NumLean's own
+benchmark executables also have `Benchmarks.*` roots, but they are executables, not libraries, so the
+module path `Benchmarks.OpenCLBenchmark` resolves into this package. -/
+lean_exe openclBenchmark where
+  root := `Benchmarks.OpenCLBenchmark
+  moreLinkLibs := #[libNumLeanOpenCLNative]
+  moreLinkArgs := numLeanNativeLinkArgs

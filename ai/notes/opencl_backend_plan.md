@@ -2935,3 +2935,78 @@ time is positive (observed on the Iris Xe: 11, 19, 31 and 21 µs), the take is e
 with no counters, and the results equal the host evaluation (`Axpy.axpy` bit for bit, `inner` within the Phase 5 bound). The
 main process checks that after `init` `profilingEnabled` is false, `enableProfiling` is an IO error, `deviceInfo` says
 `queue profiling: off`, a launch with profiling off records nothing (`takeKernelTimes` is `#[]`, no sync), and runs the child.
+
+#### (e) Benchmark method (2026-10-23)
+
+`Benchmarks/OpenCLBenchmark.lean`, `lean_exe openclBenchmark` in `lakefile.lean` (root `Benchmarks.OpenCLBenchmark`, link
+settings of `tests`). NumLean's own benchmark executables also have `Benchmarks.*` roots, but NumLean's lakefile has no
+`lean_lib` for that prefix (they are executables), so the module path resolves into this package and no distinct prefix is
+needed. `lake exe openclBenchmark [--quick]`; `main` calls `OpenCL.enableProfiling` first and exits 1 if one of the harness
+checks below fails. `--quick` runs the smallest size of each row (about 2 s); the full run takes about 3 minutes.
+
+**Rows**, NumLean's normal API on both sides (`(CL Float32)^[…]` against `Float32^[…]`):
+
+| row | expression | sizes | threaded on |
+|---|---|---|---|
+| axpy | `Axpy.axpy a x y` | `n = 4096, 10^6, 10^7` | `y` (exclusive, in place) |
+| dot | `inner (CL Float32) x y` / `inner Float32 x y` | `n = 4096, 10^6, 10^7` | none (a pending scalar; the host side threads `t*0 + dot + 1`) |
+| gemv | `Tensor.matVecMul A x` | `A` square `m × m`, `m = 64, 1000, 3162` | `x` |
+| gemm | `Tensor.matMul A Z` | `m = 256, 1024, 2048` | `Z` |
+
+**Interpretation of `n` for gemv:** `n` is the number of matrix elements, so `A` is square, `m = 64, 1000, 3162`, i.e.
+`n = m² = 4096, 10^6, 9 998 244`. `A` is the Householder reflection `I − 2vvᵀ`, `v_i = ±1/√m` (as in NumLean's
+`TensorOpsBenchmark`), so the threaded vector/matrix keeps its norm. Constants come from a run-time `1.0`
+(`runtimeOne`), the step functions depend on the threaded state, and every GPU readback goes through `inside` (an `IO.Ref`),
+so nothing is a closed term or moved out of the timed region.
+
+**Method.**
+- *Timer*: `IO.monoNanosNow`; all times are µs per repetition. Inputs are built on the host and uploaded once with
+  `Tensor.ofHost`, outside the timed regions.
+- *CPU*: one untimed repetition, then `trials` trials of `reps` repetitions (the output of one is the input of the next);
+  median and minimum over the trials. CPU repetitions/trials: axpy and dot 20000/7, 20/7, 3/7; gemv 5000/7, 20/7, 2/7; gemm
+  1/5 at 256, 1/3 at 1024, 1/1 at 2048.
+- *GPU wall*: one untimed repetition and readback (builds the kernels, first touch), then 7 trials (5 for gemm 1024 and 2048;
+  3 in `--quick`) of `reps` repetitions (axpy, dot, gemv: 2000, 200, 20; gemm 50, 5, 2) enqueued back to back and ended by the
+  readback of the result (`Tensor.toHost`, resp. `OpenCLType.toHost` of the pending scalar), which is part of the timed region
+  and the only sync. Time = (loop + readback)/`reps`. Each trial is run inside `OpenCL.withCounters` and asserts `hostSyncs = 1`
+  and `bytesUp = 0`, so the loop has no hidden sync or upload.
+- *GPU device*: before a trial `takeKernelTimes` clears the event list, after it `takeKernelTimes` returns the launches and
+  the summed `END − START` per kernel name; per repetition = sum/`reps`. The table shows the breakdown of the median-wall
+  trial, and the launches of the profile must equal the `kernelLaunches` counter of the trial (checked), which must be a
+  multiple of `reps`. Device time is the sum of kernel execution times only: copies, uploads and the readback are not in it,
+  nor is the time between kernels; the wall time is therefore at least the device time plus launch overhead plus the
+  readback. Profiling adds an event per launch (timer resolution 52 ns on this device), so the wall times are those of a
+  profiling queue.
+- *GFLOP/s* of gemm: `2m³/t` from the CPU wall, the GPU wall and the GPU device time. *Speedup* = CPU median / GPU wall median.
+- *Checksums*: sum of the final result on both sides, must agree to 1%. For dot at `n = 10^7` they differ by 0.95%: NumLean's
+  host dot is a sequential `Float32` fold whose rounding error is that large, the device tree is more accurate.
+
+**Numbers** (2026-10-23, Intel Core i7-1280P host, Intel Iris Xe Graphics via OpenCL 3.0 NEO, `lake exe openclBenchmark`,
+one full run; µs per repetition, median over the trials):
+
+| row | n | CPU | GPU wall | GPU device | speedup | device breakdown |
+|---|---|---|---|---|---|---|
+| axpy | 4096 | 5.2 | 38.8 | 10.3 | 0.13× | `ring_axpy` 10.3 |
+| axpy | 10⁶ | 1322 | 93.5 | 67.4 | 14.1× | `ring_axpy` 67.4 |
+| axpy | 10⁷ | 12303 | 2288 | 1742 | 5.4× | `ring_axpy` 1742 |
+| dot | 4096 | 5.6 | 290 | 55.5 | 0.02× | `reduce_dot_stage1` 31.3, `reduce_stage2` 24.1 |
+| dot | 10⁶ | 1444 | 611 | 505 | 2.4× | stage1 483, stage2 22.3 |
+| dot | 10⁷ | 14477 | 1691 | 1612 | 8.6× | stage1 1605, stage2 6.3 |
+| gemv | 64² | 4.7 | 180 | 55.7 | 0.03× | `fill` 3.1, `gemv_short` 52.6 |
+| gemv | 1000² | 1374 | 167.5 | 108 | 8.2× | `fill` 3.2, `gemv_long` 105.0 |
+| gemv | 3162² | 13934 | 665 | 616 | 21× | `fill` 3.0, `gemv_long` 612.9 |
+| gemm | 256 | 26349 | 307 | 261 | 86× | `fill` 4.5, `gemm_tiled` 256.7 |
+| gemm | 1024 | 7 418 413 | 14850 | 14043 | 500× | `fill` 40.9, `gemm_tiled` 14002 |
+| gemm | 2048 | 68 348 104 | 118337 | 113513 | 578× | `fill` 171.5, `gemm_tiled` 113342 |
+
+GEMM GFLOP/s: 256: CPU 1.3, GPU wall 109, GPU device 128.5; 1024: CPU 0.3, wall 144.6, device 152.9; 2048: CPU 0.3, wall
+145.2, device 151.3. GEMM at 1024 beats the CPU path by 500×. Small sizes are launch-bound: at `n = 4096` the GPU is 8–50×
+slower than the CPU because of the fixed cost of a launch plus the readback (axpy: 10 µs of kernel in 39 µs of wall time;
+dot has two launches and two allocations per call). The zero fill of `matVecMul`/`matMul` is negligible (3–4 µs for gemv, up to 170 µs for gemm 2048: 0.04–1.7% of
+the GEMM).
+
+**Observation on GEMM speed.** The sustained 150 GFLOP/s here is about six times the 24.7 GFLOP/s recorded in Phase 5 (g).
+The same kernel in `--quick` mode (256³, 5 repetitions, 3 trials, cold) gives 22–27 GFLOP/s, against 128 GFLOP/s in the full
+run (50 repetitions after warm-up), so the integrated GPU is clearly clock-gated for the first few hundred milliseconds of
+load: a short measurement sees a low clock. The Phase 5 figure was a short single measurement; the numbers above are after
+warm-up and are the sustained ones. They are one run on one machine; the variance between runs was not measured.
