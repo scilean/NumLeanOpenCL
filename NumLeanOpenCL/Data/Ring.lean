@@ -8,3 +8,4 @@ public import NumLeanOpenCL.Data.Ring.Gemm
 public import NumLeanOpenCL.Data.Ring.Scatter
 public import NumLeanOpenCL.Data.Ring.Instances
 public import NumLeanOpenCL.Data.Ring.Laws
+public import NumLeanOpenCL.Data.Ring.LawsReduce

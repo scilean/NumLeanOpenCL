@@ -1932,10 +1932,10 @@ every reduction kernel of this phase. Tests: `OpenCLTests.ReduceSpec` (`#guard`s
   φ a + φ b`; `map_tensorSum` and `map_tensorDot` (`φ` also multiplicative and `star`-preserving; the
   relation between the two tensors is stated on the entries, `entryAt xs' xmap' j = φ (entryAt xs xmap j)`,
   a statement about `Tensor` element maps can be built on it later).
-  *Not yet proved* (needed when a kernel instance wants NumLean's order for one lane): that
-  `entryAt` in order `j = 0, 1, …` is the enumeration `NumLean.entries (0...shape)` that
-  `ArrayType.tensorSum_eq_foldl` folds over (NumLean has the unordered `FinHTuple.sum_map_entries_ofEntry`
-  only). The kernels do not depend on it.
+  **Proved in phase-5/s12** (see (k)): `entryAt` in order `j = 0, 1, …` is the enumeration `NumLean.entries
+  (0...shape)` that `ArrayType.tensorSum_eq_foldl` folds over (`entries_zeroRange_map_ofEntry`,
+  `foldl_entries_zeroRange` in `Spec/Reduce.lean`; NumLean has only the unordered
+  `FinHTuple.sum_map_entries_ofEntry`). The kernels do not depend on it.
 - **The tree is a permutation and reassociation of the sum** (rule 5; `NumLeanOpenCL/Spec/ReduceSum.lean`,
   phase-5/s2). Over an `AddCommMonoid` (whose `Add`/`Zero` are the ones the spec uses):
   `treeReduce_eq_sum : treeReduce lgL lgG N f = ∑ i, f i` for all `lgL lgG N`, and `treeSum_eq_sum`. The
@@ -2504,6 +2504,32 @@ when the update does: `φ (f i x) = g i (φ x)`; `map₂` needs the injective, d
 through NumLean's `get_tensorScatterAdd`, commutes with a map preserving `+`; an induction over the fold list).
 `example`s at `Float32` (`CLFloat32`) and `Complex32` (`CLComplex32`) instantiate the six statements above (one `example` for
 each type, 12 in all). The build-time audit (`ringTarget`) covers the module: only `propext`, `Classical.choice`, `Quot.sound`.
+
+#### (k) Host-image laws for the reductions, GEMV and GEMM; short-row GEMV is NumLean's GEMV (2026-10-23)
+
+`NumLeanOpenCL/Data/Ring/LawsReduce.lean` (imported by the `Data/Ring.lean` aggregator) and a new section of
+`NumLeanOpenCL/Spec/Reduce.lean`. Everything is about the logical bodies; nothing about floats.
+
+| law | where | statement |
+|---|---|---|
+| `CLScalar.toHost_tensorSum` | `Ring/Reduce.lean` (s5) | `toHost (tensorSum xs xmap) = OpenCL.Spec.tensorSum (Ks := Buffer K) (Tensor.toHost xs) xmap` (from `map_tensorSum`, i.e. `map_treeReduce`, and `CLRingScalar.toHost_zero`/`toHost_add`) |
+| `CLScalar.toHost_tensorDot` | `Ring/Reduce.lean` (s5) | the same for `tensorDot` (`map_tensorDot`, with `toHost_mul` and `toHost_star`) |
+| `CLScalar.toHost_tensorGemv` | `Ring/Gemv.lean` (s6) | `Tensor.toHost (tensorGemv …) = OpenCL.Spec.tensorGemv (Ks := Buffer K) (toHost alpha) (toHost beta) …` (via `toHost_gemvRowDot`, `map_treeReduce`) |
+| `CLScalar.toHost_tensorGemm` | `Ring/LawsReduce.lean` | `Tensor.toHost (tensorGemm …) = ArrayType.tensorGemm (Ks := Buffer K) (toHost alpha) (toHost beta) …` |
+| `Vector.map_tensorGemm` | `Ring/LawsReduce.lean` | `Vector.tensorGemm` commutes with any `φ` preserving `0`, `+`, `*` (`Fold.fold` → `List.foldl` by `LawfulFold.fold_eq_foldl`, then `Vector.map_list_foldl`; per output through `Layout.map_vector_map` of (j)) |
+| `OpenCL.Spec.tensorGemv_eq_of_lt` | `Ring/LawsReduce.lean` | `cols.numel < gemvTreeMinCols → OpenCL.Spec.tensorGemv … = ArrayType.tensorGemv …`, in every storage (`gemvRowDot_eq_fold_of_lt`: one lane is `treeReduce_zero_zero`, and the order lemma below) |
+| `OpenCL.Spec.entries_zeroRange_map_val`, `entries_zeroRange_map_ofEntry` | `Spec/Reduce.lean` | `(NumLean.entries (0...ns)).map ofEntry = List.ofFn (FinHTuple.equivFin ns).symm`: NumLean's range enumeration is the row-major `fromFin` order (induction on the profile: `rcoNativeEntries_zero_nat_map_val` for a leaf, `List.ofFn_mul` and `finProdFinEquiv` for a product) |
+| `OpenCL.Spec.foldl_entries_zeroRange`, `fin_foldl_eq_foldl_ofFn` | `Spec/Reduce.lean` | `Fin.foldl ns.numel (fun acc j => g acc (fromFin j)) z = (entries (0...ns)).foldl (fun acc a => g acc (ofEntry a)) z` |
+
+**Short-row GEMV is bitwise NumLean's GEMV on an IEEE device.** By `tensorGemv_eq_of_lt` (with
+`CLScalar.tensorGemv_eq`) the logical body of the device GEMV for rows of fewer than 128 columns is NumLean's
+`ArrayType.tensorGemv` on device scalars, and by `toHost_tensorGemv` its host image is the same GEMV on
+`Buffer K`; the kernel `gemv_short` performs exactly these operations, so with the float-semantics assumption
+of Settled in Phase 2 (f) the bits are NumLean's (which the `RingGemv` tests also observe). `example`s at
+`Float32`/`CLFloat32` and `Complex32`/`CLComplex32` instantiate `toHost_tensorSum`, `toHost_tensorDot`,
+`toHost_tensorGemv`, `toHost_tensorGemm` and `tensorGemv_eq_of_lt` (on `Buffer Float32` with 17 columns, on
+`Buffer Complex32` with columns `(3, 5)`, and on `CLBuffer Float32` through `CLScalar.tensorGemv_eq`). The audit
+(`ringTarget`, `specTarget`) passes: only `propext`, `Classical.choice`, `Quot.sound`.
 
 ## Phase 6: End to end, benchmarks, documentation
 

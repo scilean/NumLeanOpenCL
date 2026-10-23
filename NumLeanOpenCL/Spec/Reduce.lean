@@ -263,4 +263,95 @@ end MapTensor
 
 end Tensor
 
+/-! ### The element order of `entryAt` is NumLean's `entries (0...shape)`
+
+`entryAt` enumerates the positions of a shape by `IndexType.fromFin` (`(FinHTuple.equivFin shape).symm`,
+row-major); NumLean's loops (`Fold.fold (0...shape)`, `Vector.tensorSum_eq_foldl`, …) fold over the list
+`NumLean.entries (0...shape)`. The two orders agree (`entries_zeroRange_map_ofEntry`), so a left fold over
+`Fin shape.numel` through `fromFin` is the left fold over the entries (`foldl_entries_zeroRange`). -/
+
+section EntriesOrder
+
+/-- A left fold over `Fin n` is the left fold over `List.ofFn`. -/
+theorem fin_foldl_eq_foldl_ofFn {α β : Type*} :
+    ∀ (n : Nat) (f : Fin n → α) (g : β → α → β) (z : β),
+      Fin.foldl n (fun acc j => g acc (f j)) z = (List.ofFn f).foldl g z
+  | 0, _, _, _ => by simp
+  | n + 1, f, g, z => by
+    rw [Fin.foldl_succ, List.ofFn_succ, List.foldl_cons]
+    exact fin_foldl_eq_foldl_ofFn n (fun j => f j.succ) g (g z (f 0))
+
+/-- The entries of `0...ns` are the row-major enumeration `(equivFin ns).symm 0, (equivFin ns).symm 1, …`
+(values). -/
+theorem entries_zeroRange_map_val {p : HTuple.Profile} (ns : HTuple Nat p) :
+    (NumLean.entries ((0 : HTuple Nat p)...ns)).map Subtype.val =
+      List.ofFn (fun j : Fin ns.numel => ((FinHTuple.equivFin ns).symm j).val) := by
+  induction ns with
+  | unit => rfl
+  | leaf n =>
+    show ((foldHTupleEntries (⟨.leaf 0, .leaf n⟩ : Std.Rco (HTuple Nat .leaf))).map Subtype.val) = _
+    rw [foldHTupleEntries.eq_2, List.map_map]
+    change ((rcoNativeEntries (0...n : Std.Rco Nat)).map (HTuple.leaf ∘ Subtype.val)) = _
+    rw [← List.map_map, rcoNativeEntries_zero_nat_map_val]
+    apply List.ext_getElem
+    · simp [HTuple.numel]
+    · intro k h1 h2
+      simp [FinHTuple.equivFin, FinHTuple.leafEquiv]
+      rfl
+  | @prod p q ns ms hns hms =>
+    show ((foldHTupleEntries (⟨.prod 0 0, .prod ns ms⟩ :
+      Std.Rco (HTuple Nat (.prod p q)))).map Subtype.val) = _
+    rw [foldHTupleEntries.eq_3, List.map_flatMap]
+    simp only [List.map_map, Function.comp_def]
+    have h1 : ∀ a : HTuple Nat p, ((foldHTupleEntries ((0 : HTuple Nat q)...ms)).map
+        fun b => HTuple.prod a b.1) =
+        (List.ofFn fun j : Fin ms.numel => ((FinHTuple.equivFin ms).symm j).val).map (HTuple.prod a) := by
+      intro a
+      rw [← hms, List.map_map]
+      rfl
+    simp only [h1]
+    trans ((NumLean.entries ((0 : HTuple Nat p)...ns)).map Subtype.val).flatMap
+      (fun v => (List.ofFn fun j : Fin ms.numel => ((FinHTuple.equivFin ms).symm j).val).map
+        (HTuple.prod v))
+    · rw [List.flatMap_map]; rfl
+    rw [hns]
+    show _ = List.ofFn (fun j : Fin (ns.numel * ms.numel) => _)
+    rw [List.ofFn_mul, List.flatMap_def, List.map_ofFn]
+    congr 1
+    apply congrArg List.ofFn
+    funext i
+    rw [Function.comp_apply, List.map_ofFn]
+    apply congrArg List.ofFn
+    funext j
+    have hq : ∀ h, (finProdFinEquiv.symm ⟨i.1 * ms.numel + j.1, h⟩ : Fin ns.numel × Fin ms.numel) =
+        (i, j) := by
+      intro h
+      rw [Equiv.symm_apply_eq]
+      ext
+      simp only [finProdFinEquiv_apply_val]
+      rw [Nat.add_comm, Nat.mul_comm]
+    show _ = ((FinHTuple.prodEquiv ns ms).symm ((Equiv.prodCongr (FinHTuple.equivFin ns)
+      (FinHTuple.equivFin ms)).symm (finProdFinEquiv.symm ⟨_, _⟩))).val
+    rw [hq]
+    rfl
+
+/-- The entries of `0...ns`, as bounded tuples, are the row-major enumeration `fromFin 0, fromFin 1, …`. -/
+theorem entries_zeroRange_map_ofEntry {p : HTuple.Profile} (ns : HTuple Nat p) :
+    (NumLean.entries ((0 : HTuple Nat p)...ns)).map FinHTuple.ofEntry =
+      List.ofFn (fun j : Fin ns.numel => (FinHTuple.equivFin ns).symm j) := by
+  apply List.map_injective_iff.2 (fun (a b : FinHTuple ns) (h : a.val = b.val) => FinHTuple.ext h)
+  rw [List.map_map, List.map_ofFn]
+  exact entries_zeroRange_map_val ns
+
+/-- A left fold over the positions of `ns` in row-major order (`fromFin`, the order of `entryAt`) is the
+left fold over NumLean's `entries (0...ns)`. -/
+theorem foldl_entries_zeroRange {β : Type*} {p : HTuple.Profile} (ns : HTuple Nat p)
+    (g : β → FinHTuple ns → β) (z : β) :
+    Fin.foldl ns.numel (fun acc j => g acc (IndexType.fromFin j)) z =
+      (NumLean.entries ((0 : HTuple Nat p)...ns)).foldl (fun acc a => g acc (FinHTuple.ofEntry a)) z := by
+  rw [← List.foldl_map (f := FinHTuple.ofEntry), entries_zeroRange_map_ofEntry]
+  exact fin_foldl_eq_foldl_ofFn _ _ g z
+
+end EntriesOrder
+
 end NumLean.OpenCL.Spec
