@@ -2272,6 +2272,55 @@ Spec `NumLeanOpenCL/Spec/Gemv.lean` (imported by the root), kernels `opencl/gemv
   `6·10^-6` (31×4096), `≤ 5.2·10^-4` (`Float32` 1×10^6, bound factor 0.127), `≤ 10^-6` (1000×1000). Identical
   bits under the local-size caps 256, 64, 32, 1 (17×33, 31×4096, 1000×1000, both paths) and over 10 runs.
 
+#### (f) `tensorGer`: three layouts over `rows ++ cols` (2026-10-23)
+
+`ring_ger` in `opencl/ring.cl`, `numleanopencl_ring_ger` in `c/numleanopencl_ring.c`, `CLScalar.tensorGer` in
+`NumLeanOpenCL/Data/Ring/Elementwise.lean` (`tensorGerRaw`/`Buf`/`Impl`, `size_tensorGerBuf`, `toVector_tensorGer`,
+`toHost_tensorGer`; the logical body is `ArrayType.tensorGer` at `Ks := CLBuffer K`), tests in
+`Tests/OpenCLTests/RingElementwise.lean` (`gerCase`).
+
+- **Kernel.** `ring_ger(x, xoff, y, yoff, A, aoff, total, rank, ext, xstr, ystr, astr, alpha triple)`: one work
+  item per element of the concatenated shape, `A[ai] = s_add(A[ai], s_mul(s_mul(alpha, x[xi]), y[yi]))`, i.e.
+  `(alpha * x) * y` added to `A`, as in `Vector.tensorGer` (`Aij + alpha * x * y` parses `(alpha * x) * y`).
+  `layout_offsets3` is the three-layout version of `layout_offsets`.
+- **Descriptor** (built in Lean, `tensorGerBufImpl`): extents `layoutExtents rows ++ layoutExtents cols`; strides
+  of `x`: `layoutStrides xmap` then zeros for the column axes; of `y`: zeros for the row axes then
+  `layoutStrides ymap`; of `A`: the row strides of `amap.stride.fst` then the column strides of `amap.stride.snd`
+  (as `tensorGemv`). The broadcast axes have stride 0, so they merge only with each other: the rule of
+  `numleanopencl_layout_read` (`str[l][d] = str[l][d+1] * ext[d+1]` for every layout; `0 = 0 * e` holds, `0 = s * e`
+  with `s != 0` does not) needed no change. A 17×33 row-major `A` stays rank 2 (1 launch).
+- **`NUMLEANOPENCL_MAX_LAYOUTS` is 3** (`c/numleanopencl.h`); the layout struct grows by one offset and one
+  stride row. **Build fix:** Lake did not trace `numleanopencl.h` for the `.c` objects (only for the embedded
+  sources), so after the struct changed the objects of unchanged `.c` files stayed stale and the runtime
+  mixed two struct layouts (the symptom was wrong results in `tensorScal`/`tensorSum`, not a crash). The
+  `libNumLeanOpenCLNative` target in `lakefile.lean` now mixes the header's trace into every object.
+- **C.** `numleanopencl_ring_ger(n, inst, kind, alpha, xs, ys, a, extents, xOff, xStrides, yOff, yStrides, aOff,
+  aStrides)`: `a` owned, the rest borrowed. Three layouts through `numleanopencl_layout_read`; each layout's
+  bounds are checked (internal panic); an empty shape (a zero extent in `rows` or `cols`) returns `a` with no
+  OpenCL call; `a` goes through `numleanopencl_buffer_unshare` with `may_reuse = (xs != a && ys != a)`;
+  host-view `xs`/`ys` are uploaded to temporaries released after the launches; `alpha` by
+  `numleanopencl_scalar_set_args`. More than 4 axes after merging loop on the host
+  (`numleanopencl_ring_launch`, shared with the other kernels).
+- **Counts** (exact in the tests, Float32 and Complex32; `L` = 1, 3 for the rank-5 shape, 0 for an empty shape;
+  always 0 syncs, 0 bytes down, 0 scalar transfers):
+
+  | case | launches | allocations | bytes up |
+  |---|---|---|---|
+  | exclusive `A`, host or pending `alpha` | `L` | 0 | 0 |
+  | shared `A` (original unchanged) | `L` | 1 | 0 |
+  | host-view `A` | `L` | 1 | `m·e` |
+  | host-view `x` and `y`, exclusive `A` | `L` | 2 | `(xn + yn)·e` |
+  | empty shape | 0 | 0 | 0 |
+
+- **Test shapes.** 1×1, 17×33, 1000×1000, rank-2 row and column groups (`h(4,5)` × `h(3,6)`), a column-major
+  (transposed) `A`, strided `x` and `y`, a rank-5 shape with a column-major `A` (3 launches) and the empty shapes
+  0×5 and 4×0; `alpha` host and pending.
+- **Results** (Intel Iris Xe, `lake test`, 2026-10-23): all 36 reported `tensorGer` comparisons (9 cases × 2 alphas ×
+  2 types) are **bit-identical** to `ArrayType.tensorGer` on `Buffer K` (0 mismatches, max 0 ulp; failing tolerance
+  2 ulp per component); 10 runs on fresh exclusive operands give identical bits in every case. The Phase 4
+  layout tests (`TensorTypeKernels`, `TensorTypeMatrix`, `TensorTypeCounts`) and all Phase 5 tests pass with
+  `MAX_LAYOUTS = 3`.
+
 ## Phase 6: End to end, benchmarks, documentation
 
 - The NumLean tensor algebra on GPU tensors, through the normal API only: `x + y`, `x - y`,

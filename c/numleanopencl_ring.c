@@ -695,3 +695,69 @@ LEAN_EXPORT lean_obj_res numleanopencl_ring_gemv(b_lean_obj_arg n, b_lean_obj_ar
     if (e != CL_SUCCESS) return numleanopencl_panic_cl(r, what, e);
     return r;
 }
+
+// `CLScalar.tensorGerRaw (kind : UInt32) (alpha : @& KCL) (xs ys : @& CLBuffer K) (a : CLBuffer K)
+// (extents : @& Array USize) (xOff : USize) (xStrides : @& Array USize) (yOff : USize)
+// (yStrides : @& Array USize) (aOff : USize) (aStrides : @& Array USize)`: `a[aOff + Σ idx·aStride] :=
+// a[…] + (alpha * xs[xOff + Σ idx·xStride]) * ys[yOff + Σ idx·yStride]` for every `idx` below `extents`
+// (the kernel `ring_ger`). `extents` is the concatenated shape `rows ++ cols`; the strides of `xs` are
+// 0 on the column axes and those of `ys` 0 on the row axes (the Lean caller builds them), so one
+// descriptor of three layouts covers the outer product. `alpha`, `xs` and `ys` are borrowed, `a` owned.
+// * No index (a zero extent): `a` itself, no OpenCL call.
+// * All three layouts must stay in their buffers: an internal panic otherwise. The `a` layout is trusted
+//   to be injective (the Lean caller has the proof); `xs` and `ys` are broadcast along the other axes.
+// * `a` an exclusive buffer object other than `xs` and `ys`: written in place, 0 allocations. A shared
+//   `a` (also the same object as `xs` or `ys`) is copied on the device first (1 allocation, the original
+//   intact); a host `ByteArray` `a` is uploaded (1 allocation and its bytes up).
+// * A host-view `xs` or `ys` is uploaded to a temporary (1 allocation each, its bytes up), released after
+//   the launches (safe with pending commands).
+// * `alpha` by `numleanopencl_scalar_set_args` (host: by value, pending: its `cl_mem`, no sync).
+// * Then `numleanopencl_layout_launches` launches, no sync. On failure it panics and returns `a` (or its
+//   copy).
+LEAN_EXPORT lean_obj_res numleanopencl_ring_ger(b_lean_obj_arg n, b_lean_obj_arg inst, uint32_t kind,
+                                                b_lean_obj_arg alpha, b_lean_obj_arg xs, b_lean_obj_arg ys,
+                                                lean_obj_arg a, b_lean_obj_arg extents, size_t x_off,
+                                                b_lean_obj_arg x_strides, size_t y_off, b_lean_obj_arg y_strides,
+                                                size_t a_off, b_lean_obj_arg a_strides) {
+    (void)inst;
+    numleanopencl_view vx, vy, va;
+    numleanopencl_view_of(n, xs, &vx);
+    numleanopencl_view_of(n, ys, &vy);
+    numleanopencl_view_of(n, a, &va);
+    const char* opts;
+    size_t eb = ring_check_elem(kind, &va, &opts);
+    numleanopencl_layout L;
+    size_t offs[3] = {x_off, y_off, a_off};
+    b_lean_obj_arg strs[3] = {x_strides, y_strides, a_strides};
+    numleanopencl_layout_read(&L, extents, 3, offs, strs);
+    if (L.total == 0) return a;
+    if (!numleanopencl_layout_in_bounds(&L, 0, vx.count) || !numleanopencl_layout_in_bounds(&L, 1, vy.count) ||
+        !numleanopencl_layout_in_bounds(&L, 2, va.count))
+        lean_internal_panic("NumLeanOpenCL: tensorGer: layout out of bounds");
+    if (!numleanopencl_ensure_init()) return numleanopencl_panic_init(a);
+    // Build the program before allocating anything.
+    char err[4096];
+    numleanopencl_kernel* k = numleanopencl_get_kernel("ring", opts, "ring_ger", err, sizeof err);
+    if (!k) return numleanopencl_panic_msg(a, err);
+    cl_int e;
+    const char* what;
+    lean_object* r = numleanopencl_buffer_unshare(a, &va, xs != a && ys != a, &e, &what);
+    if (!r) return numleanopencl_panic_cl(a, what, e);
+    cl_mem xmem, ymem;
+    e = numleanopencl_view_device_mem(&vx, &xmem);
+    if (e != CL_SUCCESS) return numleanopencl_panic_cl(r, "clCreateBuffer", e);
+    e = numleanopencl_view_device_mem(&vy, &ymem);
+    if (e != CL_SUCCESS) {
+        numleanopencl_view_release(&vx);
+        return numleanopencl_panic_cl(r, "clCreateBuffer", e);
+    }
+    cl_mem mems[3] = {xmem, ymem, numleanopencl_buffer_mem(r)};
+    numleanopencl_scalar_arg st;
+    numleanopencl_arg sargs[3];
+    numleanopencl_scalar_set_args(alpha, eb, &st, sargs);
+    e = numleanopencl_ring_launch(&L, k, mems, sargs, 3);
+    numleanopencl_view_release(&vx);
+    numleanopencl_view_release(&vy);
+    if (e != CL_SUCCESS) return numleanopencl_panic_cl(r, "ring_ger kernel", e);
+    return r;
+}

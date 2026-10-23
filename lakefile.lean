@@ -51,15 +51,17 @@ target libNumLeanOpenCLNative pkg : Dynlib := do
     if e.path.extension == some "c" then some e.path else none
   let incl := #["-I", (← getLeanIncludeDir).toString, "-I", (pkg.dir / "c").toString]
   let flags := #["-fPIC", "-O2", "-ffp-contract=off"]
+  -- every C file includes the header, which Lake does not trace: an edit of a struct there must
+  -- rebuild all objects
+  let header := TextFilePath.mk (pkg.dir / "c" / "numleanopencl.h")
+  let withHeader := do return (← getLeanTrace).mix (← computeTrace header)
   let objJobs ← cFiles.mapM fun cFile => do
     let srcJob ← inputFile cFile true
     let oFile := (pkg.buildDir / "c" / cFile.fileName.get!).withExtension "o"
-    buildO oFile srcJob incl flags "cc" getLeanTrace
+    buildO oFile srcJob incl flags "cc" withHeader
   let embedded ← openclSources.fetch
-  -- the generated file includes the header, which Lake does not trace
-  let header := TextFilePath.mk (pkg.dir / "c" / "numleanopencl.h")
   let embeddedO ← buildO (pkg.buildDir / "c" / "numleanopencl_sources.o") embedded incl flags "cc"
-    (do return (← getLeanTrace).mix (← computeTrace header))
+    withHeader
   buildSharedLib "NumLeanOpenCLNative" (pkg.sharedLibDir / nameToSharedLib "NumLeanOpenCLNative")
     (objJobs.push embeddedO) #[] #["-lOpenCL"] #[] "cc" getLeanTrace
 

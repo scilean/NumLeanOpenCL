@@ -157,3 +157,45 @@ __kernel void ring_mul(__global const T* x, ulong xoff, __global T* y, ulong yof
     T yv = y[yi];
     y[yi] = s_mul(yv, x[xi]);
 }
+
+// The element offsets `*a`, `*b`, `*c` of the index `g` (below `total`) in three layouts over the same
+// axes (`layout_offsets` for three layouts).
+static void layout_offsets3(ulong g, uint rank, ulong4 ext, ulong4 str_a, ulong4 str_b, ulong4 str_c, ulong* a,
+                            ulong* b, ulong* c) {
+    ulong e[MAX_RANK] = {ext.s0, ext.s1, ext.s2, ext.s3};
+    ulong sa[MAX_RANK] = {str_a.s0, str_a.s1, str_a.s2, str_a.s3};
+    ulong sb[MAX_RANK] = {str_b.s0, str_b.s1, str_b.s2, str_b.s3};
+    ulong sc[MAX_RANK] = {str_c.s0, str_c.s1, str_c.s2, str_c.s3};
+    ulong rest = g;
+    for (int d = (int)rank - 1; d > 0; d--) {
+        ulong idx = rest % e[d];
+        rest /= e[d];
+        *a += idx * sa[d];
+        *b += idx * sb[d];
+        *c += idx * sc[d];
+    }
+    if (rank > 0) {
+        *a += rest * sa[0];
+        *b += rest * sb[0];
+        *c += rest * sc[0];
+    }
+}
+
+// `Vector.tensorGer`: `A[aoff + Σ idx·astr] := A[…] + (alpha * x[xoff + Σ idx·xstr]) * y[yoff + Σ idx·ystr]`
+// over the concatenated shape `rows ++ cols` (one work item per element): `xstr` is `x`'s layout on the row
+// axes and 0 on the column axes, `ystr` is 0 on the row axes and `y`'s layout on the column axes. The
+// product is `(alpha * x) * y`, as written in NumLean. `A` is a different buffer from `x` and `y` (the host
+// copies a shared `A`); its layout is injective.
+__kernel void ring_ger(__global const T* x, ulong xoff, __global const T* y, ulong yoff, __global T* A,
+                       ulong aoff, ulong total, uint rank, ulong4 ext, ulong4 xstr, ulong4 ystr, ulong4 astr,
+                       T alpha_val, __global const T* alpha_buf, int alpha_on_device) {
+    ulong g = (ulong)get_global_id(0);
+    if (g >= total) return;
+    ulong xi = xoff, yi = yoff, ai = aoff;
+    layout_offsets3(g, rank, ext, xstr, ystr, astr, &xi, &yi, &ai);
+    T alpha = scalar_arg(alpha_val, alpha_buf, alpha_on_device);
+    T ax = s_mul(alpha, x[xi]);
+    T axy = s_mul(ax, y[yi]);
+    T av = A[ai];
+    A[ai] = s_add(av, axy);
+}

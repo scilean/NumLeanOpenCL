@@ -227,8 +227,8 @@ cl_mem numleanopencl_buffer_mem(b_lean_obj_arg x);
 // The maximal rank of a layout kernel; higher ranks loop on the host over the outer axes. Must
 // equal MAX_RANK in `opencl/layout.cl`.
 #define NUMLEANOPENCL_MAX_RANK 4
-// The number of layouts that one descriptor walks together (a source and a destination).
-#define NUMLEANOPENCL_MAX_LAYOUTS 2
+// The number of layouts that one descriptor walks together (a source and a destination; `tensorGer`: x, y and A).
+#define NUMLEANOPENCL_MAX_LAYOUTS 3
 // After dropping the axes of extent 1 of a shape with a non-zero element count that fits a
 // `size_t`, at most 63 axes remain (each has extent at least 2).
 #define NUMLEANOPENCL_LAYOUT_AXES 64

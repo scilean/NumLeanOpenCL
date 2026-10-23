@@ -3,7 +3,7 @@ module
 public import NumLeanOpenCL.Data.Ring.Basic
 
 /-!
-# `tensorScal`, `tensorAxpy`, `tensorAxpySelf` and `tensorMul` as layout-aware kernels
+# `tensorScal`, `tensorAxpy`, `tensorAxpySelf`, `tensorMul` and `tensorGer` as layout-aware kernels
 
 `CLScalar.tensorScal a xs xmap`, `CLScalar.tensorAxpy a xs xmap ys ymap`, `CLScalar.tensorAxpySelf a
 data srcMap dstMap` and `CLScalar.tensorMul xs xmap ys ymap` on `Tensor KCL (Fin _)` run the kernels
@@ -12,6 +12,10 @@ data srcMap dstMap` and `CLScalar.tensorMul xs xmap ys ymap` on `Tensor KCL (Fin
 bodies are NumLean's generic `ArrayType.tensorScal`/`tensorAxpy`/`tensorAxpySelf`/`tensorMul` at
 `Ks := CLBuffer K`: `a * x`, `y + a * x`, `data[dst] + a * data[src]` and `y * x` at every index of
 the shape, in the order of the `Vector.tensor*` definitions, which is what the kernels compute.
+`CLScalar.tensorGer alpha x xmap y ymap A amap` runs `ring_ger`: one work item per element of the shape
+`rows ++ cols` with three layouts (`x` on the row axes, `y` on the column axes, `A` on both; the strides
+of `x` are 0 on the column axes and those of `y` 0 on the row axes), computing `A + (alpha * x) * y`
+as written in `Vector.tensorGer`.
 `tensorAxpySelf` is one pass over one buffer: the destination layout is injective and disjoint from
 the source layout, so no work item reads an element another one writes (the argument of Phase 4's
 `copySliceSelf`).
@@ -94,6 +98,18 @@ unsafe def tensorMulRaw {e : @& Nat} [_inst : @& ByteRepr K e] [NeZero e] (_kind
     (_xs : @& CLBuffer K) (ys : CLBuffer K) (_extents : @& Array USize) (_xOff : USize)
     (_xStrides : @& Array USize) (_yOff : USize) (_yStrides : @& Array USize) : CLBuffer K :=
   ys
+
+/-- The launcher behind `tensorGer` (kernel `ring_ger`): `a[aOff + Σ idx·aStride] := a[…] + (alpha *
+xs[xOff + Σ idx·xStride]) * ys[yOff + Σ idx·yStride]` for every multi-index `idx` below `extents` (the
+shape `rows ++ cols`; the `xs` strides are 0 on the column axes, the `ys` strides 0 on the row axes).
+`alpha`, `xs` and `ys` are borrowed, `a` consumed. Bounds are checked in C; the `a` layout is trusted to be
+injective. Only `tensorGerBufImpl` calls it. -/
+@[extern "numleanopencl_ring_ger"]
+unsafe def tensorGerRaw {e : @& Nat} [_inst : @& ByteRepr K e] [NeZero e] (_kind : UInt32)
+    (_alpha : @& KCL) (_xs _ys : @& CLBuffer K) (a : CLBuffer K) (_extents : @& Array USize)
+    (_xOff : USize) (_xStrides : @& Array USize) (_yOff : USize) (_yStrides : @& Array USize)
+    (_aOff : USize) (_aStrides : @& Array USize) : CLBuffer K :=
+  a
 
 end Raw
 
@@ -274,6 +290,64 @@ def tensorMul {m n : Nat} {r : Rank} {shape : Shape r}
     (ymap : Layout shape h(m)) (hymap : ymap.Injective) : Tensor KCL (Fin m) :=
   ArrayType.tensorMul xs xmap ys ymap hymap
 
+/-! ### `tensorGer` -/
+
+/-- Run-time body of `tensorGerBuf`: the descriptor of the three layouts over the concatenated shape
+`rows ++ cols` (the strides of `xmap` are 0 on the column axes, those of `ymap` 0 on the row axes, those
+of `amap` split into its row and column part as in `tensorGemvBufImpl`) and one call of `tensorGerRaw`. -/
+@[inline] unsafe def tensorGerBufImpl {an xn yn : Nat} {rr rc : Rank} {rows : Shape rr} {cols : Shape rc}
+    [RingOps K] [Star K] [RingOps KCL] [Star KCL] [CLRingScalar K KCL] (alpha : KCL)
+    (x : Tensor KCL (Fin xn)) (xmap : Layout rows h(xn)) (y : Tensor KCL (Fin yn))
+    (ymap : Layout cols h(yn)) (A : Tensor KCL (Fin an)) (amap : Layout (.prod rows cols) h(an))
+    (_hamap : amap.Injective) : CLBuffer K :=
+  let rowExt := layoutExtents rows
+  let colExt := layoutExtents cols
+  let aRowStrides := (loopStrides (amap.stride.fst.toVector.map (·.toScalar.toUSize))).toArray
+  let aColStrides := (loopStrides (amap.stride.snd.toVector.map (·.toScalar.toUSize))).toArray
+  tensorGerRaw (CLRingScalar.kind (K := K) (n := e) (KCL := KCL)) alpha x.data y.data A.data
+    (rowExt ++ colExt) (layoutOffset xmap) (layoutStrides xmap ++ Array.replicate colExt.size 0)
+    (layoutOffset ymap) (Array.replicate rowExt.size 0 ++ layoutStrides ymap) (layoutOffset amap)
+    (aRowStrides ++ aColStrides)
+
+/-- The storage of `tensorGer alpha x xmap y ymap A amap hamap`; at run time one launch of `ring_ger`
+(per index of the outer axes beyond rank 4 after merging), in place when the storage of `A` is
+exclusive. -/
+@[implemented_by tensorGerBufImpl]
+def tensorGerBuf {an xn yn : Nat} {rr rc : Rank} {rows : Shape rr} {cols : Shape rc}
+    [RingOps K] [Star K] [RingOps KCL] [Star KCL] [CLRingScalar K KCL] (alpha : KCL)
+    (x : Tensor KCL (Fin xn)) (xmap : Layout rows h(xn)) (y : Tensor KCL (Fin yn))
+    (ymap : Layout cols h(yn)) (A : Tensor KCL (Fin an)) (amap : Layout (.prod rows cols) h(an))
+    (hamap : amap.Injective) : CLBuffer K :=
+  (ArrayType.tensorGer alpha x xmap y ymap A amap hamap).data
+
+theorem size_tensorGerBuf {an xn yn : Nat} {rr rc : Rank} {rows : Shape rr} {cols : Shape rc}
+    [RingOps K] [Star K] [RingOps KCL] [Star KCL] [CLRingScalar K KCL] (alpha : KCL)
+    (x : Tensor KCL (Fin xn)) (xmap : Layout rows h(xn)) (y : Tensor KCL (Fin yn))
+    (ymap : Layout cols h(yn)) (A : Tensor KCL (Fin an)) (amap : Layout (.prod rows cols) h(an))
+    (hamap : amap.Injective) :
+    (tensorGerBuf alpha x xmap y ymap A amap hamap).size = an :=
+  size_data_eq _
+
+/-- Run-time body of `tensorGer`: `tensorGerBuf` with its size proof. -/
+def tensorGerImpl {an xn yn : Nat} {rr rc : Rank} {rows : Shape rr} {cols : Shape rc}
+    [RingOps K] [Star K] [RingOps KCL] [Star KCL] [CLRingScalar K KCL] (alpha : KCL)
+    (x : Tensor KCL (Fin xn)) (xmap : Layout rows h(xn)) (y : Tensor KCL (Fin yn))
+    (ymap : Layout cols h(yn)) (A : Tensor KCL (Fin an)) (amap : Layout (.prod rows cols) h(an))
+    (hamap : amap.Injective) : Tensor KCL (Fin an) :=
+  tensorOfBuffer (tensorGerBuf alpha x xmap y ymap A amap hamap)
+    (size_tensorGerBuf alpha x xmap y ymap A amap hamap)
+
+/-- `A[amap (i, j)] := A[amap (i, j)] + (alpha * x[xmap i]) * y[ymap j]` on device tensors. Logically
+NumLean's generic `ArrayType.tensorGer` at `Ks := CLBuffer K`; at run time the kernel `ring_ger` (a host
+`alpha` by value, a pending one read on the device, no sync), in place when `A` is exclusive. -/
+@[expose, implemented_by tensorGerImpl]
+def tensorGer {an xn yn : Nat} {rr rc : Rank} {rows : Shape rr} {cols : Shape rc}
+    [RingOps K] [Star K] [RingOps KCL] [Star KCL] [CLRingScalar K KCL] (alpha : KCL)
+    (x : Tensor KCL (Fin xn)) (xmap : Layout rows h(xn)) (y : Tensor KCL (Fin yn))
+    (ymap : Layout cols h(yn)) (A : Tensor KCL (Fin an)) (amap : Layout (.prod rows cols) h(an))
+    (hamap : amap.Injective) : Tensor KCL (Fin an) :=
+  ArrayType.tensorGer alpha x xmap y ymap A amap hamap
+
 /-! ### Refinement -/
 
 /-- The host values of `tensorScal` are NumLean's `Vector.tensorScal` of the host values. -/
@@ -327,6 +401,24 @@ theorem toVector_tensorMul {m n : Nat} {r : Rank} {shape : Shape r}
   simp only [Vector.getElem_map, Vector.getElem_tensorMul]
   split <;> simp [CLRingScalar.toHost_mul]
 
+/-- The host values of `tensorGer` are NumLean's `Vector.tensorGer` of the host values. -/
+theorem toVector_tensorGer {an xn yn : Nat} {rr rc : Rank} {rows : Shape rr} {cols : Shape rc}
+    [RingOps K] [Star K] [RingOps KCL] [Star KCL] [CLRingScalar K KCL] (alpha : KCL)
+    (x : Tensor KCL (Fin xn)) (xmap : Layout rows h(xn)) (y : Tensor KCL (Fin yn))
+    (ymap : Layout cols h(yn)) (A : Tensor KCL (Fin an)) (amap : Layout (.prod rows cols) h(an))
+    (hamap : amap.Injective) :
+    (tensorGer alpha x xmap y ymap A amap hamap).toVector.map (OpenCLType.toHost : KCL → K) =
+      Vector.tensorGer (OpenCLType.toHost alpha : K) (x.toVector.map OpenCLType.toHost) xmap
+        (y.toVector.map OpenCLType.toHost) ymap (A.toVector.map OpenCLType.toHost) amap hamap := by
+  rw [tensorGer, ArrayType.toVector_tensorGer]
+  ext k hk
+  simp only [Vector.getElem_map, Vector.getElem_tensorGer]
+  split
+  · rename_i hk'
+    rcases amap.rangeNatInv k hk' with ⟨⟨i, j⟩, hij⟩
+    simp [CLRingScalar.toHost_add, CLRingScalar.toHost_mul]
+  · rfl
+
 variable [HasDefaultFlatRepr K (Buffer K)]
 
 /-- `tensorScal` on the device, brought to the host, is NumLean's generic `tensorScal` on `Buffer K`
@@ -375,6 +467,20 @@ theorem toHost_tensorMul {m n : Nat} {r : Rank} {shape : Shape r}
         (Tensor.toHost (X := K) ys) ymap hymap := by
   apply toHost_eq_of_toVector
   rw [toVector_tensorMul, ArrayType.toVector_tensorMul, toVector_toHost, toVector_toHost]
+
+/-- `tensorGer` on the device, brought to the host, is NumLean's generic `tensorGer` on `Buffer K` with
+the host data. -/
+theorem toHost_tensorGer {an xn yn : Nat} {rr rc : Rank} {rows : Shape rr} {cols : Shape rc}
+    [RingOps K] [Star K] [RingOps KCL] [Star KCL] [CLRingScalar K KCL] (alpha : KCL)
+    (x : Tensor KCL (Fin xn)) (xmap : Layout rows h(xn)) (y : Tensor KCL (Fin yn))
+    (ymap : Layout cols h(yn)) (A : Tensor KCL (Fin an)) (amap : Layout (.prod rows cols) h(an))
+    (hamap : amap.Injective) :
+    Tensor.toHost (X := K) (tensorGer alpha x xmap y ymap A amap hamap) =
+      ArrayType.tensorGer (Ks := Buffer K) (OpenCLType.toHost alpha) (Tensor.toHost (X := K) x) xmap
+        (Tensor.toHost (X := K) y) ymap (Tensor.toHost (X := K) A) amap hamap := by
+  apply toHost_eq_of_toVector
+  rw [toVector_tensorGer, ArrayType.toVector_tensorGer, toVector_toHost, toVector_toHost,
+    toVector_toHost]
 
 end CLScalar
 

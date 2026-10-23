@@ -4,11 +4,11 @@ import OpenCLTests.CLBuffer
 import OpenCLTests.TensorTypeKernels
 
 /-!
-# `CLScalar.tensorScal`, `tensorAxpy`, `tensorAxpySelf` and `tensorMul`: the `ring.cl` kernels
+# `CLScalar.tensorScal`, `tensorAxpy`, `tensorAxpySelf`, `tensorMul` and `tensorGer`: the `ring.cl` kernels
 
 For `Float32` and `Complex32` (`CL Float32`, `CL Complex32` tensors made by `Tensor.ofHost`), every case
 runs the kernel and compares the result with NumLean's generic `ArrayType.tensorScal`/`tensorAxpy`/
-`tensorAxpySelf`/`tensorMul` on `Buffer K`, evaluated on the host from the `Tensor.toHost` data of the
+`tensorAxpySelf`/`tensorMul`/`tensorGer` on `Buffer K`, evaluated on the host from the `Tensor.toHost` data of the
 device operands and the host value of the scalar (the refinement lemmas `CLScalar.toHost_tensorScal`, …
 say that this is the logical body).
 
@@ -27,6 +27,13 @@ and a rank-5 shape whose layouts do not merge (host loop over the outer axis: 3 
 matrix, two blocks (also adjacent), two rows, two halves of `2n` elements (`n = 0, 1, 31, 4096, 10^6`),
 a broadcast source and an empty shape, in both directions where both layouts are injective (the layouts
 and disjointness proofs of Phase 4's `runSelfAll`). `tensorMul` runs on the layouts of `tensorAxpy`.
+
+`tensorGer` (`A[amap (i,j)] := A + (alpha * x[xmap i]) * y[ymap j]`, kernel `ring_ger` over `rows ++ cols`
+with three layouts) runs on 1×1, 17×33, 1000×1000, rank-2 row and column groups (`h(4,5)` × `h(3,6)`), a
+column-major (transposed) `A`, strided `x` and `y`, a rank-5 shape that does not merge (3 launches) and the
+empty shapes 0×5 and 4×0 (no OpenCL call); `alpha` host and pending. Counters: exclusive `A`: `L`
+launches and nothing else; shared `A`: plus 1 allocation; host-view `A`: plus 1 allocation and its bytes
+up; host-view `x` and `y` (exclusive `A`): plus 2 allocations and their bytes up.
 
 Exact counters (`L` launches: 1, 3 for rank 5, 0 for an empty shape; all 0 syncs, 0 bytes down):
 
@@ -349,6 +356,77 @@ def mulCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {nx m : Nat}
     | none => first := some b
     | some b0 => check (b == b0) s!"{label}: repeated runs differ"
 
+/-- `tensorGer` on one triple of layouts with every kind of operand. -/
+def gerCase (ty : Ty K) (tag : String) {rr rc : Rank} {rows : Shape rr} {cols : Shape rc} {xn yn m : Nat}
+    (xmap : Layout rows h(xn)) (ymap : Layout cols h(yn)) (amap : Layout (.prod rows cols) h(m))
+    (hamap : amap.Injective) (launches : Nat) : IO Unit := do
+  let label := s!"{ty.label} tensorGer {tag}"
+  let xH := hostTensor ty.gen xn 1000
+  let yH := hostTensor ty.gen yn 3000
+  let aH := hostTensor ty.gen m 0
+  let alphaHost : KCL := OpenCLType.toDevice ty.scalar
+  let alphaPend ← pendingScalar (KCL := KCL) ty.scalar
+  let xD : Tensor KCL (Fin xn) ← inside Tensor.ofHost xH
+  let yD : Tensor KCL (Fin yn) ← inside Tensor.ofHost yH
+  let a0 : Tensor KCL (Fin m) ← inside Tensor.ofHost aH
+  let xBack : Tensor K (Fin xn) ← inside Tensor.toHost xD
+  let yBack : Tensor K (Fin yn) ← inside Tensor.toHost yD
+  let aBack : Tensor K (Fin m) ← inside Tensor.toHost a0
+  let alphaBack : K ← inside OpenCLType.toHost alphaPend
+  let expected :=
+    (ArrayType.tensorGer (Ks := Buffer K) alphaBack xBack xmap yBack ymap aBack amap hamap).data
+  let empty := launches == 0
+  let alloc := if empty then 0 else 1
+  for (aName, al) in [("host alpha", alphaHost), ("pending alpha", alphaPend)] do
+    let A : Tensor KCL (Fin m) ← inside Tensor.ofHost aH
+    let ref ← IO.mkRef (some A)
+    let (res?, d) ← OpenCL.withCounters do
+      ref.modifyGet fun o => (o.map fun A => CLScalar.tensorGer al xD xmap yD ymap A amap hamap, none)
+    let some res := res? | check false s!"{label}: lost"
+    check (d == { kernelLaunches := launches }) s!"{label} {aName}: exclusive counters {repr d}"
+    report s!"{label} {aName}" (← compare ty s!"{label} {aName}" res.data.toBuffer expected)
+  -- shared output
+  let aS : Tensor KCL (Fin m) ← inside Tensor.ofHost aH
+  let (res, d) ← OpenCL.withCounters
+    (inside (fun (A : Tensor KCL (Fin m)) => CLScalar.tensorGer alphaPend xD xmap yD ymap A amap hamap) aS)
+  check (d == { kernelLaunches := launches, allocations := alloc }) s!"{label}: shared counters {repr d}"
+  discard <| compare ty s!"{label} shared" res.data.toBuffer expected
+  check (allBits ty aS.data.toBuffer == allBits ty aH.data) s!"{label}: shared original changed"
+  -- host-view output
+  let aV : Tensor KCL (Fin m) ← hostViewTensor aH
+  let (res, d) ← OpenCL.withCounters
+    (inside (fun (A : Tensor KCL (Fin m)) => CLScalar.tensorGer alphaHost xD xmap yD ymap A amap hamap) aV)
+  check (d == { kernelLaunches := launches, allocations := alloc, bytesUp := if empty then 0 else m * e })
+    s!"{label}: host-view A counters {repr d}"
+  discard <| compare ty s!"{label} host-view A" res.data.toBuffer expected
+  -- host-view `x` and `y`, exclusive `A`
+  let xV : Tensor KCL (Fin xn) ← hostViewTensor xH
+  let yV : Tensor KCL (Fin yn) ← hostViewTensor yH
+  let A : Tensor KCL (Fin m) ← inside Tensor.ofHost aH
+  let ref ← IO.mkRef (some A)
+  let (res?, d) ← OpenCL.withCounters do
+    ref.modifyGet fun o => (o.map fun A => CLScalar.tensorGer alphaHost xV xmap yV ymap A amap hamap, none)
+  let some res := res? | check false s!"{label}: lost"
+  check (d == { kernelLaunches := launches, allocations := if empty then 0 else 2,
+                bytesUp := if empty then 0 else (xn + yn) * e })
+    s!"{label}: host-view x, y counters {repr d}"
+  discard <| compare ty s!"{label} host-view x, y" res.data.toBuffer expected
+  -- the sources are unchanged
+  check (allBits ty xD.data.toBuffer == allBits ty xH.data && allBits ty yD.data.toBuffer == allBits ty yH.data)
+    s!"{label}: x or y changed"
+  -- determinism
+  let mut first : Option (Array UInt32) := none
+  for _ in [0:10] do
+    let A : Tensor KCL (Fin m) ← inside Tensor.ofHost aH
+    let ref ← IO.mkRef (some A)
+    let res? ← ref.modifyGet fun o =>
+      (o.map fun A => CLScalar.tensorGer alphaPend xD xmap yD ymap A amap hamap, none)
+    let some res := res? | check false s!"{label}: lost"
+    let b := allBits ty res.data.toBuffer
+    match first with
+    | none => first := some b
+    | some b0 => check (b == b0) s!"{label}: repeated runs differ"
+
 /-- All cases for one scalar type. -/
 def runType (ty : Ty K) : IO Unit := do
   for n in [0, 1, 31, 4096, 1000000] do
@@ -445,6 +523,34 @@ def runType (ty : Ty K) : IO Unit := do
   axpySelfCase (KCL := KCL) ty "broadcast source"
     ((Layout.contiguous1D (len := 6) (n := 40) 2 (by omega)).comp (FinHTupleMap.sndMap h(4) h(6)))
     (rowMajorAt (h(4).prod h(6)) 40 10 (by decide)) (injective_rowMajorAt _ _ _ _) disjoint_broadcast 1
+  -- `tensorGer`
+  gerCase (KCL := KCL) ty "1x1" (Layout.id h(1)) (Layout.id h(1))
+    (rowMajorAt (h(1).prod h(1)) 1 0 (by decide)) (injective_rowMajorAt _ _ _ _) 1
+  gerCase (KCL := KCL) ty "17x33" (Layout.id h(17)) (Layout.id h(33))
+    (rowMajorAt (h(17).prod h(33)) 561 0 (by decide)) (injective_rowMajorAt _ _ _ _) 1
+  gerCase (KCL := KCL) ty "1000x1000" (Layout.id h(1000)) (Layout.id h(1000))
+    (rowMajorAt (h(1000).prod h(1000)) 1000000 0 (by decide)) (injective_rowMajorAt _ _ _ _) 1
+  -- rank-2 row and column groups
+  gerCase (KCL := KCL) ty "rank-2 groups" (rowMajorAt h(4, 5) 25 3 (by decide))
+    (rowMajorAt h(3, 6) 20 2 (by decide))
+    (rowMajorAt (h(4, 5).prod h(3, 6)) 400 7 (by decide)) (injective_rowMajorAt _ _ _ _) 1
+  -- a transposed (column-major) `A`
+  gerCase (KCL := KCL) ty "transposed A" (Layout.id h(5)) (Layout.id h(7))
+    (colMajorAt (h(5).prod h(7)) 40 3 (by decide)) (injective_colMajorAt _ _ _ _) 1
+  -- strided `x` and `y`
+  gerCase (KCL := KCL) ty "strided x, y"
+    (FinHTupleMap.strided1D (len := 20) (n := 70) 2 3 (by omega))
+    (FinHTupleMap.strided1D (len := 15) (n := 40) 1 2 (by omega))
+    (rowMajorAt (h(20).prod h(15)) 300 0 (by decide)) (injective_rowMajorAt _ _ _ _) 1
+  -- rank 5 that does not merge: the host loops over the outer axis (extent 3)
+  gerCase (KCL := KCL) ty "rank 5 host loop" (rowMajorAt h(3, 2, 2) 12 0 (by decide))
+    (rowMajorAt h(2, 2) 4 0 (by decide))
+    (colMajorAt (h(3, 2, 2).prod h(2, 2)) 48 0 (by decide)) (injective_colMajorAt _ _ _ _) 3
+  -- empty shapes: no OpenCL call
+  gerCase (KCL := KCL) ty "empty 0x5" (Layout.id h(0)) (Layout.id h(5))
+    (rowMajorAt (h(0).prod h(5)) 7 2 (by decide)) (injective_rowMajorAt _ _ _ _) 0
+  gerCase (KCL := KCL) ty "empty 4x0" (Layout.id h(4)) (Layout.id h(0))
+    (rowMajorAt (h(4).prod h(0)) 7 2 (by decide)) (injective_rowMajorAt _ _ _ _) 0
 
 end Cases
 
