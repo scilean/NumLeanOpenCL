@@ -2531,6 +2531,48 @@ of Settled in Phase 2 (f) the bits are NumLean's (which the `RingGemv` tests als
 `Buffer Complex32` with columns `(3, 5)`, and on `CLBuffer Float32` through `CLScalar.tensorGemv_eq`). The audit
 (`ringTarget`, `specTarget`) passes: only `propext`, `Classical.choice`, `Quot.sound`.
 
+#### (l) The phase-wide test matrix through the instances (2026-10-23)
+
+`Tests/OpenCLTests/RingMatrix.lean` (group `RingMatrix`). All ten operations are called through
+`TensorRingOps`/`TensorScatterAddOps` (`OpenCLTests.RingInstance.viaSum`, …, under class binders, instantiated at
+`Ks := CLBuffer K`, so the instances of (i) are the ones used; a per-element path would show as a wrong launch
+count), for `Float32` and `Complex32`. For development, `NUMLEAN_TEST_ONLY=RingMatrix lake test` runs one group
+(`runGroup` in `Tests.lean`).
+
+- **Sizes.** `n = 0, 1, 31, 4096, 10^6` for `scal`, `axpy`, `mul`, `sum`, `dot`, `scatterAdd` (into an injective and into
+  a constant destination, i.e. the fast and the CSR path) and `axpySelf` (the two halves of `2n`). `gemv`: 1×1,
+  17×33, 5×127, 5×128, 31×4096, 4096×31, 1000×1000, each row-major and transposed. `ger`: 1×1, 17×33, 1000×1000, both
+  orientations. `gemm`: 1×1×1, 17×33×9 in all 8 row/column-major combinations of `A`, `B`, `C`, 256³ (all row-major,
+  all transposed), and 1024³ row-major, **sampled**: 10 entries (corners and interior) against the fold
+  `alpha·(Σₖ aᵢₖ bₖⱼ) + beta·cᵢⱼ` written out on the host (the full host GEMM takes seconds), plus 10 runs.
+- **Random layouts** (builders of `TensorTypeMatrix`, fixed seeds 11 and 12): per rank 1–4 two injective and two
+  broadcast `vectorRand` cases (each runs `scal`, `axpy`, `mul`, `sum`, `dot` and two `scatterAdd`s: injective and
+  general destination, the latter broadcasting when asked, which takes the CSR path), `selfRand` (`axpySelf` on
+  interleaved ranges and blocks, source broadcasting or not), empty shapes (ranks 1–3 and a self pair), ranks 5 and 6
+  (host loop), and `matrixRand` (`ger`, `gemv` and `gemm` on random row, column and inner shapes of rank 1–2 whose
+  operands are flattened row- or column-major: transposed, offsets, strides 1–2, `x`/`y` broadcast), long rows (120–300
+  columns, the tree of `gemv`), empty rows or columns, and the host loop and packing (3+2 and 3+3 axes).
+- **Scalars.** Host (`toDevice`) and pending (`x[0]` of a device tensor) for `scal`, `axpy`, `axpySelf`, `ger`;
+  all four host/pending combinations of `alpha`, `beta` for `gemv` and `gemm`. The reference uses the host value of
+  each scalar.
+- **Against the logical body.** `scal`, `axpy`, `axpySelf`, `mul`, `ger`, `gemm`, `scatterAdd`: NumLean's generic
+  operation on `Buffer K` (the class path at `Ks := Buffer K`); `sum`, `dot`, `gemv`: `OpenCL.Spec.*` on the host data.
+  Failing tolerance 2 ulp per component; `scatterAdd` asserted bit for bit. **Observed on the Iris Xe: 1288
+  comparisons, 0 with a bitwise mismatch, max 0 ulp** (all kernels are bit-identical to the host evaluation).
+- **Sanity against NumLean's sequential results** (`instTensorRingOpsOfArrayType` on `Buffer K`) for `sum`, `dot`,
+  `gemv`: the a-priori bounds of (d) and (e) (`2·γ(N+2)·W`, `2·γ(c+4)(|α|W + |β||y|)`; short GEMV rows bit-identical);
+  all pass. `gemm` and the elementwise operations have NumLean's order, so their reference is the sequential one.
+- **Determinism** (hard): every case runs 10 times on fresh exclusive operands with identical downloaded bits;
+  `sum`, `dot`, `gemv` and `gemm` also under the local-size caps 256, 64, 32, 1 (identical bits).
+- **Traffic.** Every call through the class has 0 syncs, 0 bytes down, 0 scalar transfers, and (operands on the
+  device, exclusive output) 0 bytes up except the CSR tables of a scatter into a non-injective destination;
+  `scal`, `axpy`, `axpySelf`, `mul`, `ger` have exactly the launches the layouts predict (`expectLaunches`: 1; the
+  product of the outer extents beyond rank 4; 0 for an empty shape); `sum`/`dot` launch iff the shape is non-empty.
+  `tensorScal (tensorSum x) y` and `tensorScal (tensorDot x y) z`: 3 launches, 0 syncs, 0 bytes up or down before
+  the readback, which is exactly 1 sync and `n·e` bytes down.
+- **Run time** (local device, `lake test`): the group takes about 60–95 s (the host references dominate: the
+  1000×1000 and 10^6 spec evaluations, 256³ host GEMMs), the whole suite a few minutes more.
+
 ## Phase 6: End to end, benchmarks, documentation
 
 - The NumLean tensor algebra on GPU tensors, through the normal API only: `x + y`, `x - y`,
