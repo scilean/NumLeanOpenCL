@@ -2321,6 +2321,67 @@ Spec `NumLeanOpenCL/Spec/Gemv.lean` (imported by the root), kernels `opencl/gemv
   layout tests (`TensorTypeKernels`, `TensorTypeMatrix`, `TensorTypeCounts`) and all Phase 5 tests pass with
   `MAX_LAYOUTS = 3`.
 
+#### (g) `tensorGemm`: the tiled local-memory kernel (2026-10-23)
+
+`opencl/gemm.cl`, `c/numleanopencl_gemm.c` (`NUMLEANOPENCL_GEMM_TS` in the header), Lean
+`NumLeanOpenCL/Data/Ring/Gemm.lean`, tests `Tests/OpenCLTests/RingGemm.lean` (group `RingGemm`).
+
+- **No GPU spec.** Every output is `alpha * acc + beta * C[cmap (i, j)]` with `acc = 0; acc = acc + A[i, k] *
+  B[k, j]` for `k = 0 … K-1` in index order: exactly `Vector.tensorGemm`, so the logical body of
+  `CLScalar.tensorGemm` is NumLean's generic `ArrayType.tensorGemm` at `Ks := CLBuffer K`
+  (`CLScalar.toVector_tensorGemm`, from `ArrayType.toVector_tensorGemm`).
+- **Kernel** `gemm_tiled(A, aoff, a_i, a_k, B, boff, b_k, b_j, C, coff, c_i, c_j, I, J, K, alpha triple, beta
+  triple)`, options of `ring.cl` plus `-DTS=<tile>`: `TS×TS` work-groups (dimension 0 `j`, dimension 1 `i`), one
+  accumulator per work item. Per `k` tile it loads the `TS×TS` tiles of `A` and `B` into local memory
+  (out-of-range positions load `0`), a barrier, then adds `A[i,k]*B[k,j]` only for the `k` of the tile below
+  `K`, in increasing order, a barrier. Out-of-range positions are never added (`acc + 0·0` would turn `-0`
+  into `+0`, `∞·0` is NaN), so the result does not depend on `TS`. Work items outside the output do not write.
+  No register blocking: the GPU path already beats the CPU path by ~90× at `1024³` (below), so it is left to
+  the Phase 6 benchmarks if GEMM performance matters there.
+- **Tile size from the device.** `TS` is the largest power of two `≤ 16` with `TS² ≤ min(device max work-group
+  size, test cap)` and `TS² ≤ CL_KERNEL_WORK_GROUP_SIZE` of the program built with it (halved otherwise); one
+  cached program per `TS`. The test cap of (d) therefore selects the tile size: caps 256, 64, 32, 1 give
+  `TS` = 16, 8, 4, 1.
+- **Layouts.** Three axis groups, each normalised jointly by `numleanopencl_layout_read`: `is` (A, C), `js`
+  (B, C), `ks` (A, B), offsets kept separately; the kernel takes one strided axis per group (0 axes: stride
+  0), so transposed operands are just strides. A group that keeps more than one axis packs its operands
+  into contiguous row-major temporaries with `numleanopencl_layout_copy` (data movement only): `A → [I, K]`,
+  `B → [K, J]` (1 allocation and the copy launches each); `C → [I, J]` (1 allocation, copied in before and back
+  after the kernel). An operand is packed if any of its groups is multi-axis (and `A`, `B` only when `K > 0`).
+  The copy descriptors are not re-normalised: their launches are 1 up to 4 axes, else the product of the outer
+  extents.
+- **Extern** `numleanopencl_ring_gemm(n, inst, kind, alpha, beta, A, B, C, isExt, jsExt, ksExt, aOff, aIs, aKs,
+  bOff, bKs, bJs, cOff, cIs, cJs)` (`C` owned, the rest borrowed; the strides of each operand split into its
+  two groups with `stride.fst`/`.snd`, as NumLean's `ArrayType.tensorGemmImpl`). No output (`I·J = 0`): `C`, no
+  OpenCL call. `K = 0`: one launch writing `alpha * 0 + beta * C`. Bounds of `C` always, of `A` and `B` when `K >
+  0`. `C` through `numleanopencl_buffer_unshare` (in place when exclusive and not `A`/`B`); host-view `A`/`B`
+  uploaded (nothing for an empty `A`). `alpha`, `beta` dual.
+- **Counts** (exact in the tests; 0 syncs, 0 bytes down; all four host/pending combinations of `alpha`, `beta`):
+
+  | case | launches | allocations | bytes up |
+  |---|---|---|---|
+  | exclusive `C` (row-major or transposed operands) | 1 | 0 | 0 |
+  | shared `C` (original unchanged) | 1 | 1 | 0 |
+  | host-view `C` / host-view `A` | 1 | 1 | `cn·e` / `an·e` |
+  | host-view `A` with `K = 0` (empty `A`) | 1 | 0 | 0 |
+  | `is = (2,3)`, column-major `C`: pack `A` and `C` | 1 + 1 + 2 (copy `A`, copy `C` in and back) | 2 | 0 |
+  | `ks = (4,5)`, column-major `A`: pack `A` and `B` | 1 + 2 | 2 | 0 |
+  | `5×0×7` (`K = 0`) | 1 | 0 | 0 |
+  | `0×4×7` (no output) | 0 | 0 | 0 |
+
+- **Observations** (Intel Iris Xe, `lake test`, 2026-10-23; data `± (1 + k/1000)·2^e`, `e ∈ [-10, 10]`, some
+  `-0`; `alpha = 1.37`, `beta = -0.625`, complex `⟨0.75, -1.25⟩`, `⟨-0.5, 0.375⟩`). All 96 comparisons (12
+  shapes/layouts × 4 scalar combinations × 2 types: `1×1×1`, `17×33×9`, `256³`, `1024³`, `5×0×7`, `0×4×7`,
+  transposed `A`/`B`/`C` at `17×33×9` and `256³`, transposed `A`, the two pack paths, and `64×300×50` against a
+  64-entry sample of the fold written out on the host) are **bit-identical** to NumLean's `ArrayType.tensorGemm`
+  on `Buffer K` (0 mismatches, max 0 ulp; failing tolerance 2 ulp per component). The full host comparison is
+  used at `1024³` too: the host GEMM takes 7.65 s (`Float32`) and 9.7 s (`Complex32`), 35 ms / 56 ms at `256³`.
+  Identical bits under the caps 256, 64, 32, 1 (tile sizes 16, 8, 4, 1; at `17×33×9`, `256³` and the `is` pack
+  path) and over 10 runs.
+- **Performance indication for Phase 6:** `1024³` `Float32`, row-major, `TS = 16`, median of five on fresh
+  exclusive `C` with a final sync (reading one element): **86.9 ms, 24.7 GFLOP/s**; the host
+  `ArrayType.tensorGemm` takes 7.65 s at `1024³` (≈ 0.28 GFLOP/s), so the GPU path beats the CPU path by ~90×.
+
 ## Phase 6: End to end, benchmarks, documentation
 
 - The NumLean tensor algebra on GPU tensors, through the normal API only: `x + y`, `x - y`,

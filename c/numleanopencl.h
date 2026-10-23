@@ -286,6 +286,9 @@ cl_int numleanopencl_layout_swap(const numleanopencl_layout* L, size_t eb, cl_me
 // `NumLean.OpenCL.Spec.reduceLog2Lanes` / `reduceLog2Groups` and LOG2_LANES / LOG2_GROUPS in reduce.cl.
 #define NUMLEANOPENCL_REDUCE_LOG2_LANES 8
 #define NUMLEANOPENCL_REDUCE_LOG2_GROUPS 6
+// The largest tile size of `opencl/gemm.cl` (`c/numleanopencl_gemm.c`): `TS×TS` work-groups, `TS` halved
+// until the device, the kernel and the test cap allow it. The result does not depend on `TS`.
+#define NUMLEANOPENCL_GEMM_TS 16
 // The most by-value arguments after the layout arguments of a ring kernel.
 #define NUMLEANOPENCL_RING_MAX_EXTRA 12
 
