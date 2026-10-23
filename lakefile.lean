@@ -97,3 +97,10 @@ lean_exe tests where
   root := `Tests
   moreLinkLibs := #[libNumLeanOpenCLNative]
   moreLinkArgs := numLeanNativeLinkArgs
+
+/-- The power-iteration example (`Examples/PowerIteration.lean`): `lake exe powerIteration [n iterations
+interval]`. `Examples.*` collides with no other package. -/
+lean_exe powerIteration where
+  root := `Examples.PowerIteration
+  moreLinkLibs := #[libNumLeanOpenCLNative]
+  moreLinkArgs := numLeanNativeLinkArgs

@@ -2850,3 +2850,48 @@ The readback of the `inner` result is 1 sync, 4 bytes down and 1 scalar transfer
   has metavariables; the coercion does not fire.
 - `View.extract` is a per-element path on every non-host backend (Phase 4 (f)); slices that feed the algebra
   (`inner` of a row) pay `1 + k` allocations.
+
+#### (c) Power iteration example (2026-10-23)
+
+`Examples/PowerIteration.lean`, the root of `lean_exe powerIteration` in `lakefile.lean` (root `Examples.PowerIteration`,
+`moreLinkLibs := #[libNumLeanOpenCLNative]`, `moreLinkArgs := numLeanNativeLinkArgs`, like `tests`). The module prefix
+`Examples` collides with no package in `.lake/packages` (Mathlib has `Counterexamples`, a different name), so no distinct
+prefix is needed. `lake exe powerIteration [n [iterations [interval]]]`, defaults `1024 200 20`; running the built binary
+takes about 1.7 s (`lake exe` itself spends about 15 s checking the build graph).
+
+**Algorithm.** `A = H D H`, `H = I − 2vvᵀ` (`‖v‖ = 1`, `v_i ∝ 1 + 0.5 sin(0.7 i)`), `D` with `2.0`, `1.8` and entries in
+`[-1, 1]` (`((37k) mod 201 − 100)/100`), so the eigenvalues are `D`'s entries (dominant `2.0`, ratio `0.9`, eigenvector
+`H e₀`). `A = D − 2vwᵀ − 2wvᵀ + 4(vᵀw)vvᵀ`, `w = Dv`, is formed in `O(n²)` on the host in `Float` and rounded entry by
+entry (symmetric by construction). `A` and the start vector are uploaded once with `Tensor.ofHost`. Each step, with
+NumLean's normal API on `(CL Float32)^[…]`:
+
+```
+y := Tensor.matVecMul A x
+λ := inner (CL Float32) x y            -- only at a reported iterate; xᵀ A x with ‖x‖ = 1
+x := (RNorm.rnorm y)⁻¹ • y             -- pending rnorm, pending inverse, `•` with a pending scalar
+```
+
+**Counters** (n = 1024, exact, measured on one iteration of each kind and equal to the totals of the loop):
+
+| step | launches | allocations | syncs |
+|---|---|---|---|
+| iteration without a report | 7 (fill of the zero output, GEMV, 2 for the dot inside `rnorm`, `sqrt`, `⁻¹`, `•`) | 3 (GEMV output; partials and result of the dot) | 0 |
+| report (`inner x y`, `toHost`) | + 2 | + 2 | + 1 (4 bytes down, 1 scalar transfer) |
+| the loop of 200 iterations, 10 reports | 1420 = 200·7 + 10·2 | 620 = 200·3 + 10·2 | 10 |
+
+`hostSyncs` of the counted loop equals the number of reported iterates (checked, exit code 1 otherwise); bytes up 0,
+bytes down 40 (ten 4-byte reads), 10 scalar transfers. The normalization (`rnorm`, `⁻¹`, `•`) costs no sync because the
+scalars stay pending and `•` takes the pending scalar as a kernel argument; `y` is exclusive at its last use, so `•` and
+the scalar kernels work in place.
+
+**Convergence** (Iris Xe, `n = 1024`): `λ` at iterate 20: 1.979712 (error 2.0·10⁻²), 40: 1.999667 (3.3·10⁻⁴), 60:
+1.999995 (5·10⁻⁶), from 80 on 2.000000 (error below the printed precision), the Rayleigh quotient converging like
+`0.81ᵏ`. Final: device 2.000000, host `Float32^[n]` iteration 2.000001, known 2.0; eigenvector error `min ‖x ∓ u‖∞` 0.000000
+(printed to six places). Stated tolerances (checked): `|device − known| ≤ 2·10⁻⁴`, `|device − host| ≤ 10⁻⁴` (the device
+sums in a tree, NumLean's host sequentially).
+
+**Run time** (n = 1024, 200 iterations, Iris Xe): the device loop 118–152 ms including the 10 syncs and the first-use
+kernel build (about 0.6–0.75 ms per iteration), the host loop on `Float32^[n]` 297–336 ms. One pitfall found on the way:
+the one-iteration counter probe has to go through an `IO.Ref` (`inside`), as in the tests, otherwise the compiler floats
+the pure `stepDevice A x0 false` out of `OpenCL.withCounters` and the probe reports 0 launches; the loop itself is not
+affected because its state changes every iteration.
