@@ -3277,4 +3277,44 @@ NumLean's generic `maxEntry`/`softmax` still cannot route to these functions; th
 - The declarations of `OpenCLType`, `CL` and `CLScalar`/`CLRingScalar` (outParam) and their docstrings.
 - The `@[extern] unsafe def …Raw` launchers listed above.
 
+### The order-preserving tree of the max kernel (`Spec/OrderedTree.lean`)
+
+`NumLean.OpenCL.Spec.orderedTree op e lgL lgG N f` is the logical body of the max kernel. It is generic in `op : K → K → K`
+and in `e : K`, the value of an empty lane. For `CLTensor.maxEntry`, `op` is `ROps.max` and `e` is `-∞`.
+- **Contiguous lanes.** There are `P = L·G` lanes, with `L = 2^lgL` and `G = 2^lgG`, and the chunk size is
+  `C = chunkSize P N = (N + P - 1) / P = ⌈N / P⌉`. Lane `q` folds `[q·C, min((q+1)·C, N))` left to right from `e`:
+  `chunkFold op e C N f q = Fin.foldl (chunkCount C N q) (fun acc k => op acc (f (q·C + k))) e`, where
+  `chunkCount C N q = min C (N - q·C)`. An empty chunk gives `e`.
+- **Adjacent-pair tree.** `pairTree op (k+1) v = pairTree op k (fun i => op (v (2i)) (v (2i+1)))` and
+  `pairTree op 0 v = v 0`. It is the kernel loop `for s = 1, 2, …: buf[2sv] = op(buf[2sv], buf[2sv+s])`, and the left
+  operand always covers the lower indices.
+- `orderedGroup op e lgL lgG N f g = pairTree op lgL (fun l => chunkFold … (g·L + l))` is stage 1 of a work-group.
+  `orderedTree = pairTree op lgG (orderedGroup …)` is stage 2 over the group values.
+- **Constants.** `maxLog2Lanes = 8` and `maxLog2Groups = 6` (`L = 256`, `G = 64`, `P = 16384`) are the same literals as
+  `reduceLog2Lanes`/`reduceLog2Groups`, so the max kernel can use the dot's launch geometry. `maxTree op e N f` is
+  `orderedTree` with these constants.
+- **Bandwidth caveat.** With contiguous lanes, adjacent work items read addresses `C` elements apart, so stage 1 is not
+  coalesced. Each work item still reads its chunk sequentially through the cache. If r7 measures this as too slow and
+  picks the coalesced variant (contiguous tiles per work-group through local memory), the definitions here must be
+  changed to that variant's exact order, which must also preserve order.
+- **Theorems.** They assume `op` associative and `e` a two-sided identity, passed as explicit hypotheses with no float
+  laws.
+  - `orderedTree_eq_foldl : orderedTree op e lgL lgG N f = Fin.foldl N (fun acc i => op acc (f i)) e`.
+  - `orderedTree_succ_eq_foldl : orderedTree op e lgL lgG (n+1) f = Fin.foldl n (fun m i => op m (f i.succ)) (f 0)`,
+    which has the shape of `Tensor.maxEntry`.
+  - `maxTree_eq_foldl` is the same with the kernel's constants.
+  - The proof works with `l.foldl op e` on lists, which is a monoid product. It uses `foldl_append_eq` and
+    `foldl_flatten_eq`, and `foldl_ofFn_pad` (trailing `e`s are ignored). `pairTree_eq_foldl` and `chunkFold_eq_foldl`
+    show that a lane is its chunk padded by `e` up to `C` terms, using `padded e f`. `foldl_ofFn_mul` regroups
+    `Fin (m·n)` into `m` blocks of `n`, which is used twice: groups × lanes, then lanes × chunk.
+- **Tensor level.** `tensorMaxWith op e xs xmap = maxTree op e (numel shape) (entryAt xs xmap)` uses the row-major
+  `entryAt` of `Spec/Reduce.lean`. It comes with `tensorMaxWith_eq_foldl`, and with map lemmas `map_chunkFold`,
+  `map_pairTree`, `map_orderedTree`, `map_maxTree` and `map_tensorMaxWith` for `φ` with `φ (op a b) = op' (φ a) (φ b)` and
+  `φ e = e'`. The map lemmas need no associativity.
+- **Tests.** `Tests/OpenCLTests/OrderedTreeSpec.lean` is the test group `OrderedTreeSpec`. Its `#guard`s pin the shape on
+  a free term algebra: `(l0 ⊕ l1) ⊕ (l2 ⊕ l3)`, `e` in front of every lane, and empty lanes. With string `++`, which is
+  associative but not commutative, they check that the tree equals the fold for `N = 1, 31, P + 3`, and for all
+  `N < 40` with `lgL, lgG < 3`. A column-major tensor case is included. At run time the group checks `P + 3` strings,
+  and `max` on `Nat` up to `N = 10^6` (about 40 ms on the host).
+
 (Later steps add their findings here.)
