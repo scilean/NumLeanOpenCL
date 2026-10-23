@@ -5,7 +5,7 @@ public import NumLeanOpenCL.Data.Ring.Basic
 /-!
 # `tensorGemm` as a tiled local-memory kernel
 
-`CLScalar.tensorGemm alpha beta A amap B bmap C cmap hcmap` on `Tensor KCL (Fin _)` runs the kernel
+`CLScalar.tensorGemm alpha beta A amap B bmap C cmap hcmap` on `(CL K)^[_]` runs the kernel
 `gemm_tiled` of `opencl/gemm.cl` (`c/numleanopencl_gemm.c`): `C[cmap (i, j)] := alpha * acc + beta *
 C[cmap (i, j)]`, where `acc` starts at `0` and adds `A[amap (i, k)] * B[bmap (k, j)]` for `k` in index order.
 That is exactly NumLean's `Vector.tensorGemm`, so the logical body is NumLean's generic
@@ -32,6 +32,7 @@ open Tensor Interfaces.Algebra
 
 section Raw
 
+-- The `…Raw` externs keep `KCL`: an `OpenCLType` binder would become an extern argument.
 variable {K : Type} {KCL : Type}
 
 /-- The launcher behind `tensorGemm` (`c/numleanopencl_gemm.c`, kernel `gemm_tiled`): for every `(i, j)`
@@ -49,23 +50,23 @@ unsafe def tensorGemmRaw {e : @& Nat} [_inst : @& ByteRepr K e] [NeZero e] (_kin
 end Raw
 
 variable {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
-  [CLScalar K KCL] [HasDefaultFlatRepr KCL (CLBuffer K)]
+  [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)]
 
 -- As in `Elementwise.lean`, every declaration takes the ring instances explicitly.
 
 /-- Run-time body of `tensorGemmBuf`: the three groups and one call of `tensorGemmRaw`. -/
 @[inline] unsafe def tensorGemmBufImpl {an bn cn : Nat} {ri rj rk : Rank} {is : Shape ri} {js : Shape rj}
-    {ks : Shape rk} [RingOps K] [Star K] [RingOps KCL] [Star KCL] [CLRingScalar K KCL]
-    (alpha beta : KCL) (A : Tensor KCL (Fin an)) (amap : Layout (.prod is ks) h(an))
-    (B : Tensor KCL (Fin bn)) (bmap : Layout (.prod ks js) h(bn))
-    (C : Tensor KCL (Fin cn)) (cmap : Layout (.prod is js) h(cn)) (_hcmap : cmap.Injective) : CLBuffer K :=
+    {ks : Shape rk} [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)]
+    (alpha beta : CL K) (A : (CL K)^[an]) (amap : Layout (.prod is ks) h(an))
+    (B : (CL K)^[bn]) (bmap : Layout (.prod ks js) h(bn))
+    (C : (CL K)^[cn]) (cmap : Layout (.prod is js) h(cn)) (_hcmap : cmap.Injective) : CLBuffer K :=
   let aIs := (loopStrides (amap.stride.fst.toVector.map (·.toScalar.toUSize))).toArray
   let aKs := (loopStrides (amap.stride.snd.toVector.map (·.toScalar.toUSize))).toArray
   let bKs := (loopStrides (bmap.stride.fst.toVector.map (·.toScalar.toUSize))).toArray
   let bJs := (loopStrides (bmap.stride.snd.toVector.map (·.toScalar.toUSize))).toArray
   let cIs := (loopStrides (cmap.stride.fst.toVector.map (·.toScalar.toUSize))).toArray
   let cJs := (loopStrides (cmap.stride.snd.toVector.map (·.toScalar.toUSize))).toArray
-  tensorGemmRaw (CLRingScalar.kind (K := K) (n := e) (KCL := KCL)) alpha beta A.data B.data C.data
+  tensorGemmRaw (CLRingScalar.kind (K := K) (n := e) (KCL := CL K)) alpha beta A.data B.data C.data
     (layoutExtents is) (layoutExtents js) (layoutExtents ks)
     (layoutOffset amap) aIs aKs (layoutOffset bmap) bKs bJs (layoutOffset cmap) cIs cJs
 
@@ -73,27 +74,27 @@ variable {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType
 operands), in place when the storage of `C` is exclusive. -/
 @[implemented_by tensorGemmBufImpl]
 def tensorGemmBuf {an bn cn : Nat} {ri rj rk : Rank} {is : Shape ri} {js : Shape rj} {ks : Shape rk}
-    [RingOps K] [Star K] [RingOps KCL] [Star KCL] [CLRingScalar K KCL]
-    (alpha beta : KCL) (A : Tensor KCL (Fin an)) (amap : Layout (.prod is ks) h(an))
-    (B : Tensor KCL (Fin bn)) (bmap : Layout (.prod ks js) h(bn))
-    (C : Tensor KCL (Fin cn)) (cmap : Layout (.prod is js) h(cn)) (hcmap : cmap.Injective) : CLBuffer K :=
+    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)]
+    (alpha beta : CL K) (A : (CL K)^[an]) (amap : Layout (.prod is ks) h(an))
+    (B : (CL K)^[bn]) (bmap : Layout (.prod ks js) h(bn))
+    (C : (CL K)^[cn]) (cmap : Layout (.prod is js) h(cn)) (hcmap : cmap.Injective) : CLBuffer K :=
   (ArrayType.tensorGemm alpha beta A amap B bmap C cmap hcmap).data
 
 theorem size_tensorGemmBuf {an bn cn : Nat} {ri rj rk : Rank} {is : Shape ri} {js : Shape rj}
-    {ks : Shape rk} [RingOps K] [Star K] [RingOps KCL] [Star KCL] [CLRingScalar K KCL]
-    (alpha beta : KCL) (A : Tensor KCL (Fin an)) (amap : Layout (.prod is ks) h(an))
-    (B : Tensor KCL (Fin bn)) (bmap : Layout (.prod ks js) h(bn))
-    (C : Tensor KCL (Fin cn)) (cmap : Layout (.prod is js) h(cn)) (hcmap : cmap.Injective) :
+    {ks : Shape rk} [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)]
+    (alpha beta : CL K) (A : (CL K)^[an]) (amap : Layout (.prod is ks) h(an))
+    (B : (CL K)^[bn]) (bmap : Layout (.prod ks js) h(bn))
+    (C : (CL K)^[cn]) (cmap : Layout (.prod is js) h(cn)) (hcmap : cmap.Injective) :
     (tensorGemmBuf alpha beta A amap B bmap C cmap hcmap).size = cn :=
   size_data_eq _
 
 /-- Run-time body of `tensorGemm`: `tensorGemmBuf` with its size proof. -/
 def tensorGemmImpl {an bn cn : Nat} {ri rj rk : Rank} {is : Shape ri} {js : Shape rj} {ks : Shape rk}
-    [RingOps K] [Star K] [RingOps KCL] [Star KCL] [CLRingScalar K KCL]
-    (alpha beta : KCL) (A : Tensor KCL (Fin an)) (amap : Layout (.prod is ks) h(an))
-    (B : Tensor KCL (Fin bn)) (bmap : Layout (.prod ks js) h(bn))
-    (C : Tensor KCL (Fin cn)) (cmap : Layout (.prod is js) h(cn)) (hcmap : cmap.Injective) :
-    Tensor KCL (Fin cn) :=
+    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)]
+    (alpha beta : CL K) (A : (CL K)^[an]) (amap : Layout (.prod is ks) h(an))
+    (B : (CL K)^[bn]) (bmap : Layout (.prod ks js) h(bn))
+    (C : (CL K)^[cn]) (cmap : Layout (.prod is js) h(cn)) (hcmap : cmap.Injective) :
+    (CL K)^[cn] :=
   tensorOfBuffer (tensorGemmBuf alpha beta A amap B bmap C cmap hcmap)
     (size_tensorGemmBuf alpha beta A amap B bmap C cmap hcmap)
 
@@ -103,19 +104,19 @@ tensors, the sum in index order. Logically NumLean's generic `ArrayType.tensorGe
 `C` is exclusive. -/
 @[expose, implemented_by tensorGemmImpl]
 def tensorGemm {an bn cn : Nat} {ri rj rk : Rank} {is : Shape ri} {js : Shape rj} {ks : Shape rk}
-    [RingOps K] [Star K] [RingOps KCL] [Star KCL] [CLRingScalar K KCL]
-    (alpha beta : KCL) (A : Tensor KCL (Fin an)) (amap : Layout (.prod is ks) h(an))
-    (B : Tensor KCL (Fin bn)) (bmap : Layout (.prod ks js) h(bn))
-    (C : Tensor KCL (Fin cn)) (cmap : Layout (.prod is js) h(cn)) (hcmap : cmap.Injective) :
-    Tensor KCL (Fin cn) :=
+    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)]
+    (alpha beta : CL K) (A : (CL K)^[an]) (amap : Layout (.prod is ks) h(an))
+    (B : (CL K)^[bn]) (bmap : Layout (.prod ks js) h(bn))
+    (C : (CL K)^[cn]) (cmap : Layout (.prod is js) h(cn)) (hcmap : cmap.Injective) :
+    (CL K)^[cn] :=
   ArrayType.tensorGemm alpha beta A amap B bmap C cmap hcmap
 
 /-- The logical body of `tensorGemm` is NumLean's `Vector.tensorGemm` on the specification vectors. -/
 theorem toVector_tensorGemm {an bn cn : Nat} {ri rj rk : Rank} {is : Shape ri} {js : Shape rj}
-    {ks : Shape rk} [RingOps K] [Star K] [RingOps KCL] [Star KCL] [CLRingScalar K KCL]
-    (alpha beta : KCL) (A : Tensor KCL (Fin an)) (amap : Layout (.prod is ks) h(an))
-    (B : Tensor KCL (Fin bn)) (bmap : Layout (.prod ks js) h(bn))
-    (C : Tensor KCL (Fin cn)) (cmap : Layout (.prod is js) h(cn)) (hcmap : cmap.Injective) :
+    {ks : Shape rk} [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)]
+    (alpha beta : CL K) (A : (CL K)^[an]) (amap : Layout (.prod is ks) h(an))
+    (B : (CL K)^[bn]) (bmap : Layout (.prod ks js) h(bn))
+    (C : (CL K)^[cn]) (cmap : Layout (.prod is js) h(cn)) (hcmap : cmap.Injective) :
     (tensorGemm alpha beta A amap B bmap C cmap hcmap).toVector =
       Vector.tensorGemm alpha beta A.toVector amap B.toVector bmap C.toVector cmap hcmap :=
   ArrayType.toVector_tensorGemm alpha beta A amap B bmap C cmap hcmap

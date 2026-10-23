@@ -114,13 +114,13 @@ end Vector
 namespace CLScalar
 
 variable {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
-  [CLScalar K KCL] [HasDefaultFlatRepr KCL (CLBuffer K)] [HasDefaultFlatRepr K (Buffer K)]
+  [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr K (Buffer K)]
 
 /-- `tensorScatterAdd` on the device, brought to the host, is NumLean's ordered `tensorScatterAdd` on
 `Buffer K` with the host data. -/
 theorem toHost_tensorScatterAdd {m n : Nat} {r : Rank} {shape : Shape r}
-    [RingOps K] [Star K] [RingOps KCL] [Star KCL] [CLRingScalar K KCL]
-    (src : Tensor KCL (Fin n)) (srcMap : Layout shape h(n)) (dst : Tensor KCL (Fin m))
+    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)]
+    (src : (CL K)^[n]) (srcMap : Layout shape h(n)) (dst : (CL K)^[m])
     (dstMap : Layout shape h(m)) :
     Tensor.toHost (X := K) (tensorScatterAdd src srcMap dst dstMap) =
       ArrayType.tensorScatterAdd (Ks := Buffer K) (Tensor.toHost (X := K) src) srcMap

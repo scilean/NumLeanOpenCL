@@ -120,15 +120,15 @@ end Vector
 namespace CLScalar
 
 variable {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
-  [CLScalar K KCL] [HasDefaultFlatRepr KCL (CLBuffer K)] [HasDefaultFlatRepr K (Buffer K)]
+  [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr K (Buffer K)]
 
 /-- `tensorGemm` on the device, brought to the host, is NumLean's `ArrayType.tensorGemm` on `Buffer K` with
 the host data. -/
 theorem toHost_tensorGemm {an bn cn : Nat} {ri rj rk : Rank} {is : Shape ri} {js : Shape rj}
-    {ks : Shape rk} [RingOps K] [Star K] [RingOps KCL] [Star KCL] [CLRingScalar K KCL]
-    (alpha beta : KCL) (A : Tensor KCL (Fin an)) (amap : Layout (.prod is ks) h(an))
-    (B : Tensor KCL (Fin bn)) (bmap : Layout (.prod ks js) h(bn))
-    (C : Tensor KCL (Fin cn)) (cmap : Layout (.prod is js) h(cn)) (hcmap : cmap.Injective) :
+    {ks : Shape rk} [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)]
+    (alpha beta : CL K) (A : (CL K)^[an]) (amap : Layout (.prod is ks) h(an))
+    (B : (CL K)^[bn]) (bmap : Layout (.prod ks js) h(bn))
+    (C : (CL K)^[cn]) (cmap : Layout (.prod is js) h(cn)) (hcmap : cmap.Injective) :
     Tensor.toHost (X := K) (tensorGemm alpha beta A amap B bmap C cmap hcmap) =
       ArrayType.tensorGemm (Ks := Buffer K) (OpenCLType.toHost alpha) (OpenCLType.toHost beta)
         (Tensor.toHost (X := K) A) amap (Tensor.toHost (X := K) B) bmap (Tensor.toHost (X := K) C) cmap
@@ -136,7 +136,7 @@ theorem toHost_tensorGemm {an bn cn : Nat} {ri rj rk : Rank} {is : Shape ri} {js
   apply toHost_eq_of_toVector
   rw [toVector_tensorGemm, ArrayType.toVector_tensorGemm, toVector_toHost, toVector_toHost,
     toVector_toHost]
-  exact Vector.map_tensorGemm (OpenCLType.toHost : KCL → K) (CLRingScalar.toHost_zero (K := K) (n := e))
+  exact Vector.map_tensorGemm (OpenCLType.toHost : CL K → K) (CLRingScalar.toHost_zero (K := K) (n := e))
     (CLRingScalar.toHost_add (K := K) (n := e)) (CLRingScalar.toHost_mul (K := K) (n := e)) _ _ _ _ _ _ _ _
     hcmap
 

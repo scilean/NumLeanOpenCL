@@ -6,7 +6,7 @@ public import NumLean.Data.ArrayType.TensorScatter
 /-!
 # `tensorScatterAdd` without atomics
 
-`CLScalar.tensorScatterAdd src srcMap dst dstMap` on `Tensor KCL (Fin _)` runs the kernels of
+`CLScalar.tensorScatterAdd src srcMap dst dstMap` on `(CL K)^[_]` runs the kernels of
 `opencl/scatter.cl` (`c/numleanopencl_scatter.c`). Its logical body is NumLean's generic
 `ArrayType.tensorScatterAdd` at `Ks := CLBuffer K`, the ordered fold `Vector.tensorScatterAdd`
 (`toVector_tensorScatterAdd`): `dst[dstMap i] := dst[dstMap i] + src[srcMap i]` for `i` in the row-major order
@@ -49,16 +49,16 @@ unsafe def tensorScatterAddRaw {e : @& Nat} [_inst : @& ByteRepr K e] [NeZero e]
 end Raw
 
 variable {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
-  [CLScalar K KCL] [HasDefaultFlatRepr KCL (CLBuffer K)]
+  [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)]
 
 -- As in `Elementwise.lean`, every declaration takes the ring instances explicitly.
 
 /-- Run-time body of `tensorScatterAddBuf`: the descriptor and one call of `tensorScatterAddRaw`. -/
 @[inline] unsafe def tensorScatterAddBufImpl {m n : Nat} {r : Rank} {shape : Shape r}
-    [RingOps K] [Star K] [RingOps KCL] [Star KCL] [CLRingScalar K KCL]
-    (src : Tensor KCL (Fin n)) (srcMap : Layout shape h(n)) (dst : Tensor KCL (Fin m))
+    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)]
+    (src : (CL K)^[n]) (srcMap : Layout shape h(n)) (dst : (CL K)^[m])
     (dstMap : Layout shape h(m)) : CLBuffer K :=
-  tensorScatterAddRaw (CLRingScalar.kind (K := K) (n := e) (KCL := KCL)) src.data dst.data
+  tensorScatterAddRaw (CLRingScalar.kind (K := K) (n := e) (KCL := CL K)) src.data dst.data
     (layoutExtents shape) (layoutOffset srcMap) (layoutStrides srcMap) (layoutOffset dstMap)
     (layoutStrides dstMap)
 
@@ -66,22 +66,22 @@ variable {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType
 non-injective destination), in place when the storage of `dst` is exclusive. -/
 @[implemented_by tensorScatterAddBufImpl]
 def tensorScatterAddBuf {m n : Nat} {r : Rank} {shape : Shape r}
-    [RingOps K] [Star K] [RingOps KCL] [Star KCL] [CLRingScalar K KCL]
-    (src : Tensor KCL (Fin n)) (srcMap : Layout shape h(n)) (dst : Tensor KCL (Fin m))
+    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)]
+    (src : (CL K)^[n]) (srcMap : Layout shape h(n)) (dst : (CL K)^[m])
     (dstMap : Layout shape h(m)) : CLBuffer K :=
   (ArrayType.tensorScatterAdd src srcMap dst dstMap).data
 
 theorem size_tensorScatterAddBuf {m n : Nat} {r : Rank} {shape : Shape r}
-    [RingOps K] [Star K] [RingOps KCL] [Star KCL] [CLRingScalar K KCL]
-    (src : Tensor KCL (Fin n)) (srcMap : Layout shape h(n)) (dst : Tensor KCL (Fin m))
+    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)]
+    (src : (CL K)^[n]) (srcMap : Layout shape h(n)) (dst : (CL K)^[m])
     (dstMap : Layout shape h(m)) : (tensorScatterAddBuf src srcMap dst dstMap).size = m :=
   size_data_eq _
 
 /-- Run-time body of `tensorScatterAdd`: `tensorScatterAddBuf` with its size proof. -/
 def tensorScatterAddImpl {m n : Nat} {r : Rank} {shape : Shape r}
-    [RingOps K] [Star K] [RingOps KCL] [Star KCL] [CLRingScalar K KCL]
-    (src : Tensor KCL (Fin n)) (srcMap : Layout shape h(n)) (dst : Tensor KCL (Fin m))
-    (dstMap : Layout shape h(m)) : Tensor KCL (Fin m) :=
+    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)]
+    (src : (CL K)^[n]) (srcMap : Layout shape h(n)) (dst : (CL K)^[m])
+    (dstMap : Layout shape h(m)) : (CL K)^[m] :=
   tensorOfBuffer (tensorScatterAddBuf src srcMap dst dstMap) (size_tensorScatterAddBuf src srcMap dst dstMap)
 
 /-- Ordered scatter-add on device tensors: `dst[dstMap i] := dst[dstMap i] + src[srcMap i]` for `i` in
@@ -90,15 +90,15 @@ at `Ks := CLBuffer K`; at run time without atomics (an elementwise launch or the
 place when `dst` is exclusive. -/
 @[expose, implemented_by tensorScatterAddImpl]
 def tensorScatterAdd {m n : Nat} {r : Rank} {shape : Shape r}
-    [RingOps K] [Star K] [RingOps KCL] [Star KCL] [CLRingScalar K KCL]
-    (src : Tensor KCL (Fin n)) (srcMap : Layout shape h(n)) (dst : Tensor KCL (Fin m))
-    (dstMap : Layout shape h(m)) : Tensor KCL (Fin m) :=
+    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)]
+    (src : (CL K)^[n]) (srcMap : Layout shape h(n)) (dst : (CL K)^[m])
+    (dstMap : Layout shape h(m)) : (CL K)^[m] :=
   ArrayType.tensorScatterAdd src srcMap dst dstMap
 
 /-- The logical body of `tensorScatterAdd` is NumLean's ordered fold on the specification vectors. -/
 theorem toVector_tensorScatterAdd {m n : Nat} {r : Rank} {shape : Shape r}
-    [RingOps K] [Star K] [RingOps KCL] [Star KCL] [CLRingScalar K KCL]
-    (src : Tensor KCL (Fin n)) (srcMap : Layout shape h(n)) (dst : Tensor KCL (Fin m))
+    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)]
+    (src : (CL K)^[n]) (srcMap : Layout shape h(n)) (dst : (CL K)^[m])
     (dstMap : Layout shape h(m)) :
     (tensorScatterAdd src srcMap dst dstMap).toVector =
       Vector.tensorScatterAdd src.toVector srcMap dst.toVector dstMap :=

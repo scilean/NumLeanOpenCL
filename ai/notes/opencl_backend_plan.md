@@ -3249,4 +3249,15 @@ NumLean's generic `maxEntry`/`softmax` still cannot route to these functions; th
   docstrings. `(CL K)^[n]` needs `NumLean.Data.Tensor.Notation`, now imported by `TensorType.lean`; without it `^[` parses as
   `Nat.iterate`.
 
+- `Data/Ring/{Basic,Elementwise,Reduce,Gemv,Gemm,Scatter,Instances,Laws,LawsReduce}.lean`: `CL K` and `(CL K)^[n]` elaborate
+  everywhere, including the ring binders `[RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)]`, the `…Impl` bodies and
+  their `implemented_by` wrappers (same binders), and the named argument `CLRingScalar.kind (KCL := CL K)`. Exceptions, each
+  with a comment in the source, all inside `section Raw`:
+  - the `@[extern] unsafe def …Raw` launchers `tensorScalRaw`, `tensorAxpyRaw`, `tensorAxpySelfRaw`, `tensorGerRaw`
+    (`Elementwise.lean`), `tensorGemvRaw` (`Gemv.lean`), `tensorGemmRaw` (`Gemm.lean`) keep `{KCL : Type}` and `@& KCL` for
+    the scalar arguments, and `tensorSumRaw`, `tensorDotRaw` (`Reduce.lean`) keep `KCL` for the result and the borrowed
+    `[_dflt : @& Inhabited KCL]`: an `OpenCLType` binder would become an extern argument. `tensorScatterAddRaw` has no `KCL`.
+  The generated C of `CLScalar.tensorAxpy` at `(CL Float32)^[n]` is unchanged in shape: `tensorAxpyImpl` specialized, one
+  call of `numleanopencl_ring_axpy` (checked with `lake env lean -c` on a scratch file outside the repository).
+
 (Later steps add their findings here.)

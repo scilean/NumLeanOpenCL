@@ -10,7 +10,7 @@ public import NumLean.Interfaces.TensorAlgebra
 public import NumLean.Interfaces.TensorScatter
 
 /-!
-# `TensorRingOps (CLBuffer K) KCL` and `TensorScatterAddOps (CLBuffer K) KCL`
+# `TensorRingOps (CLBuffer K) (CL K)` and `TensorScatterAddOps (CLBuffer K) (CL K)`
 
 The algebra of NumLean's `Tensor` on device tensors runs as the OpenCL kernels of Phase 5: the nine fields
 of `TensorRingOps` are the wrappers `CLScalar.tensorSum`, `tensorAxpy`, `tensorAxpySelf`, `tensorScal`,
@@ -36,9 +36,9 @@ open Interfaces.Algebra
 
 /-- The ring operations of the tensor algebra on device tensors run as kernels. -/
 instance instTensorRingOpsCLBuffer {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] {KCL : Type}
-    [OpenCLType K KCL] [CLScalar K KCL] [HasDefaultFlatRepr KCL (CLBuffer K)]
-    [RingOps K] [Star K] [RingOps KCL] [Star KCL] [CLRingScalar K KCL] :
-    TensorRingOps (CLBuffer K) KCL where
+    [OpenCLType K KCL] [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)]
+    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)] :
+    TensorRingOps (CLBuffer K) (CL K) where
   tensorSum := CLScalar.tensorSum
   tensorAxpy := CLScalar.tensorAxpy
   tensorAxpySelf := CLScalar.tensorAxpySelf
@@ -51,9 +51,9 @@ instance instTensorRingOpsCLBuffer {K : Type} {n : Nat} [ByteRepr K n] [NeZero n
 
 /-- Ordered scatter-add on device tensors runs as a kernel. -/
 instance instTensorScatterAddOpsCLBuffer {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] {KCL : Type}
-    [OpenCLType K KCL] [CLScalar K KCL] [HasDefaultFlatRepr KCL (CLBuffer K)]
-    [RingOps K] [Star K] [RingOps KCL] [Star KCL] [CLRingScalar K KCL] :
-    TensorScatterAddOps (CLBuffer K) KCL where
+    [OpenCLType K KCL] [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)]
+    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)] :
+    TensorScatterAddOps (CLBuffer K) (CL K) where
   tensorScatterAdd := CLScalar.tensorScatterAdd
 
 end NumLean
