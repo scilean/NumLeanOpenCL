@@ -1465,6 +1465,89 @@ audit covers `NumLeanOpenCL.Data.Tensor` with `tensorTarget`). `lake build NumLe
 Exit criterion: all four operations run as kernels for every element size, laws proved, tests and
 counter checks green.
 
+### Settled in Phase 4
+
+#### (a) The layout copy kernel and `CLBuffer.copySlice` (2026-10-23)
+
+`opencl/layout.cl`, `c/numleanopencl_layout.c` (declarations in `c/numleanopencl.h`), Lean side
+`NumLeanOpenCL/Data/CLBuffer/Layout.lean` (in the precompiled `NumLeanOpenCL.Data.CLBuffer` lib, so the
+strict audit covers it).
+
+- **Kernel** `copy_layout(src, src_off, dst, dst_off, total, rank, ext, src_str, dst_str)`:
+  `FP_CONTRACT OFF`, the `ELEM_BYTES` scheme of `fill.cl` (typed `uchar/ushort/uint/ulong/uint4` for 1,
+  2, 4, 8, 16 bytes, a byte loop otherwise, `#error` without the macro). Work item `g < total` splits `g`
+  row-major over the `rank ≤ MAX_RANK = 4` extents (last axis fastest; the axes `rank-1 … 1` by `%` and
+  `/`, the outermost index is the remainder, so a rank-1 layout does no division) and copies element
+  `src_off + Σ idx·src_str` to `dst_off + Σ idx·dst_str`, all in `ulong` (offsets and strides in
+  elements). One work item moves one element; global size `total`, local size NULL, so the result does
+  not depend on the work-group size. No `restrict` (s2 passes one buffer as both). The typed paths index
+  the buffers as `elem_t*`: a whole `cl_mem` is aligned, and element offsets are multiples of the size.
+- **Argument passing**: everything by value, nothing uploaded: the offsets and `total` as `ulong`,
+  `rank` as `uint`, extents and the two stride vectors as `ulong4` (unused axes: extent 1, stride 0).
+- **Normalisation** (`numleanopencl_layout_read`, shared by every layout kernel: a descriptor of up to
+  `NUMLEANOPENCL_MAX_LAYOUTS = 2` layouts over one shape). From the Lean `Array USize`s: the element count
+  first (a zero extent: `total = 0`, no axes; an overflow is an internal panic); then the extent-1 axes
+  are dropped and, outermost first, axis `d+1` is merged into the previous kept axis `d` when **every**
+  layout has `str[d] = str[d+1] * ext[d+1]` (merged extent `ext[d]·ext[d+1]`, strides those of `d+1`).
+  This keeps the set of (index, offset) pairs and their row-major order. After dropping, every axis has
+  extent ≥ 2, so at most 63 axes remain (fixed arrays of 64). Broadcast axes (stride 0) merge only with
+  each other. `numleanopencl_layout_in_bounds` checks that each layout's largest element `off +
+  Σ (ext-1)·str` is below its buffer's count (no overflow); the extern panics (internal) otherwise. The
+  destination is trusted to be injective (the Lean caller has the proof).
+- **Host loop** (`numleanopencl_layout_copy`): with more than `MAX_RANK` axes after merging, the outer
+  `rank - 4` axes are an odometer on the host and each outer index is one launch of the inner 4 axes with
+  the offsets advanced; all launches are asynchronous (no sync). Launch count
+  (`numleanopencl_layout_launches`): 0 for `total = 0`, else the product of the outer extents. Measured:
+  a rank-5 row-major source against a column-major destination of shape `(3,2,3,2,2)` merges nothing
+  and takes 3 launches; rank 6 `(2,3,2,2,3,2)` 6 launches; the same rank-5 shape row-major on both sides
+  merges to one axis, 1 launch.
+- **Extern** `numleanopencl_buffer_copy_slice(n, inst, src, dst, extents, srcOff, srcStrides, dstOff,
+  dstStrides)` (`src` borrowed, `dst` owned; `USize` offsets are `size_t`, the arrays borrowed). Total 0:
+  `dst` itself, no OpenCL call (also no init). Otherwise the program is built first, then the
+  destination is made writable by the new helper `numleanopencl_buffer_unshare` (in
+  `c/numleanopencl_buffer.c`; `swap` and `setElem` now use it too, with unchanged counts): an exclusive
+  buffer object other than `src` in place; a shared one (also `src == dst`) a device copy; a host
+  `ByteArray` an upload. A host-view `src` is uploaded to a temporary released after the launches.
+  Failures panic like the other externs and return `dst` (or its copy).
+- **Counts** (exact in `Tests/OpenCLTests/TensorTypeKernels.lean`; `L` launches as above, all 0 syncs):
+
+  | `copySlice` | launches | allocations | bytes up |
+  |---|---|---|---|
+  | exclusive device `dst`, device `src` | `L` | 0 | 0 |
+  | shared `dst` (original intact) | `L` | 1 | 0 |
+  | host-view `dst` | `L` | 1 | `m * n` |
+  | host-view `src`, exclusive `dst` | `L` | 1 (temporary) | `ns * n` |
+  | empty shape, any operands | 0 | 0 | 0 |
+
+- **Lean.** `CLBuffer.copySlice {r} {shape : Shape r} (src) (srcMap : Layout shape h(n)) (dst) (dstMap :
+  Layout shape h(m)) (hdst : dstMap.Injective) (hsrc : src.size = n) (hdsize : dst.size = m)` for every
+  `ByteRepr K e`, `NeZero e` (the element size is `e` in this module, since `n` is the source size). Its
+  logical body is `ofBuffer (Buffer.ofArray (Vector.copySlice ⟨src.toBuffer.toArray, _⟩ srcMap
+  ⟨dst.toBuffer.toArray, _⟩ dstMap hdst).toArray)`; it is `@[implemented_by copySliceImpl]`, which builds
+  the descriptor as NumLean's `ArrayType.copySliceImpl` does (`loopShape`/`loopStrides` of
+  `shape.toVector`, `stride.toVector`, `offset.toScalar` as `USize`; rank 0 is one axis of extent 1,
+  stride 0) and calls the `@[extern] unsafe def copySliceRaw` (binders `{e : @& Nat} [_inst : @&
+  ByteRepr K e]`, body `dst`; an `unsafe def` because there is no `Inhabited (CLBuffer K)` for an
+  `opaque`). Laws `size_copySlice` (`= dst.size`, simp) and `toArray_toBuffer_copySlice` (`=
+  (Vector.copySlice …).toArray`), both `simp [copySlice]`.
+- **Generated C** (scratch `/tmp/clts4p1/Probe.lean`, outside the repository, `lake env lean --stdin
+  -c`): `CLBuffer.copySlice` on `CLBuffer Float32` with a concrete transposed 5×7 layout, and with the
+  layouts as arguments, compiles to the descriptor (the extents of a concrete shape are a persistent
+  closed term; the strides are `HTuple.toVector`, an `Array.mapMUnsafe` over the rank entries and
+  `loopStrides`; the offsets `lean_usize_of_nat`) and then the single call
+  `numleanopencl_buffer_copy_slice(4, inst, src, dst, extents, srcOff, srcStrides, dstOff, dstStrides)`.
+  No `toBuffer`, no per-element loop, no `lean_apply`: the host work is O(rank) per call.
+- **Tests** (`OpenCLTests.TensorTypeKernels`, `Float32` with ±0, ±∞, NaN, a subnormal, and `UInt8`):
+  contiguous, strided, rank-2 transposed (column-major source), a strided submatrix (`pair`,
+  `linearize`), broadcast sources along either axis (`sndMap`, `fstMap`), rank 0, empty 1-D and 2-D
+  shapes, rank 5 merged, rank 5 and rank 6 host loops, each against NumLean's host
+  `TensorType.copySlice` on `Buffer K` element by element (bytes) and with the counters of the table for
+  all four operand kinds; shared and host-view originals and the source are checked unchanged. The
+  `Runtime` test builds `layout` for `ELEM_BYTES` 1, 2, 4, 8, 12, 16. Mutation checks (done, reverted):
+  launching only the first outer index fails "rank 5 host loop" (1 launch instead of 3); disabling the
+  merge fails "rank 5 merged" (3 launches instead of 1); dropping the outermost source stride in the
+  kernel fails "contiguous" on the data.
+
 ## Phase 5: `TensorRingOps` and `TensorScatterAddOps` kernels
 
 - Kernels for `tensorSum`, `tensorAxpy`, `tensorAxpySelf`, `tensorScal`, `tensorDot` (sesquilinear,

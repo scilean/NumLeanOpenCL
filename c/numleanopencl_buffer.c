@@ -476,6 +476,35 @@ static cl_int place_view(const numleanopencl_view* v, cl_mem dst, size_t dst_off
     return copy_range(v->mem, 0, dst, dst_off, bytes);
 }
 
+// See `numleanopencl.h`.
+lean_obj_res numleanopencl_buffer_unshare(lean_obj_arg xs, const numleanopencl_view* v, int may_reuse,
+                                          cl_int* err, const char** what) {
+    if (may_reuse && !v->is_host && lean_is_exclusive(xs)) return xs;
+    size_t bytes = v->count * v->elem_bytes;
+    cl_mem mem;
+    if (v->is_host) {
+        mem = numleanopencl_alloc(bytes, CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR, (void*)v->host, err);
+        if (mem) numleanopencl_count_bytes_up(bytes);
+    } else {
+        mem = numleanopencl_alloc(bytes, CL_MEM_READ_WRITE, NULL, err);
+        if (mem && (*err = copy_buffer(v->mem, mem, bytes)) != CL_SUCCESS) {
+            clReleaseMemObject(mem);
+            *what = "clEnqueueCopyBuffer";
+            return NULL;
+        }
+    }
+    if (!mem) {
+        *what = "clCreateBuffer";
+        return NULL;
+    }
+    lean_dec(xs);
+    return numleanopencl_buffer_box(mem, v->elem_bytes, v->count, bytes);
+}
+
+cl_mem numleanopencl_buffer_mem(b_lean_obj_arg x) {
+    return ((numleanopencl_buffer*)lean_get_external_data(x))->mem;
+}
+
 // `CLBuffer.append (xs : CLBuffer K) (ys : @& CLBuffer K) : CLBuffer K`. `xs` is owned.
 // * `ys` empty: `xs`.
 // * `xs` an exclusive buffer object other than `ys` whose capacity holds both (an empty one with
@@ -591,43 +620,20 @@ LEAN_EXPORT lean_obj_res numleanopencl_buffer_swap(b_lean_obj_arg n, b_lean_obj_
     if (a == c) return xs;
     if (!numleanopencl_ensure_init()) return numleanopencl_panic_init(xs);
     cl_int e;
-    // The buffer written: `xs` itself if exclusive, else a copy (`copy` is the object holding it).
-    lean_object* copy = NULL;
-    cl_mem dst;
-    if (!v.is_host && lean_is_exclusive(xs)) {
-        dst = v.mem;
-    } else {
-        size_t bytes = count * eb;
-        if (v.is_host) {
-            dst = numleanopencl_alloc(bytes, CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR, (void*)v.host, &e);
-            if (dst) numleanopencl_count_bytes_up(bytes);
-        } else {
-            dst = numleanopencl_alloc(bytes, CL_MEM_READ_WRITE, NULL, &e);
-            if (dst && (e = copy_buffer(v.mem, dst, bytes)) != CL_SUCCESS) {
-                clReleaseMemObject(dst);
-                return numleanopencl_panic_cl(xs, "clEnqueueCopyBuffer", e);
-            }
-        }
-        if (!dst) return numleanopencl_panic_cl(xs, "clCreateBuffer", e);
-        copy = numleanopencl_buffer_box(dst, eb, count, bytes);
-    }
+    const char* what;
+    // The buffer written: `xs` itself if exclusive, else a copy.
+    lean_object* r = numleanopencl_buffer_unshare(xs, &v, 1, &e, &what);
+    if (!r) return numleanopencl_panic_cl(xs, what, e);
+    cl_mem dst = numleanopencl_buffer_mem(r);
     cl_mem tmp = numleanopencl_alloc(eb, CL_MEM_READ_WRITE, NULL, &e);
-    if (!tmp) {
-        if (copy) lean_dec(copy);
-        return numleanopencl_panic_cl(xs, "clCreateBuffer", e);
-    }
+    if (!tmp) return numleanopencl_panic_cl(r, "clCreateBuffer", e);
     cl_command_queue q = numleanopencl_queue();
     e = clEnqueueCopyBuffer(q, dst, tmp, a * eb, 0, eb, 0, NULL, NULL);
     if (e == CL_SUCCESS) e = clEnqueueCopyBuffer(q, dst, dst, c * eb, a * eb, eb, 0, NULL, NULL);
     if (e == CL_SUCCESS) e = clEnqueueCopyBuffer(q, tmp, dst, 0, c * eb, eb, 0, NULL, NULL);
     clReleaseMemObject(tmp);
-    if (e != CL_SUCCESS) {
-        if (copy) lean_dec(copy);
-        return numleanopencl_panic_cl(xs, "clEnqueueCopyBuffer", e);
-    }
-    if (!copy) return xs;
-    lean_dec(xs);
-    return copy;
+    if (e != CL_SUCCESS) return numleanopencl_panic_cl(r, "clEnqueueCopyBuffer", e);
+    return r;
 }
 
 // `CLBuffer.emptyWithCapacity (c : @& Nat) : CLBuffer K`. `c = 0`: the empty object (no `cl_mem`, no
@@ -672,24 +678,10 @@ lean_obj_res numleanopencl_buffer_set_elem(lean_obj_arg xs, b_lean_obj_arg i, b_
         return xs;
     }
     if (!numleanopencl_ensure_init()) return numleanopencl_panic_init(xs);
-    size_t bytes = count * eb;
-    cl_mem mem;
-    if (v.is_host) {
-        mem = numleanopencl_alloc(bytes, CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR, (void*)v.host, &err);
-        if (mem) numleanopencl_count_bytes_up(bytes);
-    } else {
-        mem = numleanopencl_alloc(bytes, CL_MEM_READ_WRITE, NULL, &err);
-        if (mem && (err = copy_buffer(v.mem, mem, bytes)) != CL_SUCCESS) {
-            clReleaseMemObject(mem);
-            return numleanopencl_panic_cl(xs, "clEnqueueCopyBuffer", err);
-        }
-    }
-    if (!mem) return numleanopencl_panic_cl(xs, "clCreateBuffer", err);
-    err = place_elem(&e, mem, off);
-    if (err != CL_SUCCESS) {
-        clReleaseMemObject(mem);
-        return numleanopencl_panic_cl(xs, "setting an element", err);
-    }
-    lean_dec(xs);
-    return numleanopencl_buffer_box(mem, eb, count, bytes);
+    const char* what;
+    lean_object* r = numleanopencl_buffer_unshare(xs, &v, 0, &err, &what);
+    if (!r) return numleanopencl_panic_cl(xs, what, err);
+    err = place_elem(&e, numleanopencl_buffer_mem(r), off);
+    if (err != CL_SUCCESS) return numleanopencl_panic_cl(r, "setting an element", err);
+    return r;
 }

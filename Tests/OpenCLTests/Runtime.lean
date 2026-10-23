@@ -105,6 +105,7 @@ program). -/
 def programOptions (name : String) : Option (Array String) :=
   match name with
   | "fill" => some ((#[1, 2, 4, 8, 16, 3, 12, 32, 128, 129, 1000] : Array Nat).map fun n => s!"-DELEM_BYTES={n}")
+  | "layout" => some ((#[1, 2, 4, 8, 12, 16] : Array Nat).map fun n => s!"-DELEM_BYTES={n}")
   | "scalar" => some #["-DT=float -DR=float -DIS_COMPLEX=0", "-DT=float2 -DR=float -DIS_COMPLEX=1"]
   | _ => none
 

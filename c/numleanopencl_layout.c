@@ -1,0 +1,191 @@
+// Layout-aware data movement (plan rules 7 and 8): the layout descriptor shared by the
+// `TensorType` kernels, its normalisation, the host loop over the axes beyond
+// `NUMLEANOPENCL_MAX_RANK`, and the extern `CLBuffer.copySliceRaw`
+// (`NumLeanOpenCL/Data/CLBuffer/Layout.lean`). Kernels in `opencl/layout.cl`.
+#include "numleanopencl.h"
+
+#include <stdio.h>
+#include <string.h>
+
+// ---------------------------------------------------------------------------------------------
+// The descriptor
+// ---------------------------------------------------------------------------------------------
+
+static size_t usize_at(b_lean_obj_arg a, size_t i) {
+    return lean_unbox_usize(lean_array_get_core(a, i));
+}
+
+// Whether axis `d` (the last output axis) and the next axis `(e, s[l])` merge: every layout has
+// `str[l][d] = s[l] * e`.
+static int mergeable(const numleanopencl_layout* L, size_t d, size_t e, const size_t* s) {
+    for (size_t l = 0; l < L->nlayouts; l++) {
+        size_t p;
+        if (__builtin_mul_overflow(s[l], e, &p) || L->str[l][d] != p) return 0;
+    }
+    return 1;
+}
+
+void numleanopencl_layout_read(numleanopencl_layout* L, b_lean_obj_arg extents, size_t nlayouts,
+                               const size_t* offs, b_lean_obj_arg const* strides) {
+    if (nlayouts == 0 || nlayouts > NUMLEANOPENCL_MAX_LAYOUTS)
+        lean_internal_panic("NumLeanOpenCL: layout: bad number of layouts");
+    size_t r = lean_array_size(extents);
+    for (size_t l = 0; l < nlayouts; l++)
+        if (lean_array_size(strides[l]) != r) lean_internal_panic("NumLeanOpenCL: layout: strides and extents differ in length");
+    L->nlayouts = nlayouts;
+    L->rank = 0;
+    for (size_t l = 0; l < nlayouts; l++) L->off[l] = offs[l];
+    // The element count first: an empty shape is no axes at all.
+    size_t total = 1;
+    for (size_t d = 0; d < r; d++) {
+        size_t e = usize_at(extents, d);
+        if (e == 0) {
+            L->total = 0;
+            return;
+        }
+        if (__builtin_mul_overflow(total, e, &total)) lean_internal_panic("NumLeanOpenCL: layout: element count overflows");
+    }
+    L->total = total;
+    // Drop extent-1 axes and merge greedily from the outermost axis inwards.
+    for (size_t d = 0; d < r; d++) {
+        size_t e = usize_at(extents, d);
+        if (e == 1) continue;
+        size_t s[NUMLEANOPENCL_MAX_LAYOUTS];
+        for (size_t l = 0; l < nlayouts; l++) s[l] = usize_at(strides[l], d);
+        if (L->rank > 0 && mergeable(L, L->rank - 1, e, s)) {
+            size_t k = L->rank - 1;
+            L->ext[k] *= e;  // at most `total`
+            for (size_t l = 0; l < nlayouts; l++) L->str[l][k] = s[l];
+        } else {
+            // Every kept axis has extent >= 2 and their product is at most SIZE_MAX.
+            size_t k = L->rank++;
+            L->ext[k] = e;
+            for (size_t l = 0; l < nlayouts; l++) L->str[l][k] = s[l];
+        }
+    }
+}
+
+int numleanopencl_layout_in_bounds(const numleanopencl_layout* L, size_t l, size_t count) {
+    if (L->total == 0) return 1;
+    size_t hi = L->off[l];
+    for (size_t d = 0; d < L->rank; d++) {
+        size_t p;
+        if (__builtin_mul_overflow(L->ext[d] - 1, L->str[l][d], &p) || __builtin_add_overflow(hi, p, &hi)) return 0;
+    }
+    return hi < count;
+}
+
+// The number of axes looped over on the host.
+static size_t outer_axes(const numleanopencl_layout* L) {
+    return L->rank > NUMLEANOPENCL_MAX_RANK ? L->rank - NUMLEANOPENCL_MAX_RANK : 0;
+}
+
+size_t numleanopencl_layout_launches(const numleanopencl_layout* L) {
+    if (L->total == 0) return 0;
+    size_t k = 1;
+    for (size_t d = 0; d < outer_axes(L); d++) k *= L->ext[d];
+    return k;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The copy kernel
+// ---------------------------------------------------------------------------------------------
+
+cl_int numleanopencl_layout_copy(const numleanopencl_layout* L, size_t eb, cl_mem src, cl_mem dst,
+                                 char* err, size_t errlen) {
+    char opts[64];
+    snprintf(opts, sizeof opts, "-DELEM_BYTES=%zu", eb);
+    numleanopencl_kernel* k = numleanopencl_get_kernel("layout", opts, "copy_layout", err, errlen);
+    if (!k) return CL_BUILD_PROGRAM_FAILURE;
+    size_t outer = outer_axes(L);
+    // The inner axes, by value: unused axes have extent 1 and stride 0.
+    cl_uint rank = (cl_uint)(L->rank - outer);
+    cl_ulong4 ext, sstr, dstr;
+    cl_ulong inner = 1;
+    for (cl_uint d = 0; d < NUMLEANOPENCL_MAX_RANK; d++) {
+        int used = d < rank;
+        ext.s[d] = used ? L->ext[outer + d] : 1;
+        sstr.s[d] = used ? L->str[0][outer + d] : 0;
+        dstr.s[d] = used ? L->str[1][outer + d] : 0;
+        inner *= ext.s[d];
+    }
+    size_t global = (size_t)inner;
+    // The odometer over the outer axes (row-major, the last outer axis fastest).
+    size_t idx[NUMLEANOPENCL_LAYOUT_AXES] = {0};
+    for (;;) {
+        cl_ulong so = L->off[0], dso = L->off[1];
+        for (size_t d = 0; d < outer; d++) {
+            so += idx[d] * L->str[0][d];
+            dso += idx[d] * L->str[1][d];
+        }
+        numleanopencl_arg args[9] = {
+            {sizeof src, &src},
+            {sizeof so, &so},
+            {sizeof dst, &dst},
+            {sizeof dso, &dso},
+            {sizeof inner, &inner},
+            {sizeof rank, &rank},
+            {sizeof ext, &ext},
+            {sizeof sstr, &sstr},
+            {sizeof dstr, &dstr},
+        };
+        cl_int e = numleanopencl_launch(k, 9, args, 1, &global, NULL);
+        if (e != CL_SUCCESS) return e;
+        size_t d = outer;
+        while (d > 0 && ++idx[d - 1] == L->ext[d - 1]) idx[--d] = 0;
+        if (d == 0) return CL_SUCCESS;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// `CLBuffer.copySliceRaw`
+// ---------------------------------------------------------------------------------------------
+
+// `CLBuffer.copySliceRaw (src : @& CLBuffer K) (dst : CLBuffer K) (extents : @& Array USize)
+// (srcOff : USize) (srcStrides : @& Array USize) (dstOff : USize) (dstStrides : @& Array USize)`:
+// `dst[dstOff + Σ idx·dstStride] := src[srcOff + Σ idx·srcStride]` for every `idx` below `extents`.
+// `src` is borrowed, `dst` owned.
+// * No index (a zero extent): `dst` itself, no OpenCL call.
+// * Both layouts must stay in their buffers: an internal panic otherwise. The destination layout is
+//   trusted to be injective (the Lean caller has the proof).
+// * `dst` an exclusive buffer object other than `src`: written in place, 0 allocations. A shared
+//   `dst` (also `src` and `dst` the same object) is copied on the device first, 1 allocation, the
+//   original intact; a host `ByteArray` `dst` (rule 1) is uploaded, 1 allocation and its bytes up.
+// * A host-view `src` is uploaded to a temporary (1 allocation, its bytes up), released after the
+//   launches (safe with pending commands).
+// * Then `numleanopencl_layout_launches` launches of `copy_layout`, no sync.
+// On failure it panics and returns `dst` (or its copy).
+LEAN_EXPORT lean_obj_res numleanopencl_buffer_copy_slice(b_lean_obj_arg n, b_lean_obj_arg inst, b_lean_obj_arg src,
+                                                         lean_obj_arg dst, b_lean_obj_arg extents, size_t src_off,
+                                                         b_lean_obj_arg src_strides, size_t dst_off,
+                                                         b_lean_obj_arg dst_strides) {
+    (void)inst;
+    numleanopencl_view vs, vd;
+    numleanopencl_view_of(n, src, &vs);
+    numleanopencl_view_of(n, dst, &vd);
+    size_t eb = vd.elem_bytes;
+    numleanopencl_layout L;
+    size_t offs[2] = {src_off, dst_off};
+    b_lean_obj_arg strides[2] = {src_strides, dst_strides};
+    numleanopencl_layout_read(&L, extents, 2, offs, strides);
+    if (L.total == 0) return dst;
+    if (!numleanopencl_layout_in_bounds(&L, 0, vs.count) || !numleanopencl_layout_in_bounds(&L, 1, vd.count))
+        lean_internal_panic("NumLeanOpenCL: copySlice: layout out of bounds");
+    if (!numleanopencl_ensure_init()) return numleanopencl_panic_init(dst);
+    // Build the program before allocating anything.
+    char err[4096], opts[64];
+    snprintf(opts, sizeof opts, "-DELEM_BYTES=%zu", eb);
+    if (!numleanopencl_get_kernel("layout", opts, "copy_layout", err, sizeof err)) return numleanopencl_panic_msg(dst, err);
+    cl_int e;
+    const char* what;
+    lean_object* r = numleanopencl_buffer_unshare(dst, &vd, src != dst, &e, &what);
+    if (!r) return numleanopencl_panic_cl(dst, what, e);
+    cl_mem smem;
+    e = numleanopencl_view_device_mem(&vs, &smem);
+    if (e != CL_SUCCESS) return numleanopencl_panic_cl(r, "clCreateBuffer", e);
+    e = numleanopencl_layout_copy(&L, eb, smem, numleanopencl_buffer_mem(r), err, sizeof err);
+    numleanopencl_view_release(&vs);
+    if (e == CL_BUILD_PROGRAM_FAILURE) return numleanopencl_panic_msg(r, err);
+    if (e != CL_SUCCESS) return numleanopencl_panic_cl(r, "copy_layout kernel", e);
+    return r;
+}

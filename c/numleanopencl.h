@@ -200,6 +200,65 @@ cl_int numleanopencl_write_staged(cl_mem mem, size_t offset, const void* src, si
 lean_obj_res numleanopencl_buffer_push_elem(lean_obj_arg xs, b_lean_obj_arg x, size_t eb);
 lean_obj_res numleanopencl_buffer_set_elem(lean_obj_arg xs, b_lean_obj_arg i, b_lean_obj_arg x, size_t eb);
 
+// `xs` (owned, viewed as `v`, with at least one element) as a buffer object that may be written in
+// place. With `may_reuse` and `xs` an exclusive buffer object: `xs` itself. Otherwise a new buffer
+// with the same elements (a buffer object: a device copy, 1 allocation; a host view: an upload, 1
+// allocation and `count * n` bytes up), and `xs` is released; the original is intact. No sync. On
+// failure returns NULL with `*err` and `*what` (the failing call) set, and `xs` is still owned by
+// the caller. Init must have succeeded.
+lean_obj_res numleanopencl_buffer_unshare(lean_obj_arg xs, const numleanopencl_view* v, int may_reuse,
+                                          cl_int* err, const char** what);
+// The device memory of a buffer object (not a host view).
+cl_mem numleanopencl_buffer_mem(b_lean_obj_arg x);
+
+// ---------------------------------------------------------------------------------------------
+// Layouts (plan rule 8; `c/numleanopencl_layout.c`, kernels in `opencl/layout.cl`).
+// ---------------------------------------------------------------------------------------------
+
+// The maximal rank of a layout kernel; higher ranks loop on the host over the outer axes. Must
+// equal MAX_RANK in `opencl/layout.cl`.
+#define NUMLEANOPENCL_MAX_RANK 4
+// The number of layouts that one descriptor walks together (a source and a destination).
+#define NUMLEANOPENCL_MAX_LAYOUTS 2
+// After dropping the axes of extent 1 of a shape with a non-zero element count that fits a
+// `size_t`, at most 63 axes remain (each has extent at least 2).
+#define NUMLEANOPENCL_LAYOUT_AXES 64
+
+// `nlayouts` affine layouts over one shape: element `idx` (a multi-index below `ext`, row-major) of
+// layout `l` is the element `off[l] + Σ idx[d] * str[l][d]` of its buffer.
+typedef struct {
+    size_t nlayouts;
+    size_t rank;
+    size_t total;  // Π ext: the number of indices
+    size_t ext[NUMLEANOPENCL_LAYOUT_AXES];
+    size_t off[NUMLEANOPENCL_MAX_LAYOUTS];
+    size_t str[NUMLEANOPENCL_MAX_LAYOUTS][NUMLEANOPENCL_LAYOUT_AXES];
+} numleanopencl_layout;
+
+// Reads a layout descriptor from Lean (`extents` and each `strides[l]` borrowed `Array USize` of
+// one length, `offs[l]` the offsets) and normalises it: drops the axes of extent 1, then merges
+// adjacent axes `d, d+1` when every layout has `str[d] = str[d+1] * ext[d+1]` (the merged axis has
+// extent `ext[d] * ext[d+1]` and the strides of `d+1`). The set of (index, offset) pairs is
+// unchanged and so is their row-major order. A zero extent gives `total = 0` and rank 0. An
+// internal panic if the arrays disagree in length or the element count overflows.
+void numleanopencl_layout_read(numleanopencl_layout* L, b_lean_obj_arg extents, size_t nlayouts,
+                               const size_t* offs, b_lean_obj_arg const* strides);
+
+// Whether every element of layout `l` is below `count` (no overflow). Always true for `total = 0`.
+int numleanopencl_layout_in_bounds(const numleanopencl_layout* L, size_t l, size_t count);
+
+// The number of kernel launches for `L`: 0 for `total = 0`, otherwise the product of the extents
+// of the axes beyond the last `NUMLEANOPENCL_MAX_RANK`.
+size_t numleanopencl_layout_launches(const numleanopencl_layout* L);
+
+// `dst[L(1)] := src[L(0)]` for a two-layout descriptor with `total > 0`: launches `copy_layout` of
+// `opencl/layout.cl` (program `-DELEM_BYTES=eb`) once per index of the outer axes (all
+// asynchronous, global size the inner element count, local size NULL). `src` and `dst` may be the
+// same `cl_mem` when the two layouts are disjoint. Returns the OpenCL error code; a build failure is
+// `CL_BUILD_PROGRAM_FAILURE` with the message in `err`.
+cl_int numleanopencl_layout_copy(const numleanopencl_layout* L, size_t eb, cl_mem src, cl_mem dst,
+                                 char* err, size_t errlen);
+
 // ---------------------------------------------------------------------------------------------
 // Device scalars (`NumLeanOpenCL/Data/Scalar/Basic.lean`): `CLFloat32`, `CLComplex32` at run time.
 // ---------------------------------------------------------------------------------------------
