@@ -85,19 +85,19 @@ def scatterCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {n m : N
   let N := HTuple.numel shape
   let srcH := hostTensor ty.gen n 0
   let dstH := hostTensor ty.gen m 7000
-  let srcD : Tensor KCL (Fin n) ← inside Tensor.ofHost srcH
+  let srcD : (CL K)^[n] ← inside Tensor.ofHost srcH
   let srcBack : Tensor K (Fin n) ← inside Tensor.toHost srcD
   let dstBack : Tensor K (Fin m) ← inside (fun (x : Tensor K (Fin m)) =>
-    Tensor.toHost (X := K) (Tensor.ofHost (XCL := KCL) x)) dstH
+    Tensor.toHost (X := K) (Tensor.ofHost (XCL := CL K) x)) dstH
   let expected := (ArrayType.tensorScatterAdd (Ks := Buffer K) srcBack srcMap dstBack dstMap).data
   let empty := N == 0
   let ndest := distinct dstMap
   let base : OpenCL.Counters := if empty then {} else if csr then
       { kernelLaunches := 1, allocations := 3, bytesUp := 8 * (2 * ndest + 1 + N) }
     else { kernelLaunches := launches }
-  let run (d : Tensor KCL (Fin m)) : Tensor KCL (Fin m) := CLScalar.tensorScatterAdd srcD srcMap d dstMap
+  let run (d : (CL K)^[m]) : (CL K)^[m] := CLScalar.tensorScatterAdd srcD srcMap d dstMap
   -- exclusive `dst`
-  let d0 : Tensor KCL (Fin m) ← inside Tensor.ofHost dstH
+  let d0 : (CL K)^[m] ← inside Tensor.ofHost dstH
   let ref ← IO.mkRef (some d0)
   let (res?, d) ← OpenCL.withCounters do ref.modifyGet fun o => (o.map run, none)
   let some res := res? | check false s!"{label}: lost"
@@ -105,14 +105,14 @@ def scatterCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {n m : N
   let got := res.data.toBuffer
   exact ty label got expected
   -- shared `dst`
-  let dS : Tensor KCL (Fin m) ← inside Tensor.ofHost dstH
+  let dS : (CL K)^[m] ← inside Tensor.ofHost dstH
   let (res, d) ← OpenCL.withCounters (inside run dS)
   let expS := { base with allocations := base.allocations + (if empty then 0 else 1) }
   check (d == expS) s!"{label}: shared counters {repr d}"
   exact ty s!"{label} shared" res.data.toBuffer expected
   check (allBits ty dS.data.toBuffer == allBits ty dstH.data) s!"{label}: shared original changed"
   -- host-view `dst`
-  let dV : Tensor KCL (Fin m) ← hostViewTensor dstH
+  let dV : (CL K)^[m] ← hostViewTensor dstH
   let (res, d) ← OpenCL.withCounters (inside run dV)
   let extraA := if empty then 0 else 1
   let extraB := if empty then 0 else m * e
@@ -124,7 +124,7 @@ def scatterCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {n m : N
   -- determinism: 10 runs on fresh exclusive `dst`
   let bits0 := allBits ty got
   for _ in [0:10] do
-    let d1 : Tensor KCL (Fin m) ← inside Tensor.ofHost dstH
+    let d1 : (CL K)^[m] ← inside Tensor.ofHost dstH
     let ref ← IO.mkRef (some d1)
     let res? ← ref.modifyGet fun o => (o.map run, none)
     let some res := res? | check false s!"{label}: lost"
@@ -138,9 +138,9 @@ def selfCase (ty : Ty K) : IO Unit := do
   let srcMap := Layout.id h(n)
   let dstMap := FinHTupleMap.const h(n) h(n) h(3) (by simp [n])
   let expected := (ArrayType.tensorScatterAdd (Ks := Buffer K) xH srcMap xH dstMap).data
-  let x : Tensor KCL (Fin n) ← inside Tensor.ofHost xH
+  let x : (CL K)^[n] ← inside Tensor.ofHost xH
   let (res, d) ← OpenCL.withCounters
-    (inside (fun (x : Tensor KCL (Fin n)) => CLScalar.tensorScatterAdd x srcMap x dstMap) x)
+    (inside (fun (x : (CL K)^[n]) => CLScalar.tensorScatterAdd x srcMap x dstMap) x)
   check (d == { kernelLaunches := 1, allocations := 4, bytesUp := 8 * (2 * 1 + 1 + n) })
     s!"{label}: counters {repr d} (CSR and a copy of dst)"
   exact ty label res.data.toBuffer expected

@@ -108,13 +108,13 @@ def gemvCase (ty : GTy K) (tag : String) {an xn yn : Nat} {ra rc : Rank} {rows :
   let AH := hostTensor ty.gen an 0
   let xH := hostTensor ty.gen xn 5000
   let yH := hostTensor ty.gen yn 9000
-  let aH : KCL := OpenCLType.toDevice ty.alpha
-  let bH : KCL := OpenCLType.toDevice ty.beta
+  let aH : CL K := OpenCLType.toDevice ty.alpha
+  let bH : CL K := OpenCLType.toDevice ty.beta
   let aP ← pendingScalar (KCL := KCL) ty.alpha
   let bP ← pendingScalar (KCL := KCL) ty.beta
-  let AD : Tensor KCL (Fin an) ← inside Tensor.ofHost AH
-  let xD : Tensor KCL (Fin xn) ← inside Tensor.ofHost xH
-  let y0 : Tensor KCL (Fin yn) ← inside Tensor.ofHost yH
+  let AD : (CL K)^[an] ← inside Tensor.ofHost AH
+  let xD : (CL K)^[xn] ← inside Tensor.ofHost xH
+  let y0 : (CL K)^[yn] ← inside Tensor.ofHost yH
   let ABack : Tensor K (Fin an) ← inside Tensor.toHost AD
   let xBack : Tensor K (Fin xn) ← inside Tensor.toHost xD
   let yBack : Tensor K (Fin yn) ← inside Tensor.toHost y0
@@ -124,13 +124,13 @@ def gemvCase (ty : GTy K) (tag : String) {an xn yn : Nat} {ra rc : Rank} {rows :
     (OpenCL.Spec.tensorGemv (Ks := Buffer K) alphaBack betaBack ABack amap xBack xmap yBack ymap hymap).data
   let empty := launches == 0
   let alloc := if empty then 0 else 1
-  let run (alpha beta : KCL) (A : Tensor KCL (Fin an)) (y : Tensor KCL (Fin yn)) : Tensor KCL (Fin yn) :=
+  let run (alpha beta : CL K) (A : (CL K)^[an]) (y : (CL K)^[yn]) : (CL K)^[yn] :=
     CLScalar.tensorGemv alpha beta A amap xD xmap y ymap hymap
   -- exclusive `y`, all four combinations of host and pending scalars
   let mut first : Option (Buffer K) := none
   for (sName, alpha, beta) in [("host/host", aH, bH), ("host/pending", aH, bP), ("pending/host", aP, bH),
       ("pending/pending", aP, bP)] do
-    let y : Tensor KCL (Fin yn) ← inside Tensor.ofHost yH
+    let y : (CL K)^[yn] ← inside Tensor.ofHost yH
     let ref ← IO.mkRef (some y)
     let (res?, d) ← OpenCL.withCounters do
       ref.modifyGet fun o => (o.map fun y => run alpha beta AD y, none)
@@ -146,21 +146,21 @@ def gemvCase (ty : GTy K) (tag : String) {an xn yn : Nat} {ra rc : Rank} {rows :
     hymap).data
   sanity ty label ABack amap xBack xmap yBack ymap got seq
   -- shared `y`
-  let yS : Tensor KCL (Fin yn) ← inside Tensor.ofHost yH
-  let (res, d) ← OpenCL.withCounters (inside (fun (y : Tensor KCL (Fin yn)) => run aP bP AD y) yS)
+  let yS : (CL K)^[yn] ← inside Tensor.ofHost yH
+  let (res, d) ← OpenCL.withCounters (inside (fun (y : (CL K)^[yn]) => run aP bP AD y) yS)
   check (d == { kernelLaunches := launches, allocations := alloc + extraAllocs }) s!"{label}: shared counters {repr d}"
   discard <| compare ty.toTy s!"{label} shared" res.data.toBuffer expected
   check (allBits ty.toTy yS.data.toBuffer == allBits ty.toTy yH.data) s!"{label}: shared original changed"
   -- host-view `y`
-  let yV : Tensor KCL (Fin yn) ← hostViewTensor yH
-  let (res, d) ← OpenCL.withCounters (inside (fun (y : Tensor KCL (Fin yn)) => run aH bH AD y) yV)
+  let yV : (CL K)^[yn] ← hostViewTensor yH
+  let (res, d) ← OpenCL.withCounters (inside (fun (y : (CL K)^[yn]) => run aH bH AD y) yV)
   let upY := if empty then 0 else yn * e
   let expY : OpenCL.Counters := { kernelLaunches := launches, allocations := alloc + extraAllocs, bytesUp := upY }
   check (d == expY) s!"{label}: host-view y counters {repr d}"
   discard <| compare ty.toTy s!"{label} host-view y" res.data.toBuffer expected
   -- host-view `A`, exclusive `y`
-  let AV : Tensor KCL (Fin an) ← hostViewTensor AH
-  let y : Tensor KCL (Fin yn) ← inside Tensor.ofHost yH
+  let AV : (CL K)^[an] ← hostViewTensor AH
+  let y : (CL K)^[yn] ← inside Tensor.ofHost yH
   let ref ← IO.mkRef (some y)
   let (res?, d) ← OpenCL.withCounters do
     ref.modifyGet fun o => (o.map fun y => run aH bH AV y, none)
@@ -172,7 +172,7 @@ def gemvCase (ty : GTy K) (tag : String) {an xn yn : Nat} {ra rc : Rank} {rows :
   -- determinism: 10 runs, and the local-size caps
   let bits0 := allBits ty.toTy got
   let fresh : IO (Array UInt32) := do
-    let y : Tensor KCL (Fin yn) ← inside Tensor.ofHost yH
+    let y : (CL K)^[yn] ← inside Tensor.ofHost yH
     let ref ← IO.mkRef (some y)
     let res? ← ref.modifyGet fun o => (o.map fun y => run aP bH AD y, none)
     let some res := res? | throw (IO.userError s!"OpenCLTests.RingGemv: {label}: lost")

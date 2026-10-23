@@ -159,21 +159,21 @@ def both {α β : Type} (label : String) (mk : IO α) (viaClass viaWrapper : α 
   check (b1 == b2) s!"{label}: the class result differs from the wrapper's"
   IO.println s!"RingInstance: {label}: class = wrapper bitwise, counters {repr d1}"
 
-def tensorBits (ty : Ty K) {N : Nat} (t : Tensor KCL (Fin N)) : IO (Array UInt32) :=
+def tensorBits (ty : Ty K) {N : Nat} (t : (CL K)^[N]) : IO (Array UInt32) :=
   return allBits ty t.data.toBuffer
 
-def scalarBits (ty : Ty K) (s : KCL) : IO (Array UInt32) := do
+def scalarBits (ty : Ty K) (s : CL K) : IO (Array UInt32) := do
   let v : K ← inside OpenCLType.toHost s
   return (ty.comps v).map Float32.toBits
 
-def dev {N : Nat} (ty : Ty K) (seed : Nat) : IO (Tensor KCL (Fin N)) :=
+def dev {N : Nat} (ty : Ty K) (seed : Nat) : IO ((CL K)^[N]) :=
   inside Tensor.ofHost (hostTensor ty.gen N seed)
 
 /-- All ten methods for one scalar type. -/
 def runType (ty : Ty K) : IO Unit := do
   let lab := fun (s : String) => s!"{ty.label} {s}"
-  let a : KCL := OpenCLType.toDevice ty.scalar
-  let b : KCL := OpenCLType.toDevice ty.scalar
+  let a : CL K := OpenCLType.toDevice ty.scalar
+  let b : CL K := OpenCLType.toDevice ty.scalar
   let id4096 : Layout h(4096) h(4096) := Layout.id h(4096)
   let inj4096 : id4096.Injective := FinHTupleMap.injective_id _
   let one : OpenCL.Counters := { kernelLaunches := 1 }

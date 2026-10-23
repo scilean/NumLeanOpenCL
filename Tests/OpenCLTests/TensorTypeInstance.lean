@@ -72,8 +72,8 @@ def copySliceCase (label : String) (gen : Nat → K) {r : Rank} {shape : Shape r
   let srcH := hostTensor gen ns 1000
   let dstH := hostTensor gen m 0
   let expected := (TensorType.copySlice (Ks := Buffer K) srcH srcMap dstH dstMap hinj).data
-  let srcD : Tensor KCL (Fin ns) ← inside Tensor.ofHost srcH
-  let dstD : Tensor KCL (Fin m) ← inside Tensor.ofHost dstH
+  let srcD : (CL K)^[ns] ← inside Tensor.ofHost srcH
+  let dstD : (CL K)^[m] ← inside Tensor.ofHost dstH
   let ref ← IO.mkRef (some dstD)
   let (res?, d) ← OpenCL.withCounters do
     ref.modifyGet fun o =>
@@ -82,9 +82,9 @@ def copySliceCase (label : String) (gen : Nat → K) {r : Rank} {shape : Shape r
   check (d == { kernelLaunches := 1 }) s!"{label}: copySlice exclusive counters {repr d}"
   check (sameElems res.data.toBuffer expected) s!"{label}: copySlice differs from the host"
   -- shared
-  let dstS : Tensor KCL (Fin m) ← inside Tensor.ofHost dstH
+  let dstS : (CL K)^[m] ← inside Tensor.ofHost dstH
   let (res, d) ← OpenCL.withCounters
-    (inside (fun (x : Tensor KCL (Fin m)) => TensorType.copySlice (Ks := CLBuffer K) srcD srcMap x dstMap hinj) dstS)
+    (inside (fun (x : (CL K)^[m]) => TensorType.copySlice (Ks := CLBuffer K) srcD srcMap x dstMap hinj) dstS)
   check (d == { kernelLaunches := 1, allocations := 1 }) s!"{label}: copySlice shared counters {repr d}"
   check (sameElems res.data.toBuffer expected) s!"{label}: copySlice shared differs from the host"
   check (sameElems dstS.data.toBuffer dstH.data) s!"{label}: copySlice changed the shared original"
@@ -96,7 +96,7 @@ def selfCase (label : String) (gen : Nat → K) {r : Rank} {shape : Shape r} {m 
   let dataH := hostTensor gen m 0
   let expC := (TensorType.copySliceSelf (Ks := Buffer K) dataH map map' hmap' h).data
   let expS := (TensorType.swapSliceSelf (Ks := Buffer K) dataH map map' hmap hmap' h).data
-  let d1 : Tensor KCL (Fin m) ← inside Tensor.ofHost dataH
+  let d1 : (CL K)^[m] ← inside Tensor.ofHost dataH
   let ref ← IO.mkRef (some d1)
   let (res?, d) ← OpenCL.withCounters do
     ref.modifyGet fun o =>
@@ -104,7 +104,7 @@ def selfCase (label : String) (gen : Nat → K) {r : Rank} {shape : Shape r} {m 
   let some res := res? | check false s!"{label}: lost"
   check (d == { kernelLaunches := 1 }) s!"{label}: copySliceSelf counters {repr d}"
   check (sameElems res.data.toBuffer expC) s!"{label}: copySliceSelf differs from the host"
-  let d2 : Tensor KCL (Fin m) ← inside Tensor.ofHost dataH
+  let d2 : (CL K)^[m] ← inside Tensor.ofHost dataH
   let ref ← IO.mkRef (some d2)
   let (res?, d) ← OpenCL.withCounters do
     ref.modifyGet fun o =>
@@ -118,9 +118,9 @@ def gatherCase (label : String) (gen : Nat → K) (m n' width : Nat) (table : Li
   let some map := LookupMap.mk? m n' (pushTable table) | check false s!"{label}: invalid table"
   let srcH := hostTensor gen (n' * width) 1000
   let expected := (TensorType.copyGather (Ks := Buffer K) (width := width) srcH map).data
-  let srcD : Tensor KCL (Fin (n' * width)) ← inside Tensor.ofHost srcH
+  let srcD : (CL K)^[(n' * width)] ← inside Tensor.ofHost srcH
   let (res, d) ← OpenCL.withCounters
-    (inside (fun (x : Tensor KCL (Fin (n' * width))) =>
+    (inside (fun (x : (CL K)^[(n' * width)]) =>
       TensorType.copyGather (Ks := CLBuffer K) (width := width) x map) srcD)
   check (d == { kernelLaunches := 1, allocations := 2, bytesUp := m * 8 }) s!"{label}: copyGather counters {repr d}"
   check (sameElems res.data.toBuffer expected) s!"{label}: copyGather differs from the host"

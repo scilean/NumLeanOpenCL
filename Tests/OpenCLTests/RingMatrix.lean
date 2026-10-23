@@ -112,18 +112,18 @@ def det {α β : Type} (label : String) (mk : IO α) (f : α → β) (bits : β 
     | none => first := some b
     | some b0 => check (b == b0) s!"{label}: repeated runs differ"
 
-def tensorBits (ty : Ty K) {N : Nat} (t : Tensor KCL (Fin N)) : IO (Array UInt32) :=
+def tensorBits (ty : Ty K) {N : Nat} (t : (CL K)^[N]) : IO (Array UInt32) :=
   return allBits ty t.data.toBuffer
 
-def scalarVal (s : KCL) : IO K := inside OpenCLType.toHost s
+def scalarVal (s : CL K) : IO K := inside OpenCLType.toHost s
 
-def scalarBits (ty : Ty K) (s : KCL) : IO (Array UInt32) := do
+def scalarBits (ty : Ty K) (s : CL K) : IO (Array UInt32) := do
   return (ty.comps (← scalarVal (K := K) s)).map Float32.toBits
 
 def oneBuf (x : K) : Buffer K := Buffer.ofArray #[x]
 
 /-- The two kinds of scalar argument: a host scalar and a pending one (with the host value of both). -/
-def scalars (ty : Ty K) : IO (Array (String × KCL)) := do
+def scalars (ty : Ty K) : IO (Array (String × CL K)) := do
   let p ← pendingScalar (KCL := KCL) ty.scalar
   return #[("host", OpenCLType.toDevice ty.scalar), ("pending", p)]
 
@@ -147,7 +147,7 @@ def scalCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {n : Nat} (
     (hx : xmap.Injective) (launches : Nat) : IO Unit := do
   let label := s!"{ty.label} tensorScal {tag}"
   let xH := hostTensor ty.gen n 0
-  let mk : IO (Tensor KCL (Fin n)) := inside Tensor.ofHost xH
+  let mk : IO ((CL K)^[n]) := inside Tensor.ofHost xH
   for (nm, a) in ← scalars (KCL := KCL) ty do
     let aBack ← scalarVal (K := K) a
     let expected := (viaScal (Ks := Buffer K) aBack xH xmap hx).data
@@ -164,8 +164,8 @@ def axpyCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {nx m : Nat
   let label := s!"{ty.label} tensorAxpy {tag}"
   let xH := hostTensor ty.gen nx 1000
   let yH := hostTensor ty.gen m 0
-  let xD : Tensor KCL (Fin nx) ← inside Tensor.ofHost xH
-  let mk : IO (Tensor KCL (Fin m)) := inside Tensor.ofHost yH
+  let xD : (CL K)^[nx] ← inside Tensor.ofHost xH
+  let mk : IO ((CL K)^[m]) := inside Tensor.ofHost yH
   for (nm, a) in ← scalars (KCL := KCL) ty do
     let aBack ← scalarVal (K := K) a
     let expected := (viaAxpy (Ks := Buffer K) aBack xH xmap yH ymap hy).data
@@ -182,8 +182,8 @@ def mulCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {nx m : Nat}
   let label := s!"{ty.label} tensorMul {tag}"
   let xH := hostTensor ty.gen nx 1000
   let yH := hostTensor ty.gen m 0
-  let xD : Tensor KCL (Fin nx) ← inside Tensor.ofHost xH
-  let mk : IO (Tensor KCL (Fin m)) := inside Tensor.ofHost yH
+  let xD : (CL K)^[nx] ← inside Tensor.ofHost xH
+  let mk : IO ((CL K)^[m]) := inside Tensor.ofHost yH
   let expected := (viaMul (Ks := Buffer K) xH xmap yH ymap hy).data
   let (res, d) ← exec mk (fun y => viaMul (Ks := CLBuffer K) xD xmap y ymap hy)
   traffic label d launches
@@ -196,7 +196,7 @@ def axpySelfCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {m : Na
     (launches : Nat) : IO Unit := do
   let label := s!"{ty.label} tensorAxpySelf {tag}"
   let dH := hostTensor ty.gen m 0
-  let mk : IO (Tensor KCL (Fin m)) := inside Tensor.ofHost dH
+  let mk : IO ((CL K)^[m]) := inside Tensor.ofHost dH
   for (nm, a) in ← scalars (KCL := KCL) ty do
     let aBack ← scalarVal (K := K) a
     let expected := (viaAxpySelf (Ks := Buffer K) aBack dH srcMap dstMap hd h).data
@@ -212,7 +212,7 @@ def sumCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {n : Nat} (x
   let label := s!"{ty.label} tensorSum {tag}"
   let N := shape.numel
   let xH := hostTensor ty.gen n 0
-  let xD : Tensor KCL (Fin n) ← inside Tensor.ofHost xH
+  let xD : (CL K)^[n] ← inside Tensor.ofHost xH
   let spec := OpenCL.Spec.tensorSum (Ks := Buffer K) xH xmap
   let (res, d) ← exec (pure xD) (fun x => viaSum (Ks := CLBuffer K) x xmap)
   traffic label d
@@ -236,8 +236,8 @@ def dotCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {nx ny : Nat
   let N := shape.numel
   let xH := hostTensor ty.gen nx 0
   let yH := hostTensor ty.gen ny 7777
-  let xD : Tensor KCL (Fin nx) ← inside Tensor.ofHost xH
-  let yD : Tensor KCL (Fin ny) ← inside Tensor.ofHost yH
+  let xD : (CL K)^[nx] ← inside Tensor.ofHost xH
+  let yD : (CL K)^[ny] ← inside Tensor.ofHost yH
   let spec := OpenCL.Spec.tensorDot (Ks := Buffer K) xH xmap yH ymap
   let (res, d) ← exec (pure (xD, yD)) (fun p => viaDot (Ks := CLBuffer K) p.1 xmap p.2 ymap)
   traffic label d
@@ -263,8 +263,8 @@ def scatterCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {n m : N
   let label := s!"{ty.label} tensorScatterAdd {tag}"
   let sH := hostTensor ty.gen n 1000
   let dH := hostTensor ty.gen m 0
-  let sD : Tensor KCL (Fin n) ← inside Tensor.ofHost sH
-  let mk : IO (Tensor KCL (Fin m)) := inside Tensor.ofHost dH
+  let sD : (CL K)^[n] ← inside Tensor.ofHost sH
+  let mk : IO ((CL K)^[m]) := inside Tensor.ofHost dH
   let expected := (viaScatter (Ks := Buffer K) sH srcMap dH dstMap).data
   let (res, d) ← exec mk (fun y => viaScatter (Ks := CLBuffer K) sD srcMap y dstMap)
   traffic label d (allowUp := true)
@@ -285,11 +285,11 @@ def gemvCase (ty : GTy K) (tag : String) {an xn yn : Nat} {ra rc : Rank} {rows :
   let AH := hostTensor ty.gen an 0
   let xH := hostTensor ty.gen xn 5000
   let yH := hostTensor ty.gen yn 9000
-  let AD : Tensor KCL (Fin an) ← inside Tensor.ofHost AH
-  let xD : Tensor KCL (Fin xn) ← inside Tensor.ofHost xH
-  let mk : IO (Tensor KCL (Fin yn)) := inside Tensor.ofHost yH
-  let aH : KCL := OpenCLType.toDevice ty.alpha
-  let bH : KCL := OpenCLType.toDevice ty.beta
+  let AD : (CL K)^[an] ← inside Tensor.ofHost AH
+  let xD : (CL K)^[xn] ← inside Tensor.ofHost xH
+  let mk : IO ((CL K)^[yn]) := inside Tensor.ofHost yH
+  let aH : CL K := OpenCLType.toDevice ty.alpha
+  let bH : CL K := OpenCLType.toDevice ty.beta
   let aP ← pendingScalar (KCL := KCL) ty.alpha
   let bP ← pendingScalar (KCL := KCL) ty.beta
   let mut first := true
@@ -307,7 +307,7 @@ def gemvCase (ty : GTy K) (tag : String) {an xn yn : Nat} {ra rc : Rank} {rows :
       first := false
       let seq := (viaGemv (Ks := Buffer K) alphaBack betaBack AH amap xH xmap yH ymap hy).data
       OpenCLTests.RingGemv.sanity ty label AH amap xH xmap yH ymap got seq
-  let f := fun (y : Tensor KCL (Fin yn)) => viaGemv (Ks := CLBuffer K) aP bH AD amap xD xmap y ymap hy
+  let f := fun (y : (CL K)^[yn]) => viaGemv (Ks := CLBuffer K) aP bH AD amap xD xmap y ymap hy
   det label mk f (tensorBits ty.toTy)
   if caps then
     withCaps label do
@@ -322,9 +322,9 @@ def gerCase (ty : Ty K) (tag : String) {an xn yn : Nat} {rr rc : Rank} {rows : S
   let xH := hostTensor ty.gen xn 1000
   let yH := hostTensor ty.gen yn 3000
   let AH := hostTensor ty.gen an 0
-  let xD : Tensor KCL (Fin xn) ← inside Tensor.ofHost xH
-  let yD : Tensor KCL (Fin yn) ← inside Tensor.ofHost yH
-  let mk : IO (Tensor KCL (Fin an)) := inside Tensor.ofHost AH
+  let xD : (CL K)^[xn] ← inside Tensor.ofHost xH
+  let yD : (CL K)^[yn] ← inside Tensor.ofHost yH
+  let mk : IO ((CL K)^[an]) := inside Tensor.ofHost AH
   for (nm, al) in ← scalars (KCL := KCL) ty do
     let alphaBack ← scalarVal (K := K) al
     let expected := (viaGer (Ks := Buffer K) alphaBack xH xmap yH ymap AH amap hamap).data
@@ -342,11 +342,11 @@ def gemmCase (ty : GTy K) (tag : String) {an bn cn : Nat} {ri rj rk : Rank} {is 
   let AH := hostTensor ty.gen an 0
   let BH := hostTensor ty.gen bn 5000
   let CH := hostTensor ty.gen cn 9000
-  let AD : Tensor KCL (Fin an) ← inside Tensor.ofHost AH
-  let BD : Tensor KCL (Fin bn) ← inside Tensor.ofHost BH
-  let mk : IO (Tensor KCL (Fin cn)) := inside Tensor.ofHost CH
-  let aH : KCL := OpenCLType.toDevice ty.alpha
-  let bH : KCL := OpenCLType.toDevice ty.beta
+  let AD : (CL K)^[an] ← inside Tensor.ofHost AH
+  let BD : (CL K)^[bn] ← inside Tensor.ofHost BH
+  let mk : IO ((CL K)^[cn]) := inside Tensor.ofHost CH
+  let aH : CL K := OpenCLType.toDevice ty.alpha
+  let bH : CL K := OpenCLType.toDevice ty.beta
   let aP ← pendingScalar (KCL := KCL) ty.alpha
   let bP ← pendingScalar (KCL := KCL) ty.beta
   for (nm, al, be) in [("host/host", aH, bH), ("host/pending", aH, bP), ("pending/host", aP, bH),
@@ -357,7 +357,7 @@ def gemmCase (ty : GTy K) (tag : String) {an bn cn : Nat} {ri rj rk : Rank} {is 
     let (res, d) ← exec mk (fun C => viaGemm (Ks := CLBuffer K) al be AD amap BD bmap C cmap hc)
     traffic s!"{label} {nm}" d
     report s!"{label} {nm}" (← compare ty.toTy s!"{label} {nm}" res.data.toBuffer expected)
-  let f := fun (C : Tensor KCL (Fin cn)) => viaGemm (Ks := CLBuffer K) aP bH AD amap BD bmap C cmap hc
+  let f := fun (C : (CL K)^[cn]) => viaGemm (Ks := CLBuffer K) aP bH AD amap BD bmap C cmap hc
   det label mk f (tensorBits ty.toTy)
   if caps then
     withCaps label do
@@ -374,12 +374,12 @@ def gemmLarge (ty : GTy K) : IO Unit := do
   let AH := hostTensor ty.gen (N * N) 0
   let BH := hostTensor ty.gen (N * N) 5000
   let CH := hostTensor ty.gen (N * N) 9000
-  let AD : Tensor KCL (Fin (N * N)) ← inside Tensor.ofHost AH
-  let BD : Tensor KCL (Fin (N * N)) ← inside Tensor.ofHost BH
-  let mk : IO (Tensor KCL (Fin (N * N))) := inside Tensor.ofHost CH
-  let al : KCL := OpenCLType.toDevice ty.alpha
-  let be : KCL := OpenCLType.toDevice ty.beta
-  let f := fun (C : Tensor KCL (Fin (N * N))) => viaGemm (Ks := CLBuffer K) al be AD amap BD amap C amap hc
+  let AD : (CL K)^[(N * N)] ← inside Tensor.ofHost AH
+  let BD : (CL K)^[(N * N)] ← inside Tensor.ofHost BH
+  let mk : IO ((CL K)^[(N * N)]) := inside Tensor.ofHost CH
+  let al : CL K := OpenCLType.toDevice ty.alpha
+  let be : CL K := OpenCLType.toDevice ty.beta
+  let f := fun (C : (CL K)^[(N * N)]) => viaGemm (Ks := CLBuffer K) al be AD amap BD amap C amap hc
   let (res, d) ← exec mk f
   traffic label d (some 1)
   let got := res.data.toBuffer.toArray
@@ -409,17 +409,17 @@ def syncScalOf (ty : Ty K) (useDot : Bool) : IO Unit := do
   let xH := hostTensor ty.gen n 0
   let yH := hostTensor ty.gen n 777
   let zH := hostTensor ty.gen n 3000
-  let x : Tensor KCL (Fin n) ← inside Tensor.ofHost xH
-  let y : Tensor KCL (Fin n) ← inside Tensor.ofHost yH
-  let z : Tensor KCL (Fin n) ← inside Tensor.ofHost zH
-  let f := fun (p : Tensor KCL (Fin n) × Tensor KCL (Fin n) × Tensor KCL (Fin n)) =>
-    let s : KCL := if useDot then viaDot (Ks := CLBuffer K) p.1 idm p.2.1 idm else viaSum (Ks := CLBuffer K) p.1 idm
+  let x : (CL K)^[n] ← inside Tensor.ofHost xH
+  let y : (CL K)^[n] ← inside Tensor.ofHost yH
+  let z : (CL K)^[n] ← inside Tensor.ofHost zH
+  let f := fun (p : (CL K)^[n] × (CL K)^[n] × (CL K)^[n]) =>
+    let s : CL K := if useDot then viaDot (Ks := CLBuffer K) p.1 idm p.2.1 idm else viaSum (Ks := CLBuffer K) p.1 idm
     viaScal (Ks := CLBuffer K) s p.2.2 idm hid
   let (res, d) ← exec (pure (x, y, z)) f
   check (d.hostSyncs == 0 && d.bytesUp == 0 && d.bytesDown == 0 && d.scalarTransfers == 0)
     s!"{label}: traffic before readback {repr d}"
   check (d.kernelLaunches == 3) s!"{label}: {d.kernelLaunches} launches before readback, expected 3"
-  let (back, d) ← OpenCL.withCounters (inside (fun (t : Tensor KCL (Fin n)) => Tensor.toHost (X := K) t) res)
+  let (back, d) ← OpenCL.withCounters (inside (fun (t : (CL K)^[n]) => Tensor.toHost (X := K) t) res)
   check (d == { hostSyncs := 1, bytesDown := n * e }) s!"{label}: readback counters {repr d}"
   let s : K := if useDot then OpenCL.Spec.tensorDot (Ks := Buffer K) xH idm yH idm
     else OpenCL.Spec.tensorSum (Ks := Buffer K) xH idm

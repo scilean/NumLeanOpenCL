@@ -80,20 +80,20 @@ host value is `x[i]` of the host tensor. -/
 def indexing {K KCL : Type} {n : Nat} [ByteRepr K n] [NeZero n] [OpenCLType K KCL]
     [CLScalar K KCL] [HasDefaultFlatRepr K (Buffer K)] [HasDefaultFlatRepr KCL (CLBuffer K)]
     (label : String) (m : Nat) (hx : Tensor K (Fin m)) : IO Unit := do
-  let dx : Tensor KCL (Fin m) ← inside (fun (x : Tensor K (Fin m)) => Tensor.ofHost x) hx
+  let dx : (CL K)^[m] ← inside (fun (x : Tensor K (Fin m)) => Tensor.ofHost x) hx
   for i in [0, m / 2, m - 1] do
     if hi : i < m then
       let fi : Fin m := ⟨i, hi⟩
-      let (e, d) ← OpenCL.withCounters (inside (fun (x : Tensor KCL (Fin m)) => x[fi]) dx)
+      let (e, d) ← OpenCL.withCounters (inside (fun (x : (CL K)^[m]) => x[fi]) dx)
       check (d == { allocations := 1 }) s!"{label} n={m}: x[{i}] counters {repr d}"
       let (eh, d) ← OpenCL.withCounters (inside OpenCLType.toHost e)
       check (d.hostSyncs == 1) s!"{label} n={m}: x[{i}] is not pending {repr d}"
       check (sameElems (Buffer.ofArray #[eh]) (Buffer.ofArray #[hx[fi]])) s!"{label} n={m}: x[{i}] differs"
       -- element-wise laws: `(toHost x)[i] = toHost x[i]` and `(ofHost x)[i] = toDevice x[i]`
-      let hb : Tensor K (Fin m) ← inside (fun (x : Tensor KCL (Fin m)) => Tensor.toHost x) dx
+      let hb : Tensor K (Fin m) ← inside (fun (x : (CL K)^[m]) => Tensor.toHost x) dx
       check (sameElems (Buffer.ofArray #[hb[fi]]) (Buffer.ofArray #[eh])) s!"{label} n={m}: getElem_toHost at {i}"
       let (e2, d) ← OpenCL.withCounters (inside (fun (x : Tensor K (Fin m)) =>
-        (OpenCLType.toDevice x[fi] : KCL)) hx)
+        (OpenCLType.toDevice x[fi] : CL K)) hx)
       check (d.hostSyncs == 0) s!"{label} n={m}: toDevice x[{i}] syncs {repr d}"
       let e2h ← inside OpenCLType.toHost e2
       check (sameElems (Buffer.ofArray #[e2h]) (Buffer.ofArray #[eh])) s!"{label} n={m}: getElem_ofHost at {i}"

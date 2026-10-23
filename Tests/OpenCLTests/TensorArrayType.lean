@@ -80,25 +80,25 @@ def check (cond : Bool) (msg : String) : IO Unit :=
 /-- The smoke run for one scalar type: `host i` are the host elements, `v` the value written by
 `set`. -/
 def smoke {K KCL : Type} {n : Nat} [ByteRepr K n] [NeZero n] [OpenCLType K KCL] [CLScalar K KCL]
-    [HasDefaultFlatRepr KCL (CLBuffer K)] [HasDefaultFlatRepr K (Buffer K)]
+    [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr K (Buffer K)]
     (label : String) (host : Nat → K) (v : K) (m : Nat) : IO Unit := do
   let tag := s!"{label} n={m}"
   let hx : K^[m] := Tensor.ofFn fun i => host i.val
   -- `Tensor.ofFn` of host scalars: one allocation, then one staged write per element
   let (x, d) ← OpenCL.withCounters
     (inside (fun (k : Nat) => (Tensor.ofFn fun i => OpenCLType.toDevice (host (i.val + k)) :
-      KCL^[m])) 0)
+      (CL K)^[m])) 0)
   check (d == { allocations := if m == 0 then 0 else 1, bytesUp := n * m })
     s!"{tag}: ofFn of host scalars counters {repr d}"
   check (sameElems x.data.toBuffer hx.data) s!"{tag}: ofFn of host scalars differs from the host"
   -- `Tensor.ofFn` of pending scalars: a device copy per element, nothing up
   let src ← inside CLBuffer.ofBuffer hx.data
-  let ps : Array KCL := (Array.range m).filterMap fun i =>
+  let ps : Array (CL K) := (Array.range m).filterMap fun i =>
     if h : i < src.size then some (CLScalar.ofElem src i h) else none
   let ps ← inside id ps
   let (y, d) ← OpenCL.withCounters
-    (inside (fun (ps : Array KCL) => (Tensor.ofFn fun i =>
-      ps.getD i.val (OpenCLType.toDevice v) : KCL^[m])) ps)
+    (inside (fun (ps : Array (CL K)) => (Tensor.ofFn fun i =>
+      ps.getD i.val (OpenCLType.toDevice v) : (CL K)^[m])) ps)
   check (d == { allocations := if m == 0 then 0 else 1 })
     s!"{tag}: ofFn of pending scalars counters {repr d}"
   check (sameElems y.data.toBuffer hx.data) s!"{tag}: ofFn of pending scalars differs from the host"
@@ -106,14 +106,14 @@ def smoke {K KCL : Type} {n : Nat} [ByteRepr K n] [NeZero n] [OpenCLType K KCL] 
     if hi : i < m then
       let fi : Fin m := ⟨i, hi⟩
       -- `x[i]` is a pending scalar: one device copy, no sync
-      let (e, d) ← OpenCL.withCounters (inside (fun (x : KCL^[m]) => x[fi]) x)
+      let (e, d) ← OpenCL.withCounters (inside (fun (x : (CL K)^[m]) => x[fi]) x)
       check (d == { allocations := 1 }) s!"{tag}: x[{i}] counters {repr d}"
       let (eh, d) ← OpenCL.withCounters (inside OpenCLType.toHost e)
       check (d.hostSyncs == 1) s!"{tag}: x[{i}] is not pending {repr d}"
       check (sameElems (Buffer.ofArray #[eh]) (Buffer.ofArray #[hx[fi]])) s!"{tag}: x[{i}] differs"
       -- `set` on an exclusive tensor: in place, `n` bytes up for a host scalar
       let r ← IO.mkRef (some (← inside (fun (k : Nat) => (Tensor.ofFn fun j =>
-        OpenCLType.toDevice (host (j.val + k)) : KCL^[m])) 0))
+        OpenCLType.toDevice (host (j.val + k)) : (CL K)^[m])) 0))
       let ((), d) ← OpenCL.withCounters do
         r.modify fun o => o.map fun x => x.set fi (OpenCLType.toDevice v)
       check (d == { bytesUp := n }) s!"{tag}: set {i} counters {repr d}"
@@ -164,10 +164,10 @@ def readCost (n : Nat) : OpenCL.Counters := { hostSyncs := 1, bytesDown := n, sc
 def sameK (a b : K) : Bool := sameElems (Buffer.ofArray #[a]) (Buffer.ofArray #[b])
 
 /-- A pending scalar holding `v`: element 1 of a device buffer (checked: reading it syncs). -/
-def pend (host : Nat → K) (v : K) : IO KCL := do
+def pend (host : Nat → K) (v : K) : IO (CL K) := do
   let sb ← inside CLBuffer.ofBuffer (Buffer.ofArray #[host 0, v, host 1])
   let x ← inside (fun (sb : CLBuffer K) =>
-    gget (Ks := CLBuffer K) (E := KCL) sb 1 (OpenCLType.toDevice v)) sb
+    gget (Ks := CLBuffer K) (E := CL K) sb 1 (OpenCLType.toDevice v)) sb
   let (xh, d) ← OpenCL.withCounters (inside OpenCLType.toHost x)
   check (d == readCost n && sameK xh v) s!"the test scalar is not pending {repr d}"
   return x
@@ -175,7 +175,7 @@ def pend (host : Nat → K) (v : K) : IO KCL := do
 /-- `get` and `uget`: a pending scalar (1 allocation), read back with 1 sync; on a host view a host
 scalar and nothing counted. -/
 def getTest (label : String) (host : Nat → K) : IO Unit := do
-  let dflt : KCL := OpenCLType.toDevice (host 0)
+  let dflt : CL K := OpenCLType.toDevice (host 0)
   for s in [1, 2, 1000] do
     let b : Buffer K := arr host s 0
     for i in [0, s / 2, s - 1] do
@@ -183,7 +183,7 @@ def getTest (label : String) (host : Nat → K) : IO Unit := do
       for useU in [false, true] do
         let tag := s!"{label} size {s} {if useU then "uget" else "get"} {i}"
         let get := fun (xs : CLBuffer K) =>
-          if useU then guget (Ks := CLBuffer K) (E := KCL) xs i dflt else gget xs i dflt
+          if useU then guget (Ks := CLBuffer K) (E := CL K) xs i dflt else gget xs i dflt
         let xs ← inside CLBuffer.ofBuffer b
         let (e, d) ← OpenCL.withCounters (inside get xs)
         check (d == { allocations := 1 }) s!"{tag}: counters {repr d}"
@@ -198,7 +198,7 @@ def getTest (label : String) (host : Nat → K) : IO Unit := do
         check (d == {} && sameK eh want) s!"{tag}: host-view result {repr d}"
 
 /-- `set` and `uset` of `x` (holding `v`; `xUp` bytes up if `x` is a host scalar, else 0). -/
-def setTest (label : String) (host : Nat → K) (x : KCL) (v : K) (xUp : Nat) : IO Unit := do
+def setTest (label : String) (host : Nat → K) (x : CL K) (v : K) (xUp : Nat) : IO Unit := do
   for s in [1, 2, 1000] do
     let b : Buffer K := arr host s 0
     for i in [0, s / 2, s - 1] do
@@ -206,7 +206,7 @@ def setTest (label : String) (host : Nat → K) (x : KCL) (v : K) (xUp : Nat) : 
       for useU in [false, true] do
         let tag := s!"{label} size {s} {if useU then "uset" else "set"} {i}"
         let set := fun (xs : CLBuffer K) =>
-          if useU then guset (Ks := CLBuffer K) (E := KCL) xs i x else gset xs i x
+          if useU then guset (Ks := CLBuffer K) (E := CL K) xs i x else gset xs i x
         let r ← IO.mkRef (some (← inside CLBuffer.ofBuffer b))
         let ((), d) ← OpenCL.withCounters do
           r.modify fun o => o.map set
@@ -224,7 +224,7 @@ def setTest (label : String) (host : Nat → K) (x : KCL) (v : K) (xUp : Nat) : 
         check (sameElems c.toBuffer want && sameElems hv.toBuffer b) s!"{tag}: host-view result"
 
 /-- `push` of `x` (holding `v`): the growth policy on exclusive storage, shared, host view. -/
-def pushTest (label : String) (host : Nat → K) (x : KCL) (v : K) (xUp : Nat) : IO Unit := do
+def pushTest (label : String) (host : Nat → K) (x : CL K) (v : K) (xUp : Nat) : IO Unit := do
   let start : Buffer K := arr host 5 0
   let r ← IO.mkRef (some (← inside CLBuffer.ofBuffer start))
   let ((), d) ← OpenCL.withCounters do
@@ -246,11 +246,11 @@ def pushTest (label : String) (host : Nat → K) (x : KCL) (v : K) (xUp : Nat) :
     check (sameElems c.toBuffer (b.push v) && sameElems hv.toBuffer b) s!"{label} s={s}: host-view push"
 
 /-- `replicate m x`: 1 allocation, 1 launch, no bytes up, for a host and a pending `x`. -/
-def replicateTest (label : String) (x : KCL) (v : K) : IO Unit := do
+def replicateTest (label : String) (x : CL K) (v : K) : IO Unit := do
   for m in [0, 1, 1000] do
     let k := if m == 0 then 0 else 1
     let (c, d) ← OpenCL.withCounters
-      (inside (fun (p : Nat × KCL) => ArrayType.replicate (Ks := CLBuffer K) p.1 p.2) (m, x))
+      (inside (fun (p : Nat × CL K) => ArrayType.replicate (Ks := CLBuffer K) p.1 p.2) (m, x))
     check (d == { allocations := k, kernelLaunches := k }) s!"{label} m={m}: replicate counters {repr d}"
     check (sameElems c.toBuffer (ArrayType.replicate (Ks := Buffer K) m v)) s!"{label} m={m}: replicate differs"
 
@@ -263,16 +263,16 @@ def structureTest (label : String) (host : Nat → K) : IO Unit := do
     let want := ArrayType.pop (Ks := Buffer K) b
     let r ← IO.mkRef (some (← inside CLBuffer.ofBuffer b))
     let ((), d) ← OpenCL.withCounters do
-      r.modify fun o => o.map fun xs => ArrayType.pop (K := KCL) xs
+      r.modify fun o => o.map fun xs => ArrayType.pop (K := CL K) xs
     check (d == {}) s!"{label} size {s}: exclusive pop counters {repr d}"
     let some c ← r.get | lost
     check (sameElems c.toBuffer want) s!"{label} size {s}: exclusive pop differs"
     let xs ← inside CLBuffer.ofBuffer b
-    let (c, d) ← OpenCL.withCounters (inside (fun (xs : CLBuffer K) => ArrayType.pop (K := KCL) xs) xs)
+    let (c, d) ← OpenCL.withCounters (inside (fun (xs : CLBuffer K) => ArrayType.pop (K := CL K) xs) xs)
     check (d == { allocations := 1 }) s!"{label} size {s}: shared pop counters {repr d}"
     check (sameElems c.toBuffer want && sameElems xs.toBuffer b) s!"{label} size {s}: shared pop"
     let hv : CLBuffer K ← inside debugHostView b
-    let (c, d) ← OpenCL.withCounters (inside (fun (xs : CLBuffer K) => ArrayType.pop (K := KCL) xs) hv)
+    let (c, d) ← OpenCL.withCounters (inside (fun (xs : CLBuffer K) => ArrayType.pop (K := CL K) xs) hv)
     check (d == { allocations := 1, bytesUp := n * (s - 1) }) s!"{label} size {s}: host-view pop counters {repr d}"
     check (sameElems c.toBuffer want && sameElems hv.toBuffer b) s!"{label} size {s}: host-view pop"
   -- append: shared operands, empty operands, a host view, and an empty buffer with capacity
@@ -287,17 +287,17 @@ def structureTest (label : String) (host : Nat → K) : IO Unit := do
         let ys : CLBuffer K ← if hy then inside debugHostView yb else inside CLBuffer.ofBuffer yb
         let tag := s!"{label} append {a}+{b} hostX={hx} hostY={hy}"
         let (c, d) ← OpenCL.withCounters
-          (inside (fun (p : CLBuffer K × CLBuffer K) => ArrayType.append (K := KCL) p.1 p.2) (xs, ys))
+          (inside (fun (p : CLBuffer K × CLBuffer K) => ArrayType.append (K := CL K) p.1 p.2) (xs, ys))
         let up := (if hx then n * a else 0) + (if hy then n * b else 0)
         check (d == (if empty then {} else { allocations := 1, bytesUp := up })) s!"{tag}: counters {repr d}"
         check (sameElems c.toBuffer want) s!"{tag}: differs from Buffer"
         check (sameElems xs.toBuffer xb && sameElems ys.toBuffer yb) s!"{tag}: operands changed"
-  let e ← inside (fun (c : Nat) => ArrayType.emptyWithCapacity (Ks := CLBuffer K) (K := KCL) c) 1000
+  let e ← inside (fun (c : Nat) => ArrayType.emptyWithCapacity (Ks := CLBuffer K) (K := CL K) c) 1000
   let r ← IO.mkRef (some e)
   let yb : Buffer K := arr host 700 0
   let ys ← inside CLBuffer.ofBuffer yb
   let ((), d) ← OpenCL.withCounters do
-    r.modify fun o => o.map fun xs => ArrayType.append (K := KCL) xs ys
+    r.modify fun o => o.map fun xs => ArrayType.append (K := CL K) xs ys
   check (d == {}) s!"{label}: append into emptyWithCapacity counters {repr d}"
   let some c ← r.get | lost
   check (sameElems c.toBuffer yb) s!"{label}: append into emptyWithCapacity differs"
@@ -310,37 +310,37 @@ def structureTest (label : String) (host : Nat → K) : IO Unit := do
       let same := i == j
       let r ← IO.mkRef (some (← inside CLBuffer.ofBuffer b))
       let ((), d) ← OpenCL.withCounters do
-        r.modify fun o => o.map fun xs => gswap (E := KCL) xs i j
+        r.modify fun o => o.map fun xs => gswap (E := CL K) xs i j
       check (d == { allocations := if same then 0 else 1 }) s!"{tag}: exclusive counters {repr d}"
       let some c ← r.get | lost
       check (sameElems c.toBuffer want) s!"{tag}: exclusive differs"
       let xs ← inside CLBuffer.ofBuffer b
-      let (c, d) ← OpenCL.withCounters (inside (fun (xs : CLBuffer K) => gswap (E := KCL) xs i j) xs)
+      let (c, d) ← OpenCL.withCounters (inside (fun (xs : CLBuffer K) => gswap (E := CL K) xs i j) xs)
       check (d == { allocations := if same then 0 else 2 }) s!"{tag}: shared counters {repr d}"
       check (sameElems c.toBuffer want && sameElems xs.toBuffer b) s!"{tag}: shared swap"
       let hv : CLBuffer K ← inside debugHostView b
-      let (c, d) ← OpenCL.withCounters (inside (fun (xs : CLBuffer K) => gswap (E := KCL) xs i j) hv)
+      let (c, d) ← OpenCL.withCounters (inside (fun (xs : CLBuffer K) => gswap (E := CL K) xs i j) hv)
       check (d == (if same then {} else { allocations := 2, bytesUp := n * s })) s!"{tag}: host-view counters {repr d}"
       check (sameElems c.toBuffer want && sameElems hv.toBuffer b) s!"{tag}: host-view swap"
   -- size, emptyWithCapacity, ofArray, toArray
   for m in [0, 1, 1000] do
     let k := if m == 0 then 0 else 1
     let b : Buffer K := arr host m 0
-    let arrE : Array KCL := b.toArray.map OpenCLType.toDevice
+    let arrE : Array (CL K) := b.toArray.map OpenCLType.toDevice
     let (xs, d) ← OpenCL.withCounters
-      (inside (fun (a : Array KCL) => ArrayType.ofArray (Ks := CLBuffer K) a) arrE)
+      (inside (fun (a : Array (CL K)) => ArrayType.ofArray (Ks := CLBuffer K) a) arrE)
     check (d == { allocations := k, bytesUp := n * m }) s!"{label} m={m}: ofArray counters {repr d}"
     check (sameElems xs.toBuffer b) s!"{label} m={m}: ofArray differs"
-    let (sz, d) ← OpenCL.withCounters (inside (fun (xs : CLBuffer K) => ArrayType.size (K := KCL) xs) xs)
+    let (sz, d) ← OpenCL.withCounters (inside (fun (xs : CLBuffer K) => ArrayType.size (K := CL K) xs) xs)
     check (sz == m && d == {}) s!"{label} m={m}: size {sz} {repr d}"
-    let (a, d) ← OpenCL.withCounters (inside (fun (xs : CLBuffer K) => ArrayType.toArray (K := KCL) xs) xs)
+    let (a, d) ← OpenCL.withCounters (inside (fun (xs : CLBuffer K) => ArrayType.toArray (K := CL K) xs) xs)
     check (d == { hostSyncs := k, bytesDown := n * m }) s!"{label} m={m}: toArray counters {repr d}"
     check (sameElems (Buffer.ofArray (a.map OpenCLType.toHost)) b) s!"{label} m={m}: toArray differs"
     let hv : CLBuffer K ← inside debugHostView b
-    let (a, d) ← OpenCL.withCounters (inside (fun (xs : CLBuffer K) => ArrayType.toArray (K := KCL) xs) hv)
+    let (a, d) ← OpenCL.withCounters (inside (fun (xs : CLBuffer K) => ArrayType.toArray (K := CL K) xs) hv)
     check (d == {} && sameElems (Buffer.ofArray (a.map OpenCLType.toHost)) b) s!"{label} m={m}: host-view toArray {repr d}"
     let (e, d) ← OpenCL.withCounters
-      (inside (fun (c : Nat) => ArrayType.emptyWithCapacity (Ks := CLBuffer K) (K := KCL) c) m)
+      (inside (fun (c : Nat) => ArrayType.emptyWithCapacity (Ks := CLBuffer K) (K := CL K) c) m)
     check (d == { allocations := k } && e.size == 0) s!"{label} m={m}: emptyWithCapacity counters {repr d}"
 
 /-- `ofFn` with host scalars (1 allocation, `n` bytes up per element) and pending ones (1 allocation,
@@ -350,50 +350,50 @@ def ofFnTest (label : String) (host : Nat → K) : IO Unit := do
     let k := if m == 0 then 0 else 1
     let b : Buffer K := arr host m 0
     let (c, d) ← OpenCL.withCounters (inside (fun (z : Nat) =>
-      ArrayType.ofFn (Ks := CLBuffer K) m fun i => (OpenCLType.toDevice (host (i.val + z)) : KCL)) 0)
+      ArrayType.ofFn (Ks := CLBuffer K) m fun i => (OpenCLType.toDevice (host (i.val + z)) : CL K)) 0)
     check (d == { allocations := k, bytesUp := n * m }) s!"{label} m={m}: ofFn of host scalars {repr d}"
     check (sameElems c.toBuffer b) s!"{label} m={m}: ofFn of host scalars differs"
     let src ← inside CLBuffer.ofBuffer b
-    let dflt : KCL := OpenCLType.toDevice (host 0)
-    let ps : Array KCL := (Array.range m).map fun i => gget (Ks := CLBuffer K) (E := KCL) src i dflt
+    let dflt : CL K := OpenCLType.toDevice (host 0)
+    let ps : Array (CL K) := (Array.range m).map fun i => gget (Ks := CLBuffer K) (E := CL K) src i dflt
     let ps ← inside id ps
-    let (c, d) ← OpenCL.withCounters (inside (fun (ps : Array KCL) =>
+    let (c, d) ← OpenCL.withCounters (inside (fun (ps : Array (CL K)) =>
       ArrayType.ofFn (Ks := CLBuffer K) m fun i => ps.getD i.val dflt) ps)
     check (d == { allocations := k }) s!"{label} m={m}: ofFn of pending scalars {repr d}"
     check (sameElems c.toBuffer b) s!"{label} m={m}: ofFn of pending scalars differs"
 
 /-- `ofFnBlocks` evaluates `f` once per block: with `f i` a device op on a pending scalar, one
 launch (and one allocation) per block, not per element. -/
-def ofFnBlocksTest [Neg KCL] (label : String) (host : Nat → K) : IO Unit := do
-  let dflt : KCL := OpenCLType.toDevice (host 0)
+def ofFnBlocksTest [Neg (CL K)] (label : String) (host : Nat → K) : IO Unit := do
+  let dflt : CL K := OpenCLType.toDevice (host 0)
   for (m, w) in [(1, 1), (5, 3), (100, 7)] do
     let src ← inside CLBuffer.ofBuffer (arr host m 0)
-    let ps : Array KCL := (Array.range m).map fun i => gget (Ks := CLBuffer K) (E := KCL) src i dflt
+    let ps : Array (CL K) := (Array.range m).map fun i => gget (Ks := CLBuffer K) (E := CL K) src i dflt
     let ps ← inside id ps
-    let (c, d) ← OpenCL.withCounters (inside (fun (ps : Array KCL) =>
+    let (c, d) ← OpenCL.withCounters (inside (fun (ps : Array (CL K)) =>
       ArrayType.ofFnBlocks (Ks := CLBuffer K) m w (fun i => -(ps.getD i.val dflt)) fun a _ => a) ps)
     check (d == { allocations := 1 + m, kernelLaunches := m })
       s!"{label} {m}×{w}: ofFnBlocks counters {repr d}"
     let want : Buffer K := Buffer.ofFn (m * w) fun k =>
-      OpenCLType.toHost (-(OpenCLType.toDevice (host (k.val / w)) : KCL))
+      OpenCLType.toHost (-(OpenCLType.toDevice (host (k.val / w)) : CL K))
     check (sameElems c.toBuffer want) s!"{label} {m}×{w}: ofFnBlocks differs"
     -- with host scalars `f` is a host op: no launch
     let (c, d) ← OpenCL.withCounters (inside (fun (z : Nat) =>
-      ArrayType.ofFnBlocks (Ks := CLBuffer K) m w (fun i => -(OpenCLType.toDevice (host (i.val + z)) : KCL))
+      ArrayType.ofFnBlocks (Ks := CLBuffer K) m w (fun i => -(OpenCLType.toDevice (host (i.val + z)) : CL K))
         fun a _ => a) 0)
     check (d == { allocations := 1, bytesUp := n * m * w }) s!"{label} {m}×{w}: host ofFnBlocks counters {repr d}"
     check (sameElems c.toBuffer want) s!"{label} {m}×{w}: host ofFnBlocks differs"
 
-/-- On `KCL^[m]`: `Tensor.replicate` (1 allocation, 1 launch) and `x.set i p` with a pending `p`. -/
-def tensorTest [HasDefaultFlatRepr KCL (CLBuffer K)] [HasDefaultFlatRepr K (Buffer K)]
-    (label : String) (host : Nat → K) (p : KCL) (v : K) (m : Nat) : IO Unit := do
+/-- On `(CL K)^[m]`: `Tensor.replicate` (1 allocation, 1 launch) and `x.set i p` with a pending `p`. -/
+def tensorTest [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr K (Buffer K)]
+    (label : String) (host : Nat → K) (p : CL K) (v : K) (m : Nat) : IO Unit := do
   let tag := s!"{label} n={m}"
   let k := if m == 0 then 0 else 1
-  let (y, d) ← OpenCL.withCounters (inside (fun (q : KCL) => (Tensor.replicate q : KCL^[m])) p)
+  let (y, d) ← OpenCL.withCounters (inside (fun (q : CL K) => (Tensor.replicate q : (CL K)^[m])) p)
   check (d == { allocations := k, kernelLaunches := k }) s!"{tag}: Tensor.replicate counters {repr d}"
   check (sameElems y.data.toBuffer (Tensor.replicate v : K^[m]).data) s!"{tag}: Tensor.replicate differs"
   let (y, d) ← OpenCL.withCounters
-    (inside (fun (q : K) => (Tensor.replicate (OpenCLType.toDevice q : KCL) : KCL^[m])) v)
+    (inside (fun (q : K) => (Tensor.replicate (OpenCLType.toDevice q : CL K) : (CL K)^[m])) v)
   check (d == { allocations := k, kernelLaunches := k }) s!"{tag}: Tensor.replicate of a host scalar {repr d}"
   check (sameElems y.data.toBuffer (Tensor.replicate v : K^[m]).data) s!"{tag}: Tensor.replicate (host) differs"
   let hx : K^[m] := Tensor.ofFn fun i => host i.val
@@ -401,7 +401,7 @@ def tensorTest [HasDefaultFlatRepr KCL (CLBuffer K)] [HasDefaultFlatRepr K (Buff
     if hi : i < m then
       let fi : Fin m := ⟨i, hi⟩
       let r ← IO.mkRef (some (← inside (fun (z : Nat) => (Tensor.ofFn fun j =>
-        OpenCLType.toDevice (host (j.val + z)) : KCL^[m])) 0))
+        OpenCLType.toDevice (host (j.val + z)) : (CL K)^[m])) 0))
       let ((), d) ← OpenCL.withCounters do
         r.modify fun o => o.map fun x => x.set fi p
       check (d == {}) s!"{tag}: set {i} with a pending scalar {repr d}"
@@ -410,15 +410,15 @@ def tensorTest [HasDefaultFlatRepr KCL (CLBuffer K)] [HasDefaultFlatRepr K (Buff
 
 /-- Everything for one scalar type: `vals` are special values (NaN, ±0, …) written as host and as
 pending scalars. -/
-def opsAll [Neg KCL] [HasDefaultFlatRepr KCL (CLBuffer K)] [HasDefaultFlatRepr K (Buffer K)]
+def opsAll [Neg (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr K (Buffer K)]
     (label : String) (host : Nat → K) (vals : Array K) : IO Unit := do
   getTest label host
   structureTest label host
   ofFnTest label host
   ofFnBlocksTest label host
   for v in vals do
-    let hostX : KCL := OpenCLType.toDevice v
-    let pendX : KCL ← pend host v
+    let hostX : CL K := OpenCLType.toDevice v
+    let pendX : CL K ← pend host v
     for (kind, x, up) in [("host", hostX, n), ("pending", pendX, 0)] do
       let tag := s!"{label} {kind} x"
       setTest tag host x v up

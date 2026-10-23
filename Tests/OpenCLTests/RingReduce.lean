@@ -69,10 +69,10 @@ variable {K KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLType K KCL] [
   [RingOps KCL] [Star KCL] [CLRingScalar K KCL]
 
 /-- The host value of a scalar (1 sync for a pending one). -/
-def hostVal (x : KCL) : IO K := inside OpenCLType.toHost x
+def hostVal (x : CL K) : IO K := inside OpenCLType.toHost x
 
 /-- The host value of a scalar as a one-element buffer, for `compare`. -/
-def hostBuf (x : KCL) : IO (Buffer K) := do
+def hostBuf (x : CL K) : IO (Buffer K) := do
   return Buffer.ofArray #[← hostVal x]
 
 /-- The sanity check against the sequential reference: per component `|gpu − seq| ≤ seqBound N W`. -/
@@ -104,11 +104,11 @@ def sumCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {n : Nat} (x
   let label := s!"{ty.label} tensorSum {tag}"
   let N := shape.numel
   let xH := hostTensor ty.gen n 0
-  let xD : Tensor KCL (Fin n) ← inside Tensor.ofHost xH
+  let xD : (CL K)^[n] ← inside Tensor.ofHost xH
   let xBack : Tensor K (Fin n) ← inside Tensor.toHost xD
   let spec := OpenCL.Spec.tensorSum (Ks := Buffer K) xBack xmap
   -- the kernel, with exact counters
-  let (res, d) ← OpenCL.withCounters (inside (fun (x : Tensor KCL (Fin n)) => CLScalar.tensorSum x xmap) xD)
+  let (res, d) ← OpenCL.withCounters (inside (fun (x : (CL K)^[n]) => CLScalar.tensorSum x xmap) xD)
   let expectD : OpenCL.Counters :=
     if N == 0 then {} else { kernelLaunches := 2 + extraLaunches, allocations := 2 + extraAllocs }
   check (d == expectD) s!"{label}: counters {repr d}"
@@ -120,8 +120,8 @@ def sumCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {n : Nat} (x
     let seq := ArrayType.tensorSum (Ks := Buffer K) xBack xmap
     sanity ty label N gotK seq (absSums ty (entries xBack xmap))
   -- host-view `x`
-  let xV : Tensor KCL (Fin n) ← hostViewTensor xH
-  let (res, d) ← OpenCL.withCounters (inside (fun (x : Tensor KCL (Fin n)) => CLScalar.tensorSum x xmap) xV)
+  let xV : (CL K)^[n] ← hostViewTensor xH
+  let (res, d) ← OpenCL.withCounters (inside (fun (x : (CL K)^[n]) => CLScalar.tensorSum x xmap) xV)
   let expectV : OpenCL.Counters := if N == 0 then {} else
     { kernelLaunches := 2 + extraLaunches, allocations := 3 + extraAllocs, bytesUp := n * e }
   check (d == expectV) s!"{label}: host-view counters {repr d}"
@@ -129,7 +129,7 @@ def sumCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {n : Nat} (x
   -- determinism over 10 runs
   let bits0 := allBits ty got
   for _ in [0:10] do
-    let res ← inside (fun (x : Tensor KCL (Fin n)) => CLScalar.tensorSum x xmap) xD
+    let res ← inside (fun (x : (CL K)^[n]) => CLScalar.tensorSum x xmap) xD
     check (allBits ty (← hostBuf res) == bits0) s!"{label}: repeated runs differ"
 
 /-- `tensorDot` on one pair of layouts. -/
@@ -140,12 +140,12 @@ def dotCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {nx ny : Nat
   let N := shape.numel
   let xH := hostTensor ty.gen nx 0
   let yH := hostTensor ty.gen ny 7777
-  let xD : Tensor KCL (Fin nx) ← inside Tensor.ofHost xH
-  let yD : Tensor KCL (Fin ny) ← inside Tensor.ofHost yH
+  let xD : (CL K)^[nx] ← inside Tensor.ofHost xH
+  let yD : (CL K)^[ny] ← inside Tensor.ofHost yH
   let xBack : Tensor K (Fin nx) ← inside Tensor.toHost xD
   let yBack : Tensor K (Fin ny) ← inside Tensor.toHost yD
   let spec := OpenCL.Spec.tensorDot (Ks := Buffer K) xBack xmap yBack ymap
-  let dot := fun (p : Tensor KCL (Fin nx) × Tensor KCL (Fin ny)) => CLScalar.tensorDot p.1 xmap p.2 ymap
+  let dot := fun (p : (CL K)^[nx] × (CL K)^[ny]) => CLScalar.tensorDot p.1 xmap p.2 ymap
   let (res, d) ← OpenCL.withCounters (inside dot (xD, yD))
   let expectD : OpenCL.Counters :=
     if N == 0 then {} else { kernelLaunches := 2 + extraLaunches, allocations := 2 + extraAllocs }
@@ -160,7 +160,7 @@ def dotCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {nx ny : Nat
     let W := (xe.zip ye).foldl (fun acc (a, b) => acc + modulus ty a * modulus ty b) 0
     sanity ty label N gotK seq (Array.replicate (ty.comps spec).size W)
   -- host-view `x`
-  let xV : Tensor KCL (Fin nx) ← hostViewTensor xH
+  let xV : (CL K)^[nx] ← hostViewTensor xH
   let (res, d) ← OpenCL.withCounters (inside dot (xV, yD))
   let expectV : OpenCL.Counters := if N == 0 then {} else
     { kernelLaunches := 2 + extraLaunches, allocations := 3 + extraAllocs, bytesUp := nx * e }
@@ -175,11 +175,11 @@ def dotCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {nx ny : Nat
 def capsCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {n : Nat}
     (xmap : Layout shape h(n)) : IO Unit := do
   let label := s!"{ty.label} {tag}"
-  let xD : Tensor KCL (Fin n) ← inside Tensor.ofHost (hostTensor ty.gen n 0)
-  let yD : Tensor KCL (Fin n) ← inside Tensor.ofHost (hostTensor ty.gen n 7777)
+  let xD : (CL K)^[n] ← inside Tensor.ofHost (hostTensor ty.gen n 0)
+  let yD : (CL K)^[n] ← inside Tensor.ofHost (hostTensor ty.gen n 7777)
   let run : IO (Array UInt32 × Array UInt32) := do
-    let s ← inside (fun (x : Tensor KCL (Fin n)) => CLScalar.tensorSum x xmap) xD
-    let t ← inside (fun (p : Tensor KCL (Fin n) × Tensor KCL (Fin n)) => CLScalar.tensorDot p.1 xmap p.2 xmap)
+    let s ← inside (fun (x : (CL K)^[n]) => CLScalar.tensorSum x xmap) xD
+    let t ← inside (fun (p : (CL K)^[n] × (CL K)^[n]) => CLScalar.tensorDot p.1 xmap p.2 xmap)
       (xD, yD)
     return (allBits ty (← hostBuf s), allBits ty (← hostBuf t))
   OpenCL.debugSetLocalSizeCap 0
@@ -198,15 +198,15 @@ def scalOfSum (ty : Ty K) : IO Unit := do
   let yH := hostTensor ty.gen n 3000
   let idm := Layout.id h(n)
   let hid : idm.Injective := FinHTupleMap.injective_id _
-  let x : Tensor KCL (Fin n) ← inside Tensor.ofHost xH
-  let y : Tensor KCL (Fin n) ← inside Tensor.ofHost yH
+  let x : (CL K)^[n] ← inside Tensor.ofHost xH
+  let y : (CL K)^[n] ← inside Tensor.ofHost yH
   let ref ← IO.mkRef (some (x, y))
   let (res?, d) ← OpenCL.withCounters do
     ref.modifyGet fun o =>
       (o.map fun (x, y) => CLScalar.tensorScal (CLScalar.tensorSum x idm) y idm hid, none)
   let some res := res? | check false s!"{label}: lost"
   check (d == { kernelLaunches := 3, allocations := 2 }) s!"{label}: counters before readback {repr d}"
-  let (back, d) ← OpenCL.withCounters (inside (fun (t : Tensor KCL (Fin n)) => (Tensor.toHost (X := K) t)) res)
+  let (back, d) ← OpenCL.withCounters (inside (fun (t : (CL K)^[n]) => (Tensor.toHost (X := K) t)) res)
   check (d == { hostSyncs := 1, bytesDown := n * e }) s!"{label}: readback counters {repr d}"
   let s := OpenCL.Spec.tensorSum (Ks := Buffer K) xH idm
   let expected := (ArrayType.tensorScal (Ks := Buffer K) s yH idm hid).data

@@ -117,15 +117,15 @@ def hostTensor (gen : Nat → K) (N seed : Nat) : Tensor K (Fin N) :=
 
 /-- A pending scalar of value `a`: element 0 of a device tensor (a device-side copy). Reading it on
 the host syncs, which shows that it is pending. -/
-def pendingScalar (a : K) : IO KCL := do
-  let t : Tensor KCL (Fin 1) ← inside Tensor.ofHost (Tensor.ofFn (fun _ => a) : Tensor K (Fin 1))
-  let p : KCL ← inside (fun (t : Tensor KCL (Fin 1)) => t[(0 : Fin 1)]) t
-  let (_, d) ← OpenCL.withCounters (inside (fun (p : KCL) => (OpenCLType.toHost p : K)) p)
+def pendingScalar (a : K) : IO (CL K) := do
+  let t : (CL K)^[1] ← inside Tensor.ofHost (Tensor.ofFn (fun _ => a) : Tensor K (Fin 1))
+  let p : CL K ← inside (fun (t : (CL K)^[1]) => t[(0 : Fin 1)]) t
+  let (_, d) ← OpenCL.withCounters (inside (fun (p : CL K) => (OpenCLType.toHost p : K)) p)
   check (d.hostSyncs == 1) s!"the scalar made by x[0] is not pending: {repr d}"
   return p
 
 /-- A host-view device tensor (rule 1): the host `ByteArray` of `x` where a `CLBuffer` is expected. -/
-def hostViewTensor {N : Nat} (x : Tensor K (Fin N)) : IO (Tensor KCL (Fin N)) := do
+def hostViewTensor {N : Nat} (x : Tensor K (Fin N)) : IO ((CL K)^[N]) := do
   let hv : CLBuffer K ← inside debugHostView x.data
   if h : hv.size = N then return CLScalar.tensorOfBuffer hv h
   else throw (IO.userError "OpenCLTests.RingElementwise: host view has the wrong size")
@@ -135,16 +135,16 @@ def scalCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {m : Nat}
     (map : Layout shape h(m)) (hmap : map.Injective) (launches : Nat) : IO Unit := do
   let label := s!"{ty.label} tensorScal {tag}"
   let xH := hostTensor ty.gen m 0
-  let aHost : KCL := OpenCLType.toDevice ty.scalar
+  let aHost : CL K := OpenCLType.toDevice ty.scalar
   let aPend ← pendingScalar (KCL := KCL) ty.scalar
   -- the reference, from the host data of the device operands
-  let x0 : Tensor KCL (Fin m) ← inside Tensor.ofHost xH
+  let x0 : (CL K)^[m] ← inside Tensor.ofHost xH
   let xBack : Tensor K (Fin m) ← inside Tensor.toHost x0
   let aBack : K ← inside OpenCLType.toHost aPend
   let expected := (ArrayType.tensorScal (Ks := Buffer K) aBack xBack map hmap).data
   let alloc := if launches == 0 then 0 else 1
   for (aName, a) in [("host a", aHost), ("pending a", aPend)] do
-    let x : Tensor KCL (Fin m) ← inside Tensor.ofHost xH
+    let x : (CL K)^[m] ← inside Tensor.ofHost xH
     let ref ← IO.mkRef (some x)
     let (res?, d) ← OpenCL.withCounters do
       ref.modifyGet fun o => (o.map fun x => CLScalar.tensorScal a x map hmap, none)
@@ -152,23 +152,23 @@ def scalCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {m : Nat}
     check (d == { kernelLaunches := launches }) s!"{label} {aName}: exclusive counters {repr d}"
     report s!"{label} {aName}" (← compare ty s!"{label} {aName}" res.data.toBuffer expected)
   -- shared output: copied on the device, the original intact
-  let xS : Tensor KCL (Fin m) ← inside Tensor.ofHost xH
+  let xS : (CL K)^[m] ← inside Tensor.ofHost xH
   let (res, d) ← OpenCL.withCounters
-    (inside (fun (x : Tensor KCL (Fin m)) => CLScalar.tensorScal aPend x map hmap) xS)
+    (inside (fun (x : (CL K)^[m]) => CLScalar.tensorScal aPend x map hmap) xS)
   check (d == { kernelLaunches := launches, allocations := alloc }) s!"{label}: shared counters {repr d}"
   discard <| compare ty s!"{label} shared" res.data.toBuffer expected
   check (allBits ty xS.data.toBuffer == allBits ty xH.data) s!"{label}: shared original changed"
   -- host-view output: uploaded
-  let xV : Tensor KCL (Fin m) ← hostViewTensor xH
+  let xV : (CL K)^[m] ← hostViewTensor xH
   let (res, d) ← OpenCL.withCounters
-    (inside (fun (x : Tensor KCL (Fin m)) => CLScalar.tensorScal aHost x map hmap) xV)
+    (inside (fun (x : (CL K)^[m]) => CLScalar.tensorScal aHost x map hmap) xV)
   check (d == { kernelLaunches := launches, allocations := alloc, bytesUp := if launches == 0 then 0 else m * e })
     s!"{label}: host-view counters {repr d}"
   discard <| compare ty s!"{label} host view" res.data.toBuffer expected
   -- determinism: 10 runs on fresh exclusive operands
   let mut first : Option (Array UInt32) := none
   for _ in [0:10] do
-    let x : Tensor KCL (Fin m) ← inside Tensor.ofHost xH
+    let x : (CL K)^[m] ← inside Tensor.ofHost xH
     let ref ← IO.mkRef (some x)
     let res? ← ref.modifyGet fun o => (o.map fun x => CLScalar.tensorScal aPend x map hmap, none)
     let some res := res? | check false s!"{label}: lost"
@@ -184,10 +184,10 @@ def axpyCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {nx m : Nat
   let label := s!"{ty.label} tensorAxpy {tag}"
   let xH := hostTensor ty.gen nx 1000
   let yH := hostTensor ty.gen m 0
-  let aHost : KCL := OpenCLType.toDevice ty.scalar
+  let aHost : CL K := OpenCLType.toDevice ty.scalar
   let aPend ← pendingScalar (KCL := KCL) ty.scalar
-  let xD : Tensor KCL (Fin nx) ← inside Tensor.ofHost xH
-  let y0 : Tensor KCL (Fin m) ← inside Tensor.ofHost yH
+  let xD : (CL K)^[nx] ← inside Tensor.ofHost xH
+  let y0 : (CL K)^[m] ← inside Tensor.ofHost yH
   let xBack : Tensor K (Fin nx) ← inside Tensor.toHost xD
   let yBack : Tensor K (Fin m) ← inside Tensor.toHost y0
   let aBack : K ← inside OpenCLType.toHost aPend
@@ -195,7 +195,7 @@ def axpyCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {nx m : Nat
   let empty := launches == 0
   let alloc := if empty then 0 else 1
   for (aName, a) in [("host a", aHost), ("pending a", aPend)] do
-    let y : Tensor KCL (Fin m) ← inside Tensor.ofHost yH
+    let y : (CL K)^[m] ← inside Tensor.ofHost yH
     let ref ← IO.mkRef (some y)
     let (res?, d) ← OpenCL.withCounters do
       ref.modifyGet fun o => (o.map fun y => CLScalar.tensorAxpy a xD xmap y ymap hymap, none)
@@ -203,22 +203,22 @@ def axpyCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {nx m : Nat
     check (d == { kernelLaunches := launches }) s!"{label} {aName}: exclusive counters {repr d}"
     report s!"{label} {aName}" (← compare ty s!"{label} {aName}" res.data.toBuffer expected)
   -- shared output
-  let yS : Tensor KCL (Fin m) ← inside Tensor.ofHost yH
+  let yS : (CL K)^[m] ← inside Tensor.ofHost yH
   let (res, d) ← OpenCL.withCounters
-    (inside (fun (y : Tensor KCL (Fin m)) => CLScalar.tensorAxpy aPend xD xmap y ymap hymap) yS)
+    (inside (fun (y : (CL K)^[m]) => CLScalar.tensorAxpy aPend xD xmap y ymap hymap) yS)
   check (d == { kernelLaunches := launches, allocations := alloc }) s!"{label}: shared counters {repr d}"
   discard <| compare ty s!"{label} shared" res.data.toBuffer expected
   check (allBits ty yS.data.toBuffer == allBits ty yH.data) s!"{label}: shared original changed"
   -- host-view output
-  let yV : Tensor KCL (Fin m) ← hostViewTensor yH
+  let yV : (CL K)^[m] ← hostViewTensor yH
   let (res, d) ← OpenCL.withCounters
-    (inside (fun (y : Tensor KCL (Fin m)) => CLScalar.tensorAxpy aHost xD xmap y ymap hymap) yV)
+    (inside (fun (y : (CL K)^[m]) => CLScalar.tensorAxpy aHost xD xmap y ymap hymap) yV)
   check (d == { kernelLaunches := launches, allocations := alloc, bytesUp := if empty then 0 else m * e })
     s!"{label}: host-view y counters {repr d}"
   discard <| compare ty s!"{label} host-view y" res.data.toBuffer expected
   -- host-view `x`, exclusive `y`
-  let xV : Tensor KCL (Fin nx) ← hostViewTensor xH
-  let y : Tensor KCL (Fin m) ← inside Tensor.ofHost yH
+  let xV : (CL K)^[nx] ← hostViewTensor xH
+  let y : (CL K)^[m] ← inside Tensor.ofHost yH
   let ref ← IO.mkRef (some y)
   let (res?, d) ← OpenCL.withCounters do
     ref.modifyGet fun o => (o.map fun y => CLScalar.tensorAxpy aHost xV xmap y ymap hymap, none)
@@ -231,7 +231,7 @@ def axpyCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {nx m : Nat
   -- determinism
   let mut first : Option (Array UInt32) := none
   for _ in [0:10] do
-    let y : Tensor KCL (Fin m) ← inside Tensor.ofHost yH
+    let y : (CL K)^[m] ← inside Tensor.ofHost yH
     let ref ← IO.mkRef (some y)
     let res? ← ref.modifyGet fun o => (o.map fun y => CLScalar.tensorAxpy aPend xD xmap y ymap hymap, none)
     let some res := res? | check false s!"{label}: lost"
@@ -246,16 +246,16 @@ def axpySelfCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {m : Na
     (h : Disjoint srcMap.range dstMap.range) (launches : Nat) : IO Unit := do
   let label := s!"{ty.label} tensorAxpySelf {tag}"
   let xH := hostTensor ty.gen m 0
-  let aHost : KCL := OpenCLType.toDevice ty.scalar
+  let aHost : CL K := OpenCLType.toDevice ty.scalar
   let aPend ← pendingScalar (KCL := KCL) ty.scalar
-  let x0 : Tensor KCL (Fin m) ← inside Tensor.ofHost xH
+  let x0 : (CL K)^[m] ← inside Tensor.ofHost xH
   let xBack : Tensor K (Fin m) ← inside Tensor.toHost x0
   let aBack : K ← inside OpenCLType.toHost aPend
   let expected := (ArrayType.tensorAxpySelf (Ks := Buffer K) aBack xBack srcMap dstMap hdst h).data
   let empty := launches == 0
   let alloc := if empty then 0 else 1
   for (aName, a) in [("host a", aHost), ("pending a", aPend)] do
-    let x : Tensor KCL (Fin m) ← inside Tensor.ofHost xH
+    let x : (CL K)^[m] ← inside Tensor.ofHost xH
     let ref ← IO.mkRef (some x)
     let (res?, d) ← OpenCL.withCounters do
       ref.modifyGet fun o => (o.map fun x => CLScalar.tensorAxpySelf a x srcMap dstMap hdst h, none)
@@ -263,23 +263,23 @@ def axpySelfCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {m : Na
     check (d == { kernelLaunches := launches }) s!"{label} {aName}: exclusive counters {repr d}"
     report s!"{label} {aName}" (← compare ty s!"{label} {aName}" res.data.toBuffer expected)
   -- shared data: copied on the device, the original intact
-  let xS : Tensor KCL (Fin m) ← inside Tensor.ofHost xH
+  let xS : (CL K)^[m] ← inside Tensor.ofHost xH
   let (res, d) ← OpenCL.withCounters
-    (inside (fun (x : Tensor KCL (Fin m)) => CLScalar.tensorAxpySelf aPend x srcMap dstMap hdst h) xS)
+    (inside (fun (x : (CL K)^[m]) => CLScalar.tensorAxpySelf aPend x srcMap dstMap hdst h) xS)
   check (d == { kernelLaunches := launches, allocations := alloc }) s!"{label}: shared counters {repr d}"
   discard <| compare ty s!"{label} shared" res.data.toBuffer expected
   check (allBits ty xS.data.toBuffer == allBits ty xH.data) s!"{label}: shared original changed"
   -- host-view data: uploaded
-  let xV : Tensor KCL (Fin m) ← hostViewTensor xH
+  let xV : (CL K)^[m] ← hostViewTensor xH
   let (res, d) ← OpenCL.withCounters
-    (inside (fun (x : Tensor KCL (Fin m)) => CLScalar.tensorAxpySelf aHost x srcMap dstMap hdst h) xV)
+    (inside (fun (x : (CL K)^[m]) => CLScalar.tensorAxpySelf aHost x srcMap dstMap hdst h) xV)
   check (d == { kernelLaunches := launches, allocations := alloc, bytesUp := if empty then 0 else m * e })
     s!"{label}: host-view counters {repr d}"
   discard <| compare ty s!"{label} host view" res.data.toBuffer expected
   -- determinism: 10 runs on fresh exclusive operands
   let mut first : Option (Array UInt32) := none
   for _ in [0:10] do
-    let x : Tensor KCL (Fin m) ← inside Tensor.ofHost xH
+    let x : (CL K)^[m] ← inside Tensor.ofHost xH
     let ref ← IO.mkRef (some x)
     let res? ← ref.modifyGet fun o =>
       (o.map fun x => CLScalar.tensorAxpySelf aPend x srcMap dstMap hdst h, none)
@@ -303,15 +303,15 @@ def mulCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {nx m : Nat}
   let label := s!"{ty.label} tensorMul {tag}"
   let xH := hostTensor ty.gen nx 1000
   let yH := hostTensor ty.gen m 0
-  let xD : Tensor KCL (Fin nx) ← inside Tensor.ofHost xH
-  let y0 : Tensor KCL (Fin m) ← inside Tensor.ofHost yH
+  let xD : (CL K)^[nx] ← inside Tensor.ofHost xH
+  let y0 : (CL K)^[m] ← inside Tensor.ofHost yH
   let xBack : Tensor K (Fin nx) ← inside Tensor.toHost xD
   let yBack : Tensor K (Fin m) ← inside Tensor.toHost y0
   let expected := (ArrayType.tensorMul (Ks := Buffer K) xBack xmap yBack ymap hymap).data
   let empty := launches == 0
   let alloc := if empty then 0 else 1
   -- exclusive output
-  let y : Tensor KCL (Fin m) ← inside Tensor.ofHost yH
+  let y : (CL K)^[m] ← inside Tensor.ofHost yH
   let ref ← IO.mkRef (some y)
   let (res?, d) ← OpenCL.withCounters do
     ref.modifyGet fun o => (o.map fun y => CLScalar.tensorMul xD xmap y ymap hymap, none)
@@ -319,22 +319,22 @@ def mulCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {nx m : Nat}
   check (d == { kernelLaunches := launches }) s!"{label}: exclusive counters {repr d}"
   report label (← compare ty label res.data.toBuffer expected)
   -- shared output
-  let yS : Tensor KCL (Fin m) ← inside Tensor.ofHost yH
+  let yS : (CL K)^[m] ← inside Tensor.ofHost yH
   let (res, d) ← OpenCL.withCounters
-    (inside (fun (y : Tensor KCL (Fin m)) => CLScalar.tensorMul xD xmap y ymap hymap) yS)
+    (inside (fun (y : (CL K)^[m]) => CLScalar.tensorMul xD xmap y ymap hymap) yS)
   check (d == { kernelLaunches := launches, allocations := alloc }) s!"{label}: shared counters {repr d}"
   discard <| compare ty s!"{label} shared" res.data.toBuffer expected
   check (allBits ty yS.data.toBuffer == allBits ty yH.data) s!"{label}: shared original changed"
   -- host-view output
-  let yV : Tensor KCL (Fin m) ← hostViewTensor yH
+  let yV : (CL K)^[m] ← hostViewTensor yH
   let (res, d) ← OpenCL.withCounters
-    (inside (fun (y : Tensor KCL (Fin m)) => CLScalar.tensorMul xD xmap y ymap hymap) yV)
+    (inside (fun (y : (CL K)^[m]) => CLScalar.tensorMul xD xmap y ymap hymap) yV)
   check (d == { kernelLaunches := launches, allocations := alloc, bytesUp := if empty then 0 else m * e })
     s!"{label}: host-view y counters {repr d}"
   discard <| compare ty s!"{label} host-view y" res.data.toBuffer expected
   -- host-view `x`, exclusive `y`
-  let xV : Tensor KCL (Fin nx) ← hostViewTensor xH
-  let y : Tensor KCL (Fin m) ← inside Tensor.ofHost yH
+  let xV : (CL K)^[nx] ← hostViewTensor xH
+  let y : (CL K)^[m] ← inside Tensor.ofHost yH
   let ref ← IO.mkRef (some y)
   let (res?, d) ← OpenCL.withCounters do
     ref.modifyGet fun o => (o.map fun y => CLScalar.tensorMul xV xmap y ymap hymap, none)
@@ -347,7 +347,7 @@ def mulCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {nx m : Nat}
   -- determinism
   let mut first : Option (Array UInt32) := none
   for _ in [0:10] do
-    let y : Tensor KCL (Fin m) ← inside Tensor.ofHost yH
+    let y : (CL K)^[m] ← inside Tensor.ofHost yH
     let ref ← IO.mkRef (some y)
     let res? ← ref.modifyGet fun o => (o.map fun y => CLScalar.tensorMul xD xmap y ymap hymap, none)
     let some res := res? | check false s!"{label}: lost"
@@ -364,11 +364,11 @@ def gerCase (ty : Ty K) (tag : String) {rr rc : Rank} {rows : Shape rr} {cols : 
   let xH := hostTensor ty.gen xn 1000
   let yH := hostTensor ty.gen yn 3000
   let aH := hostTensor ty.gen m 0
-  let alphaHost : KCL := OpenCLType.toDevice ty.scalar
+  let alphaHost : CL K := OpenCLType.toDevice ty.scalar
   let alphaPend ← pendingScalar (KCL := KCL) ty.scalar
-  let xD : Tensor KCL (Fin xn) ← inside Tensor.ofHost xH
-  let yD : Tensor KCL (Fin yn) ← inside Tensor.ofHost yH
-  let a0 : Tensor KCL (Fin m) ← inside Tensor.ofHost aH
+  let xD : (CL K)^[xn] ← inside Tensor.ofHost xH
+  let yD : (CL K)^[yn] ← inside Tensor.ofHost yH
+  let a0 : (CL K)^[m] ← inside Tensor.ofHost aH
   let xBack : Tensor K (Fin xn) ← inside Tensor.toHost xD
   let yBack : Tensor K (Fin yn) ← inside Tensor.toHost yD
   let aBack : Tensor K (Fin m) ← inside Tensor.toHost a0
@@ -378,7 +378,7 @@ def gerCase (ty : Ty K) (tag : String) {rr rc : Rank} {rows : Shape rr} {cols : 
   let empty := launches == 0
   let alloc := if empty then 0 else 1
   for (aName, al) in [("host alpha", alphaHost), ("pending alpha", alphaPend)] do
-    let A : Tensor KCL (Fin m) ← inside Tensor.ofHost aH
+    let A : (CL K)^[m] ← inside Tensor.ofHost aH
     let ref ← IO.mkRef (some A)
     let (res?, d) ← OpenCL.withCounters do
       ref.modifyGet fun o => (o.map fun A => CLScalar.tensorGer al xD xmap yD ymap A amap hamap, none)
@@ -386,23 +386,23 @@ def gerCase (ty : Ty K) (tag : String) {rr rc : Rank} {rows : Shape rr} {cols : 
     check (d == { kernelLaunches := launches }) s!"{label} {aName}: exclusive counters {repr d}"
     report s!"{label} {aName}" (← compare ty s!"{label} {aName}" res.data.toBuffer expected)
   -- shared output
-  let aS : Tensor KCL (Fin m) ← inside Tensor.ofHost aH
+  let aS : (CL K)^[m] ← inside Tensor.ofHost aH
   let (res, d) ← OpenCL.withCounters
-    (inside (fun (A : Tensor KCL (Fin m)) => CLScalar.tensorGer alphaPend xD xmap yD ymap A amap hamap) aS)
+    (inside (fun (A : (CL K)^[m]) => CLScalar.tensorGer alphaPend xD xmap yD ymap A amap hamap) aS)
   check (d == { kernelLaunches := launches, allocations := alloc }) s!"{label}: shared counters {repr d}"
   discard <| compare ty s!"{label} shared" res.data.toBuffer expected
   check (allBits ty aS.data.toBuffer == allBits ty aH.data) s!"{label}: shared original changed"
   -- host-view output
-  let aV : Tensor KCL (Fin m) ← hostViewTensor aH
+  let aV : (CL K)^[m] ← hostViewTensor aH
   let (res, d) ← OpenCL.withCounters
-    (inside (fun (A : Tensor KCL (Fin m)) => CLScalar.tensorGer alphaHost xD xmap yD ymap A amap hamap) aV)
+    (inside (fun (A : (CL K)^[m]) => CLScalar.tensorGer alphaHost xD xmap yD ymap A amap hamap) aV)
   check (d == { kernelLaunches := launches, allocations := alloc, bytesUp := if empty then 0 else m * e })
     s!"{label}: host-view A counters {repr d}"
   discard <| compare ty s!"{label} host-view A" res.data.toBuffer expected
   -- host-view `x` and `y`, exclusive `A`
-  let xV : Tensor KCL (Fin xn) ← hostViewTensor xH
-  let yV : Tensor KCL (Fin yn) ← hostViewTensor yH
-  let A : Tensor KCL (Fin m) ← inside Tensor.ofHost aH
+  let xV : (CL K)^[xn] ← hostViewTensor xH
+  let yV : (CL K)^[yn] ← hostViewTensor yH
+  let A : (CL K)^[m] ← inside Tensor.ofHost aH
   let ref ← IO.mkRef (some A)
   let (res?, d) ← OpenCL.withCounters do
     ref.modifyGet fun o => (o.map fun A => CLScalar.tensorGer alphaHost xV xmap yV ymap A amap hamap, none)
@@ -417,7 +417,7 @@ def gerCase (ty : Ty K) (tag : String) {rr rc : Rank} {rows : Shape rr} {cols : 
   -- determinism
   let mut first : Option (Array UInt32) := none
   for _ in [0:10] do
-    let A : Tensor KCL (Fin m) ← inside Tensor.ofHost aH
+    let A : (CL K)^[m] ← inside Tensor.ofHost aH
     let ref ← IO.mkRef (some A)
     let res? ← ref.modifyGet fun o =>
       (o.map fun A => CLScalar.tensorGer alphaPend xD xmap yD ymap A amap hamap, none)

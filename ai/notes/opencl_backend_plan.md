@@ -3260,4 +3260,21 @@ NumLean's generic `maxEntry`/`softmax` still cannot route to these functions; th
   The generated C of `CLScalar.tensorAxpy` at `(CL Float32)^[n]` is unchanged in shape: `tensorAxpyImpl` specialized, one
   call of `numleanopencl_ring_axpy` (checked with `lake env lean -c` on a scratch file outside the repository).
 
+- `Tests/OpenCLTests/*`, `Examples/`, `Benchmarks/`, `README.md`: `CL K` and `(CL K)^[n]` everywhere in statements, binders
+  and local types. `Examples/` and `Benchmarks/` have no `KCL`. The README's only `KCL` is the declaration `class OpenCLType
+  K KCL`.
+
+### Final exception list: every remaining `KCL` (outside `.lake`)
+
+`grep -rn KCL NumLeanOpenCL Tests Examples Benchmarks README.md` lists only:
+
+- `variable {K KCL : Type} … [OpenCLType K KCL] [CLScalar K KCL] …` lines (and their continuation lines with
+  `[HasDefaultFlatRepr KCL (CLBuffer K)]`, `[RingOps KCL] [Star KCL] [CLRingScalar K KCL]`) in the library and test modules:
+  `KCL` is needed there for elaboration.
+- Instance and test-function headers `{K KCL : Type} … [OpenCLType K KCL] [CLScalar K KCL]` (e.g. `TensorTransfer.lean`
+  `transfer`/`indexing`, `TensorArrayType.lean` `smoke`/`blocks`).
+- Named arguments `(KCL := KCL)` in the tests (the variable's name; `KCL` is an outParam), and `CLRingScalar.kind (KCL := CL K)`.
+- The declarations of `OpenCLType`, `CL` and `CLScalar`/`CLRingScalar` (outParam) and their docstrings.
+- The `@[extern] unsafe def …Raw` launchers listed above.
+
 (Later steps add their findings here.)
