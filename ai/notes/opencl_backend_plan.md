@@ -2779,3 +2779,74 @@ a pending scalar is one sync, 4 bytes and one scalar transfer, never memoized (t
   at initialisation, outside `OpenCL.withCounters`): the tests route operands through `IO.Ref`/`inside`.
 - The result of `x + y` etc. depends on which operand is exclusive (the left one is the output): an expression
   like `x + x` or `x - y` where `x` is also used later allocates; the counts above assume last-use exclusivity.
+
+#### (b) End-to-end matrices, gather, scatter-add and slices (2026-10-23)
+
+`Tests/OpenCLTests/EndToEndMatrix.lean` (group `EndToEndMatrix`; `NUMLEAN_TEST_ONLY=EndToEndMatrix lake test`, about
+20 s). Only NumLean's functions are applied to the device tensors: `Tensor.matVecMul`, `Tensor.vecMatMul`,
+`Tensor.matMul`, `Tensor.gather` (with a `LookupMap.mk?`), `Tensor.scatterAdd`, `Tensor.View.scatterAdd`, the
+slices `x[2:7]&`, `A[1:5, 2:7]&`, `A[:, 3]&`, `A[2, :]&`, `View.extract`, `InjectiveView.set`/`fill`,
+`View.matVecMul` and `inner (CL Float32)`. The reference is the same expression on `Float32^[…]` on the host
+(data of `OpenCLTests.EndToEnd.gen`: mixed exponents, `-0`, subnormals, a few `±2^±30`). Every row has 0 syncs,
+0 bytes down and 0 scalar transfers before the readback; the readback (`Tensor.toHost`) is 1 sync and `4N` bytes
+down; each case is run twice on fresh operands with identical bits. Counter assertions are collected and
+reported together at the end of the group.
+
+**Tolerances.** `gather`, `scatterAdd`, `View.scatterAdd` and the slice operations: bit for bit, any mismatch
+fails (0 mismatches everywhere). `matVecMul`/`vecMatMul` with fewer than `gemvTreeMinCols = 128` terms per output:
+bit for bit NumLean's host result (asserted). Longer rows: `|gpu − seq| ≤ 2·γ(c+4)·W_i + (c+4)·2·2^-126`
+(`α = 1`, `β = 0`, `W_i = Σ|A||x|`) against the sequential host result; the bitwise comparison is printed.
+`matMul`: within 2 ulp, the bitwise comparison printed (0 mismatches, as expected: the kernel adds `k` in
+NumLean's order).
+
+**Observed table** (Iris Xe; operands on the device and exclusive):
+
+| expression | launches | allocations | bytes up | observed |
+|---|---|---|---|---|
+| `Tensor.matVecMul A x`, 1×1, 17×33, 5×127 (short) | 2 | 1 | 0 | bit for bit |
+| same, 5×128, 31×4096, 1000×1000 (tree) | 2 | 1 | 0 | worst error/bound 0.018, 4.1·10⁻⁴, 0.012 (5 / 22 / 776 elements differ bitwise, up to 3 / 128 / 18 ulp: sums of mixed-sign terms with ±2^±30 factors) |
+| `Tensor.vecMatMul x A`, 1×1, 17×33, 127×5 (short) | 2 | 1 | 0 | bit for bit |
+| same, 128×5, 4096×31, 1000×1000 (tree) | 2 | 1 | 0 | ratio 0.0085, 7.7·10⁻⁴, 0.0029 (up to 2 / 5 / 221 ulp) |
+| `Tensor.matMul A B`, 1×1×1, 17×33×9, 64×300×50, 256³ | 2 | 1 | 0 | 0 bitwise mismatches, 0 ulp |
+| `Tensor.gather x map`, `m = 0` | 0 | 0 | 0 | bit for bit |
+| `Tensor.gather x map`, `m = 7, 1000` | 1 | 2 | `8m` | bit for bit |
+| `Tensor.scatterAdd`, contiguous, `n = 31, 4096, 10^6` (fast path) | 1 | 0 | 0 | bit for bit |
+| `Tensor.scatterAdd`, all into one destination, `n = 31, 4096, 10^6` (CSR) | 1 | 3 | `8(2·1 + 1 + n)` | bit for bit |
+| `Tensor.scatterAdd`, row sums 64×64, 1000×1000 (CSR) | 1 | 3 | `8(2r + 1 + rc)` | bit for bit |
+| `Tensor.View.scatterAdd x[100:4000]& y[50:3950]&` | 1 | 0 | 0 | bit for bit |
+| `Tensor.View.scatterAdd` row sums through `mkView` views, 64×64 | 1 | 3 | 33800 | bit for bit |
+| slices `x[2:7]&`, `A[1:5, 2:7]&`, `A[:, 3]&`, `A[2, :]&` then `View.extract` of `k` = 5, 20, 6, 8 | 0 | `1 + k` | 0 | bit for bit |
+| `InjectiveView.set` of slices (vector, submatrix, column), exclusive destination | 1 | 0 | 0 | bit for bit |
+| `InjectiveView.fill` with a host scalar | 2 | 1 | 0 | bit for bit |
+| `InjectiveView.fill` with a pending scalar `v[3]` (the `v[3]` copy is inside) | 2 | 2 | 0 | bit for bit |
+| `B[2, :]& := A x` (`InjectiveView.set` of a `matVecMul` result into a row slice) | 3 | 1 | 0 | bit for bit |
+| `View.matVecMul A[1:5, 2:7]& x[0:5]&` (5 terms) | 2 | 1 | 0 | bit for bit |
+| `View.matVecMul A[2:34, 10:280]& x[5:275]&` (270 terms) | 2 | 1 | 0 | ratio 0.0093, 23 bitwise mismatches, up to 8 ulp |
+| `inner (CL Float32) (A[2, :]&).toView.extract y` (8 elements) | 2 | 11 (`1 + 8` for the extract, 2 for `inner`) | 0 | 1 ulp from the sequential result, inside the Phase 5 bound |
+
+The readback of the `inner` result is 1 sync, 4 bytes down and 1 scalar transfer.
+
+**Why these counts.**
+- `matVecMul`, `vecMatMul`, `matMul` are NumLean's `tensorGemv`/`tensorGemm` with `alpha = 1`, `beta = 0` on a
+  fresh `Tensor.replicate 0` output: one `replicate` fill launch and one allocation, then the GEMV/GEMM launch on
+  the exclusive output (no further allocation). `vecMatMul` reads `A` through a column-major layout, so it is the
+  same kernel (the long-row threshold is on the contraction length, `m`).
+- Slice views are layouts, not data, so building them costs nothing; a submatrix `View.matVecMul` passes the
+  view's layout straight to the kernel (no packing, no copy of `A`).
+- `View.extract` is the per-element path of Phase 4 (f): `1 + k` allocations and no launch; `set`/`fill` are
+  `copySlice` launches.
+- `gather` uploads its table per call (`m·8` bytes up) and allocates the table and the result; `scatterAdd` is
+  Phase 5 (h) unchanged through the NumLean functions.
+
+**Notes for the gaps step (NumLean API awkward on the device).**
+- `matVecMul`/`vecMatMul`/`matMul` always create a zero-filled output (`Tensor.replicate 0`), costing an extra
+  launch and allocation on the device where `beta = 0` would allow an uninitialised output; the
+  `beta = 0` case is not distinguished by the `TensorRingOps` methods (the logical body is `alpha * dot + beta * y`),
+  so the backend does not skip the fill (a
+  `tensorGemvNoAcc`/`beta = 0` flavour of the class methods, or an `uninit` output, would remove it).
+- `View.scatterAdd` takes `View K J (Fin n)` with the same `J` for source and destination, so a broadcast
+  destination needs `mkView` with an explicit layout and an explicit `(J := …)`; there is no row-sum helper.
+- `InjectiveView.set dst (Tensor.toView t)` needs `t.toView.toView` (BijectiveView to View) when the target type
+  has metavariables; the coercion does not fire.
+- `View.extract` is a per-element path on every non-host backend (Phase 4 (f)); slices that feed the algebra
+  (`inner` of a row) pay `1 + k` allocations.
