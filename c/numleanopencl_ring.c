@@ -291,10 +291,8 @@ LEAN_EXPORT lean_obj_res numleanopencl_ring_mul(b_lean_obj_arg n, b_lean_obj_arg
 #define REDUCE_LANES ((size_t)1 << NUMLEANOPENCL_REDUCE_LOG2_LANES)
 #define REDUCE_GROUPS ((size_t)1 << NUMLEANOPENCL_REDUCE_LOG2_GROUPS)
 
-// Layout `l` of `L` (more than `MAX_RANK` axes) copied into a new contiguous buffer of `L->total` elements
-// in row-major order (`copy_layout`, `numleanopencl_layout_launches` launches, 1 allocation): exact data
-// movement, so the reduction over the copy reads the same values in the same order.
-static cl_int reduce_pack(const numleanopencl_layout* L, size_t l, size_t eb, cl_mem src, cl_mem* out, char* err,
+// See `c/numleanopencl.h`.
+cl_int numleanopencl_reduce_pack(const numleanopencl_layout* L, size_t l, size_t eb, cl_mem src, cl_mem* out, char* err,
                           size_t errlen) {
     numleanopencl_layout P;
     P.nlayouts = 2;
@@ -368,7 +366,7 @@ static lean_obj_res reduce_run(uint32_t kind, b_lean_obj_arg n, size_t nl, b_lea
     // More than `MAX_RANK` axes after merging: pack each operand into a contiguous temporary first.
     if (e == CL_SUCCESS && pack) {
         for (size_t l = 0; l < nl && e == CL_SUCCESS; l++) {
-            e = reduce_pack(&L, l, eb, mems[l], &packed[l], err, sizeof err);
+            e = numleanopencl_reduce_pack(&L, l, eb, mems[l], &packed[l], err, sizeof err);
             if (e != CL_SUCCESS) what = "copy_layout kernel";
         }
         if (e == CL_SUCCESS) {

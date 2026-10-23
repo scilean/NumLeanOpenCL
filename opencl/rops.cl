@@ -1,0 +1,133 @@
+// Reductions of real scalars (`CLTensor.maxEntry`, `NumLeanOpenCL/Data/CLTensor/MaxEntry.lean`): the
+// order-preserving tree of `NumLeanOpenCL/Spec/OrderedTree.lean`, in two launches.
+//
+// Build options (all required): -D T=float -D R=float -D IS_COMPLEX=0. The source stays generic in the
+// real scalar `T`; complex scalars have no `ROps` and are rejected.
+//
+// The tree (`orderedTree`), with `L = 2^LOG2_LANES` lanes per group, `G = 2^LOG2_GROUPS` groups, `P = L·G`
+// lanes and the chunk size `C = ⌈total / P⌉` (`chunkSize`):
+// * stage 1 (`rmax_stage1`), `G` work-groups: lane `v` of group `g` is lane `q = g·L + v`; it computes
+//   `acc = -∞; acc = s_max(acc, x[xmap i])` for `i = q·C, q·C + 1, …` below `min((q + 1)·C, total)`, in
+//   increasing `i` (`chunkFold`; an empty chunk gives `-∞`), where `i` is the row-major index of the shape,
+//   split by `layout_offsets`. The `L` lane values go to local memory and the adjacent-pair tree
+//   `for s = 1, 2, …, L/2: buf[2·s·v] = s_max(buf[2·s·v], buf[2·s·v + s])` (a barrier per level) gives the
+//   group value (`orderedGroup`, `pairTree`), written to `partials[g]`. The left operand always covers the
+//   lower indices;
+// * stage 2 (`rmax_stage2`), one work-group: the same adjacent-pair tree over the `G` partials
+//   (`orderedTree`), written to `out[0]`.
+// `s_max(a, b) = isnan(b) ? b : (a < b ? b : a)` is NumLean's `ROps.max` (the `SCALAR_OP_MAX` of
+// `scalar.cl`), a selection, not `fmax`: it is associative with the identity `-∞` but not commutative, so
+// the order above is the whole specification.
+// The constants are literals and must equal `maxLog2Lanes`/`maxLog2Groups` in Lean. A work-group of `lsz`
+// work items (any `lsz ≥ 1`, chosen by the host) runs the virtual lanes `v = lid, lid + lsz, …` in loops,
+// at every level of the pair tree too: what is combined with what is a function of the lane numbers only,
+// so the result does not depend on the local size or the schedule. No atomics, no communication between
+// work-groups within a launch (the two stages are two launches of the in-order queue).
+#pragma OPENCL FP_CONTRACT OFF
+
+// Must equal NUMLEANOPENCL_MAX_RANK in c/numleanopencl.h.
+#define MAX_RANK 4
+// Must equal `NumLean.OpenCL.Spec.maxLog2Lanes` / `maxLog2Groups` and
+// NUMLEANOPENCL_ROPS_LOG2_LANES / _GROUPS in c/numleanopencl.h.
+#define LOG2_LANES 8
+#define LOG2_GROUPS 6
+#define LANES (1u << LOG2_LANES)
+#define GROUPS (1u << LOG2_GROUPS)
+
+#ifndef T
+#error "rops.cl: define T (the real scalar type)"
+#endif
+#ifndef R
+#error "rops.cl: define R (the real type of the scalar)"
+#endif
+#ifndef IS_COMPLEX
+#error "rops.cl: define IS_COMPLEX (0)"
+#endif
+#if IS_COMPLEX
+#error "rops.cl: real scalars only (complex scalars have no ROps)"
+#endif
+
+// NumLean's `ROps.max a b = if b.isNaN then b else if a < b then b else a`: the last NaN, else the first
+// of equal values (`+0` and `-0` compare equal, so the left one stays).
+static T s_max(T a, T b) {
+    return isnan(b) ? b : (a < b ? b : a);
+}
+
+// `-∞`, the identity of `s_max` (`Spec.Float32.negInf`, bits `0xff800000` for `float`).
+static T s_neg_inf(void) {
+    return (T)(-INFINITY);
+}
+
+// The element offsets `*a`, `*b` of the index `g` in two layouts over the same axes (the last axis
+// fastest). A copy of `layout_offsets` of `layout.cl`.
+static void layout_offsets(ulong g, uint rank, ulong4 ext, ulong4 str_a, ulong4 str_b, ulong* a, ulong* b) {
+    ulong e[MAX_RANK] = {ext.s0, ext.s1, ext.s2, ext.s3};
+    ulong sa[MAX_RANK] = {str_a.s0, str_a.s1, str_a.s2, str_a.s3};
+    ulong sb[MAX_RANK] = {str_b.s0, str_b.s1, str_b.s2, str_b.s3};
+    ulong rest = g;
+    for (int d = (int)rank - 1; d > 0; d--) {
+        ulong idx = rest % e[d];
+        rest /= e[d];
+        *a += idx * sa[d];
+        *b += idx * sb[d];
+    }
+    if (rank > 0) {
+        *a += rest * sa[0];
+        *b += rest * sb[0];
+    }
+}
+
+// The adjacent-pair tree on `buf[0 .. n)` (`n` a power of two, `pairTree`): `for s = 1, 2, …, n/2:
+// buf[2·s·v] = s_max(buf[2·s·v], buf[2·s·v + s])` for `v < n / (2·s)`, the work items taking the virtual
+// lanes `v = lid, lid + lsz, …`. A level reads `buf[2·s·v]` and `buf[2·s·v + s]`, both written at the
+// level before (or by the lanes); the barrier before each level orders them. Every work item runs the
+// same number of barriers. Afterwards `buf[0]` is the result.
+static void pair_tree(__local T* buf, uint n, uint lid, uint lsz) {
+    for (uint s = 1; s < n; s <<= 1) {
+        barrier(CLK_LOCAL_MEM_FENCE);
+        uint pairs = n / (2 * s);
+        for (uint v = lid; v < pairs; v += lsz) {
+            uint lo = 2 * s * v;
+            T a = buf[lo];
+            T b = buf[lo + s];
+            buf[lo] = s_max(a, b);
+        }
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+}
+
+// Stage 1 of `maxEntry`: `partials[g]` is the value of group `g` (`orderedGroup`).
+__kernel void rmax_stage1(__global const T* x, ulong xoff, ulong total, uint rank, ulong4 ext, ulong4 xstr,
+                          __global T* partials) {
+    __local T buf[LANES];
+    uint lid = (uint)get_local_id(0);
+    uint lsz = (uint)get_local_size(0);
+    ulong g = (ulong)get_group_id(0);
+    ulong lanes = (ulong)LANES * (ulong)GROUPS;
+    // `chunkSize P total = (total + P - 1) / P`
+    ulong chunk = (total + lanes - 1) / lanes;
+    for (uint v = lid; v < LANES; v += lsz) {
+        ulong q = g * LANES + v;
+        ulong start = q * chunk;
+        ulong end = start + chunk < total ? start + chunk : total;
+        T acc = s_neg_inf();
+        for (ulong i = start; i < end; i++) {
+            ulong xi = xoff, unused = 0;
+            layout_offsets(i, rank, ext, xstr, xstr, &xi, &unused);
+            acc = s_max(acc, x[xi]);
+        }
+        buf[v] = acc;
+    }
+    pair_tree(buf, LANES, lid, lsz);
+    if (lid == 0) partials[g] = buf[0];
+}
+
+// Stage 2, one work-group: `out[0]` is the adjacent-pair tree of the `G` group values (`orderedTree`).
+__kernel void rmax_stage2(__global const T* partials, __global T* out) {
+    __local T buf[GROUPS];
+    uint lid = (uint)get_local_id(0);
+    uint lsz = (uint)get_local_size(0);
+    for (uint v = lid; v < GROUPS; v += lsz) buf[v] = partials[v];
+    pair_tree(buf, GROUPS, lid, lsz);
+    if (lid == 0) out[0] = buf[0];
+}

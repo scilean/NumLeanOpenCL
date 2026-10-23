@@ -3231,7 +3231,7 @@ NumLean's generic `maxEntry`/`softmax` still cannot route to these functions; th
 - [ ] `CL K` rename: ring/reduction/GEMM modules
 - [ ] `CL K` rename: tests, benchmarks, examples, docstrings and README
 - [ ] the exception list of (a) recorded under "Settled in the PR #2 review"
-- [ ] the order-preserving max kernel and `CLTensor.maxEntry` with its spec theorem against `Tensor.maxEntry`
+- [x] the order-preserving max kernel and `CLTensor.maxEntry` with its spec theorem against `Tensor.maxEntry`
 - [ ] the `sumExpSub` kernel, `CLTensor.sumExpSub` and `CLTensor.logSumExp`
 - [ ] the fused softmax kernel and `CLTensor.softmax`
 - [ ] tests: exact max (NaN payloads, ±0, -∞), tolerance tests for sumExpSub/logSumExp/softmax, and counters
@@ -3368,5 +3368,72 @@ The full proof through the IEEE model went through, with no extra hypothesis and
 
   They also pin `negInf.toBits = 0xff800000`, the NaN canonicalization, and the non-commutativity on signed zeros. The run
   group repeats the `P + 3` comparison at run time.
+
+### The max kernel and `CLTensor.maxEntry` (`opencl/rops.cl`, `c/numleanopencl_rops.c`, `Data/CLTensor/MaxEntry.lean`)
+
+- **Kernel mapping** (`opencl/rops.cl`). It is compiled only with `-DT=float -DR=float -DIS_COMPLEX=0` and is generic in
+  `T`; `IS_COMPLEX=1` is an `#error`. `#pragma OPENCL FP_CONTRACT OFF` comes before the first kernel, and there are no
+  atomics. `s_max(a, b) = isnan(b) ? b : (a < b ? b : a)`, the same select as `SCALAR_OP_MAX`.
+  - `rmax_stage1(x, xoff, total, rank, ext, xstr, partials)` runs on `G = 64` work-groups. Virtual lane `v` of group `g`
+    is lane `q = g·256 + v`. It folds `[q·C, min((q+1)·C, total))` with `C = (total + P - 1) / P` and `P = 16384`, from
+    `-INFINITY` in increasing index (`chunkFold`). The adjacent-pair tree `buf[2sv] = s_max(buf[2sv], buf[2sv+s])` for
+    `s = 1 … 128`, with a barrier per level, gives `orderedGroup`.
+  - `rmax_stage2(partials, out)` runs the same pair tree over the 64 partials (`orderedTree`).
+  - The literals `LOG2_LANES 8` and `LOG2_GROUPS 6` equal `maxLog2Lanes`/`maxLog2Groups` and
+    `NUMLEANOPENCL_ROPS_LOG2_*` in `c/numleanopencl.h`.
+  - Virtual lanes `v = lid, lid + lsz, …` at every level make the result independent of the work-group size.
+    `layout_offsets` is the copy from `reduce.cl`.
+- **C** (`numleanopencl_rops_max(n, inst, dflt, xs, extents, off, strides)`). It follows `reduce_run`: both programs are
+  built before any allocation, a host view is uploaded to a temporary, and a layout with more than `MAX_RANK` axes is
+  packed first. For the pack, `reduce_pack` of `numleanopencl_ring.c` is now the shared `numleanopencl_reduce_pack`,
+  declared in the header. The partials are released after the enqueue, and the result is a pending one-element buffer.
+  `total = 0`, which Lean never passes, gives a host `-∞`.
+- **Lean** (namespace `NumLean.CLTensor`, module `NumLeanOpenCL.Data.CLTensor.MaxEntry`, aggregated by
+  `NumLeanOpenCL.Data.CLTensor`).
+  - `@[extern "numleanopencl_rops_max"] unsafe def maxEntryRaw` keeps `CLFloat32` and the borrowed
+    `[Inhabited CLFloat32]`, like the other `…Raw` launchers.
+  - `maxEntryImpl` passes the descriptor of `Layout.id h(n+1)`.
+  - `@[expose, implemented_by maxEntryImpl] def maxEntry (x : (CL Float32)^[n + 1]) : CL Float32 :=
+    Spec.tensorMaxWith ROps.max CLFloat32.negInf x (Layout.id _)`.
+  - Theorems: `maxEntry_def`; `maxEntry_eq : maxEntry x = Tensor.maxEntry x` (from `tensorMax_eq_maxEntry_cl`); and
+    `toHost_maxEntry : OpenCLType.toHost (maxEntry x) = Tensor.maxEntry (Tensor.toHost x)` (from `map_tensorMaxWith` with
+    `toHost`, `CLScalar.atLayout_toHost` and the host `tensorMax_eq_maxEntry`).
+  - The audit has a new target, the `NumLeanOpenCL.Data.CLTensor` prefix, and expects 9 sources. `Tests/OpenCLTests/Runtime.lean`
+    builds `rops` with its one option set.
+- **Generated C** (`lake env lean -c` on a scratch `devMax (x : (CL Float32)^[1000]) := CLTensor.maxEntry x` in
+  `/tmp`). `devMax` builds the extents and strides of the one-axis descriptor: two `Array.mapMUnsafe` loops over the
+  rank, not over the elements, then `loopStrides`. It then makes one call of `numleanopencl_rops_max`. There is no
+  per-element loop, and `devMaxN` (generic `n`) has the same shape.
+- **Counts** (asserted). One call is 2 launches and 2 allocations (partials and result), with 0 syncs, 0 bytes up and 0
+  bytes down. The readback is 1 sync, 4 bytes down and 1 scalar transfer. For contrast, NumLean's generic
+  `Tensor.maxEntry` on the same `(CL Float32)^[1000]` takes 999 launches and 1000 allocations and about 165 ms, against
+  about 0.3 ms for `CLTensor.maxEntry`. Both times include the readback.
+- **Results** (`Tests/OpenCLTests/CLTensorMax.lean`, group `CLTensorMax`, 77 cases). Inputs are raw bit patterns uploaded
+  as bytes. There are 0 mismatches against host `Tensor.maxEntry` (`toBits`, through `Tensor.toHost`) in every case,
+  under the local-size caps 256, 64, 7 and 1, and over 10 repeated runs. The cases are:
+  - random data for `N = 1, 2, 31, 4096, 10^6, 10^7`;
+  - the maximum first, last, in the middle, and twice;
+  - `±0` ties in both orders, within a lane and across lanes and groups; the first zero wins;
+  - NaNs with distinct payloads and signs;
+  - `±∞` and all `-∞`.
+
+  The **raw** device bits, copied on the device by `CLFloat32.replicate` and read as bytes, equal the raw bits of the entry
+  that the sequential fold selects. So the Iris Xe keeps NaN payloads and signs through loads, the select and stores, and
+  the last NaN wins, e.g. `0xffd00044`. No device difference was found.
+- **Bandwidth.** The contiguous chunks cost bandwidth. Best of 5 runs, with the readback:
+
+  | N | `CLTensor.maxEntry` | `CLScalar.tensorSum` (strided, coalesced lanes) |
+  |---|---|---|
+  | `10^6` | 0.5–0.7 ms | 0.25–0.4 ms |
+  | `10^7` | 4.9–8.9 ms (4.5–8 GB/s) | 1.0–1.9 ms (21–39 GB/s) |
+
+  The ranges are over several runs; the timings are noisy and the full suite runs slower. A variant with the same fold
+  order, which loaded the `L × TILE` block of the group's chunks through local memory (TILE 16 or 32, padded rows,
+  coalesced 64-byte rows), was **not faster** (5.3–6.8 ms at `10^7`). It was dropped, and the kernel is the literal
+  `chunkFold`.
+
+  Coalesced loads alone do not close the gap. A faster order-preserving variant would need another spec, for example a
+  work-group that walks its contiguous range in rounds of `L` adjacent entries, combines each round with the pair tree,
+  and folds the rounds left to right. That changes `orderedTree` and is later work (the benchmark step).
 
 (Later steps add their findings here.)

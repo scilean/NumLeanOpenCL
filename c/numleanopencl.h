@@ -304,6 +304,19 @@ cl_int numleanopencl_layout_swap(const numleanopencl_layout* L, size_t eb, cl_me
 #define NUMLEANOPENCL_GEMM_TS 16
 // The most by-value arguments after the layout arguments of a ring kernel.
 #define NUMLEANOPENCL_RING_MAX_EXTRA 12
+// The order-preserving max tree (`opencl/rops.cl`, `c/numleanopencl_rops.c`): `log₂` of the lanes per
+// group and of the groups. Must equal `NumLean.OpenCL.Spec.maxLog2Lanes` / `maxLog2Groups` and
+// LOG2_LANES / LOG2_GROUPS in rops.cl.
+#define NUMLEANOPENCL_ROPS_LOG2_LANES 8
+#define NUMLEANOPENCL_ROPS_LOG2_GROUPS 6
+
+// Layout `l` of `L` (more than `MAX_RANK` axes) copied into a new contiguous buffer `*out` of `L->total`
+// elements of `eb` bytes in row-major order (`copy_layout`, `numleanopencl_layout_launches` launches, 1
+// allocation): exact data movement, so a reduction over the copy reads the same values in the same order.
+// The `copy_layout` program must be built already. Returns the OpenCL error code (`err` for a build
+// failure).
+cl_int numleanopencl_reduce_pack(const numleanopencl_layout* L, size_t l, size_t eb, cl_mem src, cl_mem* out,
+                                 char* err, size_t errlen);
 
 // The program options of `ring.cl` for the scalar kind (those of `scalar.cl`), and its element size in
 // `*eb`. An unknown kind is an internal panic.
@@ -320,6 +333,17 @@ const char* numleanopencl_ring_options(uint32_t kind, size_t* eb);
 // kernels skip the work items beyond `total`). Returns the OpenCL error code.
 cl_int numleanopencl_ring_launch(const numleanopencl_layout* L, numleanopencl_kernel* k, const cl_mem* mems,
                                  const numleanopencl_arg* extra, cl_uint n_extra);
+
+// ---------------------------------------------------------------------------------------------
+// Real reductions (`c/numleanopencl_rops.c`, kernels in `opencl/rops.cl`; Lean side
+// `NumLeanOpenCL/Data/CLTensor/`).
+// ---------------------------------------------------------------------------------------------
+
+// `CLTensor.maxEntryRaw`: the order-preserving max tree over a layout of a `Float32` buffer, as a pending
+// device scalar (2 launches, 2 allocations, 0 syncs). See the definition for the details.
+LEAN_EXPORT lean_obj_res numleanopencl_rops_max(b_lean_obj_arg n, b_lean_obj_arg inst, b_lean_obj_arg dflt,
+                                                b_lean_obj_arg xs, b_lean_obj_arg extents, size_t off,
+                                                b_lean_obj_arg strides);
 
 // ---------------------------------------------------------------------------------------------
 // Device scalars (`NumLeanOpenCL/Data/Scalar/Basic.lean`): `CLFloat32`, `CLComplex32` at run time.

@@ -1,0 +1,118 @@
+// Reductions of real scalars (plan rules 2, 5 and 8): the extern of
+// `NumLeanOpenCL/Data/CLTensor/MaxEntry.lean`. Kernels in `opencl/rops.cl`; the layout descriptor and
+// its normalisation are those of `c/numleanopencl_layout.c`, the packing of a high-rank layout that of
+// the sum reduction (`numleanopencl_reduce_pack`, `c/numleanopencl_ring.c`).
+#include "numleanopencl.h"
+
+#include <stdio.h>
+
+#define ROPS_LANES ((size_t)1 << NUMLEANOPENCL_ROPS_LOG2_LANES)
+#define ROPS_GROUPS ((size_t)1 << NUMLEANOPENCL_ROPS_LOG2_GROUPS)
+
+// The program options of `rops.cl`: real `float` only.
+#define ROPS_FLOAT32_OPTIONS "-DT=float -DR=float -DIS_COMPLEX=0"
+
+// A host scalar `-∞` (`0xff800000`, little-endian): the value of the tree on no terms.
+static lean_obj_res rops_neg_inf(void) {
+    static const uint8_t neg_inf[4] = {0x00, 0x00, 0x80, 0xff};
+    return numleanopencl_scalar_host(neg_inf, 4);
+}
+
+// `CLTensor.maxEntryRaw [Inhabited CLFloat32] (xs : @& CLBuffer Float32) (extents : @& Array USize)
+// (off : USize) (strides : @& Array USize) : CLFloat32`: the order-preserving max tree
+// (`OpenCL.Spec.orderedTree` with `maxLog2Lanes`/`maxLog2Groups`, `ROps.max` from `-∞`) over
+// `xs[off + Σ idx·stride]` for the row-major indices `idx` below `extents`, as a **pending** device scalar
+// (a one-element buffer object). `n` and `inst` are the `ByteRepr Float32 4` arguments; the `Inhabited`
+// instance (`dflt`, borrowed) only gives the unsafe Lean body a value; neither is used.
+// * The Lean caller has `N ≥ 1` terms. No index (not reachable from Lean): a host scalar `-∞` (the spec
+//   value), no OpenCL call.
+// * The layout must stay in the buffer (an internal panic otherwise); repeated elements are fine.
+// * Programs are built before anything is allocated.
+// * A host-view `xs` is uploaded to a temporary (1 allocation, its bytes up).
+// * More than `MAX_RANK` axes after merging: first packed into a contiguous temporary (1 allocation and
+//   `numleanopencl_layout_launches` launches of `copy_layout`).
+// * Then 2 launches (stage 1 with `G` work-groups, stage 2 with one), 2 allocations (the `G` partials,
+//   released after the enqueue, and the result), 0 syncs, 0 bytes up.
+LEAN_EXPORT lean_obj_res numleanopencl_rops_max(b_lean_obj_arg n, b_lean_obj_arg inst, b_lean_obj_arg dflt,
+                                                b_lean_obj_arg xs, b_lean_obj_arg extents, size_t off,
+                                                b_lean_obj_arg strides) {
+    (void)inst;
+    (void)dflt;
+    numleanopencl_view v;
+    numleanopencl_view_of(n, xs, &v);
+    const size_t eb = 4;
+    if (v.elem_bytes != eb) lean_internal_panic("NumLeanOpenCL: maxEntry: the element size is not that of Float32");
+    numleanopencl_layout L;
+    size_t offs[1] = {off};
+    b_lean_obj_arg strs[1] = {strides};
+    numleanopencl_layout_read(&L, extents, 1, offs, strs);
+    if (L.total == 0) return rops_neg_inf();
+    if (!numleanopencl_layout_in_bounds(&L, 0, v.count)) lean_internal_panic("NumLeanOpenCL: maxEntry: layout out of bounds");
+    if (!numleanopencl_ensure_init()) return numleanopencl_panic_init(rops_neg_inf());
+    // Build every program before allocating anything.
+    char err[4096];
+    numleanopencl_kernel* k1 = numleanopencl_get_kernel("rops", ROPS_FLOAT32_OPTIONS, "rmax_stage1", err, sizeof err);
+    if (!k1) return numleanopencl_panic_msg(rops_neg_inf(), err);
+    numleanopencl_kernel* k2 = numleanopencl_get_kernel("rops", ROPS_FLOAT32_OPTIONS, "rmax_stage2", err, sizeof err);
+    if (!k2) return numleanopencl_panic_msg(rops_neg_inf(), err);
+    int pack = L.rank > NUMLEANOPENCL_MAX_RANK;
+    if (pack) {
+        char lopts[64];
+        snprintf(lopts, sizeof lopts, "-DELEM_BYTES=%zu", eb);
+        if (!numleanopencl_get_kernel("layout", lopts, "copy_layout", err, sizeof err))
+            return numleanopencl_panic_msg(rops_neg_inf(), err);
+    }
+    cl_mem mem = NULL, packed = NULL, partials = NULL, out = NULL;
+    const char* what = "clCreateBuffer";
+    cl_int e = numleanopencl_view_device_mem(&v, &mem);
+    int got = e == CL_SUCCESS;
+    // More than `MAX_RANK` axes after merging: pack the operand into a contiguous temporary first.
+    if (e == CL_SUCCESS && pack) {
+        e = numleanopencl_reduce_pack(&L, 0, eb, mem, &packed, err, sizeof err);
+        if (e != CL_SUCCESS) what = "copy_layout kernel";
+        else {
+            mem = packed;
+            L.off[0] = 0;
+            L.str[0][0] = 1;
+            L.rank = 1;
+            L.ext[0] = L.total;
+        }
+    }
+    if (e == CL_SUCCESS) partials = numleanopencl_alloc(ROPS_GROUPS * eb, CL_MEM_READ_WRITE, NULL, &e);
+    if (e == CL_SUCCESS) out = numleanopencl_alloc(eb, CL_MEM_READ_WRITE, NULL, &e);
+    if (e == CL_SUCCESS) {
+        // Stage 1: `(x, xoff, total, rank, ext, xstr, partials)`, `G` work-groups.
+        cl_uint rank = (cl_uint)L.rank;
+        cl_ulong4 ext, str;
+        cl_ulong xoff = (cl_ulong)L.off[0], total = (cl_ulong)L.total;
+        for (cl_uint d = 0; d < NUMLEANOPENCL_MAX_RANK; d++) {
+            int used = d < rank;
+            ext.s[d] = used ? L.ext[d] : 1;
+            str.s[d] = used ? L.str[0][d] : 0;
+        }
+        numleanopencl_arg args[7] = {
+            {sizeof mem, &mem},   {sizeof xoff, &xoff}, {sizeof total, &total},       {sizeof rank, &rank},
+            {sizeof ext, &ext},   {sizeof str, &str},   {sizeof partials, &partials},
+        };
+        size_t local1 = numleanopencl_local_size(k1, ROPS_LANES), global1 = ROPS_GROUPS * local1;
+        e = numleanopencl_launch(k1, 7, args, 1, &global1, &local1);
+        what = "rmax stage 1 kernel";
+        if (e == CL_SUCCESS) {
+            // Stage 2: `(partials, out)`, one work-group.
+            numleanopencl_arg args2[2] = {{sizeof partials, &partials}, {sizeof out, &out}};
+            size_t local2 = numleanopencl_local_size(k2, ROPS_GROUPS), global2 = local2;
+            e = numleanopencl_launch(k2, 2, args2, 1, &global2, &local2);
+            what = "rmax stage 2 kernel";
+        }
+    }
+    // The temporaries are released after the enqueue (safe with pending commands).
+    if (partials) clReleaseMemObject(partials);
+    if (packed) clReleaseMemObject(packed);
+    if (got) numleanopencl_view_release(&v);
+    if (e != CL_SUCCESS) {
+        if (out) clReleaseMemObject(out);
+        if (e == CL_BUILD_PROGRAM_FAILURE) return numleanopencl_panic_msg(rops_neg_inf(), err);
+        return numleanopencl_panic_cl(rops_neg_inf(), what, e);
+    }
+    return numleanopencl_buffer_box(out, eb, 1, eb);
+}

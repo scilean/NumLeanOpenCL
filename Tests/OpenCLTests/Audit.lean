@@ -2,7 +2,7 @@ import Lean
 import NumLeanOpenCL
 
 /-!
-# Audit of `NumLeanOpenCL.Data.CLBuffer.*`, `NumLeanOpenCL.Data.Scalar.*`, `NumLeanOpenCL.Data.Tensor.*`, `NumLeanOpenCL.Data.Ring.*` and `NumLeanOpenCL.Spec.*` (checked at build time)
+# Audit of `NumLeanOpenCL.Data.CLBuffer.*`, `NumLeanOpenCL.Data.Scalar.*`, `NumLeanOpenCL.Data.Tensor.*`, `NumLeanOpenCL.Data.Ring.*`, `NumLeanOpenCL.Data.CLTensor.*` and `NumLeanOpenCL.Spec.*` (checked at build time)
 
 `run_cmd` below fails the build unless, for every constant of those modules:
 
@@ -158,6 +158,15 @@ run_cmd audit ringTarget
 
 run_cmd audit specTarget
 
+/-- Backend tensor functions (`CLTensor.maxEntry`, …): as `ringTarget`, the runnable definitions are
+`@[implemented_by]` bodies that call the externs. -/
+def clTensorTarget : Target :=
+  { modPrefix := `NumLeanOpenCL.Data.CLTensor,
+    structs := [`NumLean.CLBuffer, `NumLean.CLFloat32, `NumLean.CLComplex32], strict := false,
+    minConstants := 5 }
+
+run_cmd audit clTensorTarget
+
 /-- Runtime foundations only: externs and structures of the runtime, no model structures. -/
 def runtimeTarget : Target :=
   { modPrefix := `NumLeanOpenCL.Runtime, structs := [], strict := false, minConstants := 20 }
@@ -173,7 +182,7 @@ def count (s needle : String) : Nat := (s.splitOn needle).length - 1
 def run : IO Unit := do
   let names ← OpenCL.programNames
   let mut errors : Array String := #[]
-  if names.size != 8 then errors := errors.push s!"programNames lists {names.size} sources, expected 8"
+  if names.size != 9 then errors := errors.push s!"programNames lists {names.size} sources, expected 9"
   for name in names do
     let src ← OpenCL.programSource name
     let pragma := "#pragma OPENCL FP_CONTRACT OFF"
@@ -184,7 +193,7 @@ def run : IO Unit := do
     for bad in ["atomic_", "atom_"] do
       if count src bad != 0 then errors := errors.push s!"{name}: contains {bad}"
     if count src "__kernel" == 0 then errors := errors.push s!"{name}: no __kernel"
-  if names.size != 8 || !errors.isEmpty then
+  if names.size != 9 || !errors.isEmpty then
     throw (IO.userError s!"OpenCLTests.Audit:\n{"\n".intercalate errors.toList}")
   -- unknown sources and relaxed-math options are rejected
   match (← (OpenCL.programSource "nope").toBaseIO) with
