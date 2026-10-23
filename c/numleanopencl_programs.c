@@ -1,5 +1,7 @@
 // The program cache (plan rule 6): programs are built from the embedded sources once per
 // (source, options), kernels are created once per program, and launches are serialised per kernel.
+// The scalar kernels (`opencl/scalar.cl`, `numleanopencl_scalar.c`) are built and launched through it, and may write
+// their result into an operand's buffer (also the complex program, `T = float2`).
 #include "numleanopencl.h"
 
 #include <pthread.h>
@@ -15,7 +17,8 @@ typedef struct program_entry {
 
 struct numleanopencl_kernel {
     cl_kernel kernel;
-    char* key;  // "<program key>\n<kernel name>"
+    char* key;   // "<program key>\n<kernel name>"
+    char* name;  // the kernel name, for the profiling list (kernels live as long as the process)
     pthread_mutex_t launch_mutex;
     struct numleanopencl_kernel* next;
 };
@@ -90,6 +93,16 @@ static program_entry* get_program_locked(const char* source, const char* options
         snprintf(err, errlen, "%s", numleanopencl_init_message());
         return NULL;
     }
+    // Plan rule 5: no relaxed floating-point flag ever reaches the compiler (the only flag the cache adds itself is
+    // `-cl-fp32-correctly-rounded-divide-sqrt`; `options` are `-D` macros).
+    static const char* const forbidden[] = {"-cl-fast-relaxed-math", "-cl-mad-enable",
+                                            "-cl-unsafe-math-optimizations", "-cl-finite-math-only",
+                                            "-cl-no-signed-zeros"};
+    for (size_t i = 0; i < sizeof forbidden / sizeof *forbidden; i++)
+        if (strstr(options, forbidden[i])) {
+            snprintf(err, errlen, "NumLeanOpenCL: build option %s is not allowed (deterministic kernels)", forbidden[i]);
+            return NULL;
+        }
     const numleanopencl_source* src = find_source(source);
     if (!src) {
         snprintf(err, errlen, "NumLeanOpenCL: no embedded kernel source named \"%s\"", source);
@@ -149,6 +162,8 @@ numleanopencl_kernel* numleanopencl_get_kernel(const char* source, const char* o
                 if (!result) lean_internal_panic_out_of_memory();
                 result->kernel = ck;
                 result->key = key;
+                result->name = strdup(kernel_name);
+                if (!result->name) lean_internal_panic_out_of_memory();
                 pthread_mutex_init(&result->launch_mutex, NULL);
                 result->next = g_kernels;
                 g_kernels = result;
@@ -159,15 +174,127 @@ numleanopencl_kernel* numleanopencl_get_kernel(const char* source, const char* o
     return result;
 }
 
+// ---------------------------------------------------------------------------------------------
+// Queue profiling: the events of the launches since the last `takeKernelTimes`
+// ---------------------------------------------------------------------------------------------
+
+typedef struct {
+    const char* name;  // `numleanopencl_kernel.name`
+    cl_event event;
+} prof_event;
+
+static pthread_mutex_t g_prof_mutex = PTHREAD_MUTEX_INITIALIZER;
+static prof_event* g_prof = NULL;
+static size_t g_prof_n = 0, g_prof_cap = 0;
+
+static void prof_record(const char* name, cl_event ev) {
+    pthread_mutex_lock(&g_prof_mutex);
+    if (g_prof_n == g_prof_cap) {
+        size_t cap = g_prof_cap ? 2 * g_prof_cap : 256;
+        prof_event* np = realloc(g_prof, cap * sizeof *np);
+        if (!np) lean_internal_panic_out_of_memory();
+        g_prof = np;
+        g_prof_cap = cap;
+    }
+    g_prof[g_prof_n].name = name;
+    g_prof[g_prof_n].event = ev;
+    g_prof_n++;
+    pthread_mutex_unlock(&g_prof_mutex);
+}
+
 cl_int numleanopencl_launch(numleanopencl_kernel* k, cl_uint nargs, const numleanopencl_arg* args,
                             cl_uint work_dim, const size_t* global, const size_t* local) {
     cl_int e = CL_SUCCESS;
+    cl_command_queue queue = numleanopencl_queue();
+    const numleanopencl_runtime* rt = numleanopencl_rt();
+    int prof = rt && rt->profiling;
+    cl_event ev = NULL;
     pthread_mutex_lock(&k->launch_mutex);
     for (cl_uint i = 0; i < nargs && e == CL_SUCCESS; i++)
         e = clSetKernelArg(k->kernel, i, args[i].size, args[i].value);
     if (e == CL_SUCCESS)
-        e = clEnqueueNDRangeKernel(numleanopencl_queue(), k->kernel, work_dim, NULL, global, local, 0, NULL, NULL);
+        e = clEnqueueNDRangeKernel(queue, k->kernel, work_dim, NULL, global, local, 0, NULL, prof ? &ev : NULL);
     pthread_mutex_unlock(&k->launch_mutex);
-    if (e == CL_SUCCESS) numleanopencl_count_kernel_launch();
+    if (e == CL_SUCCESS) {
+        numleanopencl_count_kernel_launch();
+        if (prof && ev) prof_record(k->name, ev);
+    }
     return e;
+}
+
+typedef struct {
+    const char* name;
+    uint64_t launches;
+    uint64_t nanos;
+} prof_sum;
+
+// `NumLean.OpenCL.takeKernelTimes : IO (Array KernelTime)`: waits for the recorded events (one host
+// sync when there are any), sums `END - START` per kernel name in the order of first launch,
+// releases the events and clears the list. Empty (and no sync) when profiling is off.
+LEAN_EXPORT lean_obj_res numleanopencl_take_kernel_times(lean_obj_arg world) {
+    (void)world;
+    pthread_mutex_lock(&g_prof_mutex);
+    prof_event* list = g_prof;
+    size_t n = g_prof_n;
+    g_prof = NULL;
+    g_prof_n = 0;
+    g_prof_cap = 0;
+    pthread_mutex_unlock(&g_prof_mutex);
+    lean_object* arr = lean_mk_empty_array();
+    if (n == 0) {
+        free(list);
+        return lean_io_result_mk_ok(arr);
+    }
+    numleanopencl_count_host_sync();
+    cl_event* evs = malloc(n * sizeof *evs);
+    prof_sum* sums = calloc(n, sizeof *sums);
+    if (!evs || !sums) lean_internal_panic_out_of_memory();
+    for (size_t i = 0; i < n; i++) evs[i] = list[i].event;
+    cl_int err = clWaitForEvents((cl_uint)n, evs);
+    size_t ns = 0;
+    for (size_t i = 0; i < n && err == CL_SUCCESS; i++) {
+        cl_ulong t0 = 0, t1 = 0;
+        err = clGetEventProfilingInfo(evs[i], CL_PROFILING_COMMAND_START, sizeof t0, &t0, NULL);
+        if (err == CL_SUCCESS) err = clGetEventProfilingInfo(evs[i], CL_PROFILING_COMMAND_END, sizeof t1, &t1, NULL);
+        if (err != CL_SUCCESS) break;
+        size_t j = 0;
+        while (j < ns && strcmp(sums[j].name, list[i].name) != 0) j++;
+        if (j == ns) {
+            sums[ns].name = list[i].name;
+            ns++;
+        }
+        sums[j].launches++;
+        sums[j].nanos += (uint64_t)(t1 - t0);
+    }
+    for (size_t i = 0; i < n; i++) clReleaseEvent(evs[i]);
+    free(evs);
+    free(list);
+    if (err != CL_SUCCESS) {
+        free(sums);
+        lean_dec(arr);
+        return numleanopencl_io_error_cl("waiting for the profiling events", err);
+    }
+    for (size_t j = 0; j < ns; j++) {
+        lean_object* kt = lean_alloc_ctor(0, 3, 0);
+        lean_ctor_set(kt, 0, lean_mk_string(sums[j].name));
+        lean_ctor_set(kt, 1, lean_uint64_to_nat(sums[j].launches));
+        lean_ctor_set(kt, 2, lean_uint64_to_nat(sums[j].nanos));
+        arr = lean_array_push(arr, kt);
+    }
+    free(sums);
+    return lean_io_result_mk_ok(arr);
+}
+
+size_t numleanopencl_local_size(numleanopencl_kernel* k, size_t want) {
+    const numleanopencl_runtime* rt = numleanopencl_rt();
+    size_t lsz = want;
+    if (rt && rt->max_work_group_size < lsz) lsz = rt->max_work_group_size;
+    size_t kmax = 0;
+    if (clGetKernelWorkGroupInfo(k->kernel, rt ? rt->device : NULL, CL_KERNEL_WORK_GROUP_SIZE, sizeof kmax, &kmax,
+                                 NULL) == CL_SUCCESS &&
+        kmax > 0 && kmax < lsz)
+        lsz = kmax;
+    size_t cap = numleanopencl_local_size_cap();
+    if (cap > 0 && cap < lsz) lsz = cap;
+    return lsz > 0 ? lsz : 1;
 }

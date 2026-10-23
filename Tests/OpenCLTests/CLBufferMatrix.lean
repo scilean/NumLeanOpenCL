@@ -5,7 +5,7 @@ import OpenCLTests.CLBuffer
 
 Everything in `OpenCLTests.CLBuffer` that is element-type independent, run over every scalar
 `ByteRepr` type of NumLean and the padded product `Float32 × Int8`: round trips with their
-counters, `replicate`/`replicateInto`, `push`/`pop`, `append`/`extract`, copy-on-write, in-place
+counters, `replicate`/`replicateInto`, `push`/`pop`, `append`/`extract`, `swap`, `emptyWithCapacity`, copy-on-write, in-place
 reuse by the allocation counter, and host `ByteArray` arguments (plan rule 1). Then the special
 floating-point values (NaN with a payload, ±0, ±∞, subnormals) bit for bit through `ofBuffer`/
 `toBuffer`, `replicate`, `push`, `pop`, `append` and `extract`.
@@ -46,6 +46,7 @@ def matrix {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] (label : String) (mk :
     replicateIntoTest label (mk 3) m
   pushPopAll label mk
   copyAll label mk
+  swapCapAll label mk
 
 /-- The `ByteArray` of a `Buffer`, to compare bytes: the reinterpreting view of NumLean, which is
 not part of the logic. Test code only. -/

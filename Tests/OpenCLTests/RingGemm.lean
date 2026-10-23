@@ -1,0 +1,278 @@
+import NumLean
+import NumLeanOpenCL
+import OpenCLTests.CLBuffer
+import OpenCLTests.TensorTypeKernels
+import OpenCLTests.RingElementwise
+import OpenCLTests.RingReduce
+import OpenCLTests.RingGemv
+
+/-!
+# `CLScalar.tensorGemm`: the tiled kernel against NumLean's GEMM
+
+For `Float32` and `Complex32` (device tensors made by `Tensor.ofHost`), every case runs
+`CLScalar.tensorGemm alpha beta A amap B bmap C cmap` and compares the result with its logical body,
+NumLean's generic `ArrayType.tensorGemm` on `Buffer K`, evaluated on the host from the `Tensor.toHost` data
+and the host values of `alpha` and `beta`. One case instead compares a fixed deterministic sample of 64
+entries with the fold of the spec written out on the host (`acc = 0; acc = acc + A[i, k] * B[k, j]` for `k` in
+order, then `alpha * acc + beta * C[i, j]`), which checks the order independently of NumLean's code. The kernel
+adds in exactly that order, so the results are expected to be bit-identical; the failing tolerance is that
+of `OpenCLTests.RingElementwise`, **2 ulp per float component**, and the bitwise mismatches and the largest
+ulp distance are printed.
+
+Shapes (`I×K×J`): `1×1×1`, `17×33×9`, `256³`, `1024³` (full host comparison: the host GEMM is fast
+enough, the times are printed), `64×300×50` compared on a sample against the hand-written fold, `5×0×7` (no `k`: `alpha * 0 + beta * C`),
+`0×4×7` (no output: no OpenCL call). Row-major operands, transposed (column-major) `A`, `B` and `C`, and
+multi-axis groups that do not merge (the pack paths): `is = (2,3)` with a column-major `C` (packs `A` and
+`C`: 2 allocations, 4 launches) and `ks = (4,5)` with a column-major `A` (packs `A` and `B`: 2 allocations,
+3 launches). `alpha` and `beta` in all four host/pending combinations.
+
+Exact counters (0 syncs, 0 bytes down): exclusive `C`: 1 launch and nothing else (plus the pack copies
+above); shared `C`: plus 1 allocation, the original unchanged; host-view `C` / `A`: plus 1 allocation and its
+bytes up. Determinism: identical bits under the local-size caps 256, 64, 32 and 1 (tile sizes 16, 8, 4, 1)
+and over 10 runs. `measureGemm` prints the GFLOP/s at `1024³` with a final sync, and the host time.
+-/
+
+open NumLean Tensor
+open OpenCLTests.CLBuffer (inside)
+open OpenCLTests.TensorTypeKernels (rowMajorAt colMajorAt injective_rowMajorAt injective_colMajorAt)
+open OpenCLTests.RingElementwise (Ty compare report hostTensor hostViewTensor allBits pendingScalar ulpDist tolUlp)
+open OpenCLTests.RingReduce (mixed mixedC)
+open OpenCLTests.RingGemv (GTy)
+
+namespace OpenCLTests.RingGemm
+
+def check (cond : Bool) (msg : String) : IO Unit :=
+  unless cond do throw (IO.userError s!"OpenCLTests.RingGemm: {msg}")
+
+section Cases
+
+variable {K KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLType K KCL] [CLScalar K KCL]
+  [HasDefaultFlatRepr K (Buffer K)] [HasDefaultFlatRepr KCL (CLBuffer K)] [RingOps K] [Star K]
+  [RingOps KCL] [Star KCL] [CLRingScalar K KCL]
+
+/-- The host value of entry `(i, j)` by the fold of the spec. -/
+def specEntry {an bn cn : Nat} {ri rj rk : Rank} {is : Shape ri} {js : Shape rj} {ks : Shape rk}
+    (alpha beta : K) (A : Tensor K (Fin an)) (amap : Layout (.prod is ks) h(an))
+    (B : Tensor K (Fin bn)) (bmap : Layout (.prod ks js) h(bn))
+    (C : Tensor K (Fin cn)) (cmap : Layout (.prod is js) h(cn)) (i : FinHTuple is) (j : FinHTuple js) : K :=
+  Id.run do
+    let mut acc : K := 0
+    for hk : k in [0:HTuple.numel ks] do
+      let kk : FinHTuple ks := IndexType.fromFin ⟨k, hk.upper⟩
+      acc := acc + A.atLayout amap (i.prod kk) * B.atLayout bmap (kk.prod j)
+    return alpha * acc + beta * C.atLayout cmap (i.prod j)
+
+/-- The sample comparison at `1024³`: 64 entries `(i, j)` against `specEntry`. -/
+def compareSample (ty : GTy K) (label : String) {an bn cn : Nat} {ri rj rk : Rank} {is : Shape ri}
+    {js : Shape rj} {ks : Shape rk} (alpha beta : K) (A : Tensor K (Fin an)) (amap : Layout (.prod is ks) h(an))
+    (B : Tensor K (Fin bn)) (bmap : Layout (.prod ks js) h(bn))
+    (C : Tensor K (Fin cn)) (cmap : Layout (.prod is js) h(cn)) (got : Buffer K) : IO (Nat × Nat) := do
+  let I := HTuple.numel is
+  let J := HTuple.numel js
+  let g := got.toArray
+  let mut mism := 0
+  let mut maxUlp := 0
+  for t in [0:64] do
+    if hi : (t * 7919 + 3) % I < I then
+    if hj : (t * 104729 + 11) % J < J then
+      let i : FinHTuple is := IndexType.fromFin ⟨(t * 7919 + 3) % I, hi⟩
+      let j : FinHTuple js := IndexType.fromFin ⟨(t * 104729 + 11) % J, hj⟩
+      let want := ty.comps (specEntry alpha beta A amap B bmap C cmap i j)
+      let have_ := ty.comps (g.getD (cmap (i.prod j) : Nat) ty.scalar)
+      let mut differs := false
+      for c in [0:want.size] do
+        if want[c]!.toBits != have_[c]!.toBits then differs := true
+        maxUlp := max maxUlp (ulpDist want[c]! have_[c]!)
+      if differs then mism := mism + 1
+  check (maxUlp ≤ tolUlp) s!"{label}: {mism} sampled entries differ, max {maxUlp} ulp > {tolUlp}"
+  return (mism, maxUlp)
+
+/-- One GEMM case with every kind of operand (see the module docstring). -/
+def gemmCase (ty : GTy K) (tag : String) {an bn cn : Nat} {ri rj rk : Rank} {is : Shape ri} {js : Shape rj}
+    {ks : Shape rk} (amap : Layout (.prod is ks) h(an)) (bmap : Layout (.prod ks js) h(bn))
+    (cmap : Layout (.prod is js) h(cn)) (hcmap : cmap.Injective) (launches : Nat) (extraAllocs : Nat := 0)
+    (sample : Bool := false) (caps : Bool := false) : IO Unit := do
+  let label := s!"{ty.label} tensorGemm {tag}"
+  let AH := hostTensor ty.gen an 0
+  let BH := hostTensor ty.gen bn 5000
+  let CH := hostTensor ty.gen cn 9000
+  let aH : CL K := OpenCLType.toDevice ty.alpha
+  let bH : CL K := OpenCLType.toDevice ty.beta
+  let aP ← pendingScalar (KCL := KCL) ty.alpha
+  let bP ← pendingScalar (KCL := KCL) ty.beta
+  let AD : (CL K)^[an] ← inside Tensor.ofHost AH
+  let BD : (CL K)^[bn] ← inside Tensor.ofHost BH
+  let C0 : (CL K)^[cn] ← inside Tensor.ofHost CH
+  let ABack : Tensor K (Fin an) ← inside Tensor.toHost AD
+  let BBack : Tensor K (Fin bn) ← inside Tensor.toHost BD
+  let CBack : Tensor K (Fin cn) ← inside Tensor.toHost C0
+  let alphaBack : K ← inside OpenCLType.toHost aP
+  let betaBack : K ← inside OpenCLType.toHost bP
+  let t0 ← IO.monoMsNow
+  let expected? : Option (Buffer K) := if sample then none else
+    some (ArrayType.tensorGemm (Ks := Buffer K) alphaBack betaBack ABack amap BBack bmap CBack cmap hcmap).data
+  if let some ex := expected? then discard <| inside (fun (b : Buffer K) => b.size) ex
+  let t1 ← IO.monoMsNow
+  if !sample then IO.println s!"RingGemm: {label}: host ArrayType.tensorGemm on Buffer K took {t1 - t0} ms"
+  let cmp (l : String) (got : Buffer K) : IO (Nat × Nat) :=
+    match expected? with
+    | some ex => compare ty.toTy l got ex
+    | none => compareSample ty l alphaBack betaBack ABack amap BBack bmap CBack cmap got
+  let empty := launches == 0
+  let alloc := if empty then 0 else 1
+  let run (alpha beta : CL K) (A : (CL K)^[an]) (C : (CL K)^[cn]) : (CL K)^[cn] :=
+    CLScalar.tensorGemm alpha beta A amap BD bmap C cmap hcmap
+  -- exclusive `C`, all four combinations of host and pending scalars
+  let mut first : Option (Buffer K) := none
+  for (sName, alpha, beta) in [("host/host", aH, bH), ("host/pending", aH, bP), ("pending/host", aP, bH),
+      ("pending/pending", aP, bP)] do
+    let C : (CL K)^[cn] ← inside Tensor.ofHost CH
+    let ref ← IO.mkRef (some C)
+    let (res?, d) ← OpenCL.withCounters do
+      ref.modifyGet fun o => (o.map fun C => run alpha beta AD C, none)
+    let some res := res? | check false s!"{label}: lost"
+    check (d == { kernelLaunches := launches, allocations := extraAllocs })
+      s!"{label} {sName}: exclusive counters {repr d}"
+    let got := res.data.toBuffer
+    report s!"{label} {sName}" (← cmp s!"{label} {sName}" got)
+    if first.isNone then first := some got
+  let some got := first | check false s!"{label}: no result"
+  -- shared `C`
+  let CS : (CL K)^[cn] ← inside Tensor.ofHost CH
+  let (res, d) ← OpenCL.withCounters (inside (fun (C : (CL K)^[cn]) => run aP bP AD C) CS)
+  let expS : OpenCL.Counters := { kernelLaunches := launches, allocations := alloc + extraAllocs }
+  check (d == expS) s!"{label}: shared counters {repr d}"
+  discard <| cmp s!"{label} shared" res.data.toBuffer
+  check (allBits ty.toTy CS.data.toBuffer == allBits ty.toTy CH.data) s!"{label}: shared original changed"
+  -- host-view `C`
+  let CV : (CL K)^[cn] ← hostViewTensor CH
+  let (res, d) ← OpenCL.withCounters (inside (fun (C : (CL K)^[cn]) => run aH bH AD C) CV)
+  let upC := if empty then 0 else cn * e
+  let expC : OpenCL.Counters := { kernelLaunches := launches, allocations := alloc + extraAllocs, bytesUp := upC }
+  check (d == expC) s!"{label}: host-view C counters {repr d}"
+  discard <| cmp s!"{label} host-view C" res.data.toBuffer
+  -- host-view `A`, exclusive `C`
+  let AV : (CL K)^[an] ← hostViewTensor AH
+  let C : (CL K)^[cn] ← inside Tensor.ofHost CH
+  let ref ← IO.mkRef (some C)
+  let (res?, d) ← OpenCL.withCounters do
+    ref.modifyGet fun o => (o.map fun C => run aH bH AV C, none)
+  let some res := res? | check false s!"{label}: lost"
+  -- an empty `A` (`K = 0`) is not uploaded
+  let upA := if empty then 0 else an * e
+  let allocA := if empty || an == 0 then 0 else 1
+  let expA : OpenCL.Counters := { kernelLaunches := launches, allocations := allocA + extraAllocs, bytesUp := upA }
+  check (d == expA) s!"{label}: host-view A counters {repr d}"
+  discard <| cmp s!"{label} host-view A" res.data.toBuffer
+  -- determinism: 10 runs, and the local-size caps (tile sizes)
+  let bits0 := allBits ty.toTy got
+  let fresh : IO (Array UInt32) := do
+    let C : (CL K)^[cn] ← inside Tensor.ofHost CH
+    let ref ← IO.mkRef (some C)
+    let res? ← ref.modifyGet fun o => (o.map fun C => run aP bH AD C, none)
+    let some res := res? | throw (IO.userError s!"OpenCLTests.RingGemm: {label}: lost")
+    return allBits ty.toTy res.data.toBuffer
+  for _ in [0:10] do
+    check ((← fresh) == bits0) s!"{label}: repeated runs differ"
+  if caps then
+    for cap in [256, 64, 32, 1] do
+      OpenCL.debugSetLocalSizeCap cap
+      let b ← try fresh finally OpenCL.debugSetLocalSizeCap 0
+      check (b == bits0) s!"{label}: local-size cap {cap} changes the bits"
+    IO.println s!"RingGemm: {label}: identical bits under local-size caps 256, 64, 32, 1 (tile sizes 16, 8, 4, 1)"
+
+/-- Row-major `A : I×K`, `B : K×J`, `C : I×J`. -/
+def rowMajorCase (ty : GTy K) (I Kn J : Nat) (launches : Nat) (sample caps : Bool := false) : IO Unit :=
+  gemmCase (KCL := KCL) ty s!"{I}x{Kn}x{J} row-major"
+    (rowMajorAt (h(I).prod h(Kn)) (I * Kn) 0 (by simp [HTuple.numel]))
+    (rowMajorAt (h(Kn).prod h(J)) (Kn * J) 0 (by simp [HTuple.numel]))
+    (rowMajorAt (h(I).prod h(J)) (I * J) 0 (by simp [HTuple.numel])) (injective_rowMajorAt _ _ _ _) launches
+    (sample := sample) (caps := caps)
+
+/-- Transposed (column-major) `A`, `B` and `C`. -/
+def transposedCase (ty : GTy K) (I Kn J : Nat) : IO Unit :=
+  gemmCase (KCL := KCL) ty s!"{I}x{Kn}x{J} transposed A, B, C"
+    (colMajorAt (h(I).prod h(Kn)) (I * Kn) 0 (by simp [HTuple.numel]))
+    (colMajorAt (h(Kn).prod h(J)) (Kn * J) 0 (by simp [HTuple.numel]))
+    (colMajorAt (h(I).prod h(J)) (I * J) 0 (by simp [HTuple.numel])) (injective_colMajorAt _ _ _ _) 1
+
+/-- All cases for one scalar type. -/
+def runType (ty : GTy K) : IO Unit := do
+  rowMajorCase (KCL := KCL) ty 1 1 1 1
+  rowMajorCase (KCL := KCL) ty 17 33 9 1 (caps := true)
+  rowMajorCase (KCL := KCL) ty 256 256 256 1 (caps := true)
+  rowMajorCase (KCL := KCL) ty 1024 1024 1024 1
+  -- the sampled check of the fold order (independent of `ArrayType.tensorGemm`)
+  rowMajorCase (KCL := KCL) ty 64 300 50 1 (sample := true)
+  rowMajorCase (KCL := KCL) ty 5 0 7 1
+  rowMajorCase (KCL := KCL) ty 0 4 7 0
+  transposedCase (KCL := KCL) ty 17 33 9
+  transposedCase (KCL := KCL) ty 256 256 256
+  -- transposed `A` only
+  gemmCase (KCL := KCL) ty "17x33x9 transposed A"
+    (colMajorAt (h(17).prod h(33)) 600 5 (by decide)) (rowMajorAt (h(33).prod h(9)) 297 0 (by decide))
+    (rowMajorAt (h(17).prod h(9)) 153 0 (by decide)) (injective_rowMajorAt _ _ _ _) 1
+  -- `is = (2,3)` with a column-major `C`: the `is` group does not merge, `A` and `C` are packed
+  gemmCase (KCL := KCL) ty "is (2,3) pack A, C"
+    (rowMajorAt (h(2, 3).prod h(10)) 60 0 (by decide)) (rowMajorAt (h(10).prod h(7)) 70 0 (by decide))
+    (colMajorAt (h(2, 3).prod h(7)) 42 0 (by decide)) (injective_colMajorAt _ _ _ _) 4 2 (caps := true)
+  -- `ks = (4,5)` with a column-major `A`: the `ks` group does not merge, `A` and `B` are packed
+  gemmCase (KCL := KCL) ty "ks (4,5) pack A, B"
+    (colMajorAt (h(6).prod h(4, 5)) 120 0 (by decide)) (rowMajorAt (h(4, 5).prod h(7)) 140 0 (by decide))
+    (rowMajorAt (h(6).prod h(7)) 42 0 (by decide)) (injective_rowMajorAt _ _ _ _) 3 2
+
+end Cases
+
+def f32Ty : GTy Float32 :=
+  { label := "Float32", comps := fun x => #[x], gen := mixed, scalar := 1, alpha := 1.37, beta := -0.625 }
+
+def c32Ty : GTy Complex32 :=
+  { label := "Complex32", comps := fun z => #[z.re, z.im], gen := mixedC, scalar := ⟨1, 0⟩,
+    alpha := ⟨0.75, -1.25⟩, beta := ⟨-0.5, 0.375⟩ }
+
+/-- Prints (does not check) the device time of `1024³` with a final sync (reading one element of `C`), the
+median of five on fresh exclusive `C`, as GFLOP/s, and the host time of `ArrayType.tensorGemm` at `256³`. -/
+def measureGemm : IO Unit := do
+  let n := 1024
+  let AH : Tensor Float32 (Fin (n * n)) := hostTensor mixed (n * n) 0
+  let BH : Tensor Float32 (Fin (n * n)) := hostTensor mixed (n * n) 1
+  let CH : Tensor Float32 (Fin (n * n)) := hostTensor mixed (n * n) 2
+  let m := rowMajorAt (h(n).prod h(n)) (n * n) 0 (by simp [HTuple.numel])
+  let hm : m.Injective := injective_rowMajorAt _ _ _ _
+  let A : Tensor CLFloat32 (Fin (n * n)) ← inside Tensor.ofHost AH
+  let B : Tensor CLFloat32 (Fin (n * n)) ← inside Tensor.ofHost BH
+  let read (C : Tensor CLFloat32 (Fin (n * n))) : IO Unit := do
+    let x ← inside (fun (C : Tensor CLFloat32 (Fin (n * n))) => C[(0 : Fin (n * n))]) C
+    discard <| inside CLFloat32.toHost x
+  let mut ts : Array Float := #[]
+  for r in [0:6] do
+    let C : Tensor CLFloat32 (Fin (n * n)) ← inside Tensor.ofHost CH
+    read C  -- the upload is done before the timing
+    let ref ← IO.mkRef (some C)
+    let t0 ← IO.monoNanosNow
+    let res? ← ref.modifyGet fun o =>
+      (o.map fun C => CLScalar.tensorGemm (1.25 : CLFloat32) (0.5 : CLFloat32) A m B m C m hm, none)
+    let some res := res? | check false "measure: lost"
+    read res
+    let t1 ← IO.monoNanosNow
+    if r > 0 then ts := ts.push ((t1 - t0).toFloat / 1e6)  -- the first run builds the program
+  let t := (ts.qsort (· < ·))[2]!
+  let gflops := 2 * (n * n * n).toFloat / (t * 1e6)
+  IO.println s!"RingGemm: measure 1024³ Float32: {t} ms with a final sync, {gflops} GFLOP/s"
+  -- the host GEMM at 256³
+  let k := 256
+  let AH2 : Tensor Float32 (Fin (k * k)) := hostTensor mixed (k * k) 0
+  let mk := rowMajorAt (h(k).prod h(k)) (k * k) 0 (by simp [HTuple.numel])
+  let t2 ← IO.monoNanosNow
+  let r ← inside (fun (X : Tensor Float32 (Fin (k * k))) =>
+    (ArrayType.tensorGemm (Ks := Buffer Float32) 1.25 0.5 X mk X mk X mk (injective_rowMajorAt _ _ _ _)).data.size) AH2
+  let t3 ← IO.monoNanosNow
+  IO.println s!"RingGemm: measure host ArrayType.tensorGemm 256³ Float32: {(t3 - t2).toFloat / 1e6} ms ({r} entries)"
+
+def run : IO Unit := do
+  runType (KCL := CLFloat32) f32Ty
+  runType (KCL := CLComplex32) c32Ty
+  measureGemm
+  IO.println "OpenCLTests.RingGemm: ok"
+
+end OpenCLTests.RingGemm

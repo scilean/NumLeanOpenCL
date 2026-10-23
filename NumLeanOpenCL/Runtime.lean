@@ -11,6 +11,13 @@ environment variable `NUMLEAN_OPENCL_DEVICE`: unset or empty selects the first G
 CPU; only decimal digits is an index into `deviceNames`; anything else is a case-insensitive
 substring of a `"platform / device"` string of `deviceNames` (the first match). A value that matches
 no device makes `init` fail with an IO error.
+
+**Queue profiling** is opt-in and chosen before init: `enableProfiling` makes `init` create the queue with
+`CL_QUEUE_PROFILING_ENABLE`, every kernel launch then records an OpenCL event, and `takeKernelTimes` waits for
+the recorded events and returns the device time per kernel name. Only kernels are timed (the sum of
+`CL_PROFILING_COMMAND_END - CL_PROFILING_COMMAND_START` of their executions); copies
+(`clEnqueueCopyBuffer`) and staged writes and reads are not. With profiling off nothing is recorded and
+the counters are exactly the same.
 -/
 
 public section
@@ -28,9 +35,38 @@ carry the OpenCL error name. The result of the first attempt is kept for the who
 opaque init : IO Unit
 
 /-- The selected platform and device, the OpenCL version, whether fp32 division and square root
-are correctly rounded, the maximal work-group size and the local memory size, one per line. -/
+are correctly rounded, the maximal work-group size, the local memory size, the maximal allocation, the
+base address alignment, whether queue profiling is on and the profiling timer resolution, one per line. -/
 @[extern "numleanopencl_device_info"]
 opaque deviceInfo : IO String
+
+/-- Asks for a profiling queue: `init` then creates the queue with `CL_QUEUE_PROFILING_ENABLE`. Must come
+before OpenCL is initialised (before any other use of the backend): an IO error if it already was, without
+profiling; a no-op if profiling is already on. -/
+@[extern "numleanopencl_enable_profiling"]
+opaque enableProfiling : IO Unit
+
+/-- Whether the queue profiles kernels (after init), or profiling has been requested and the queue will
+(before init). Does not initialise OpenCL. -/
+@[extern "numleanopencl_profiling_enabled"]
+opaque profilingEnabled : IO Bool
+
+/-- The device time of the launches of one kernel since the last `takeKernelTimes`. -/
+structure KernelTime where
+  /-- The kernel's name in the OpenCL source, e.g. `ring_axpy`. -/
+  name : String
+  /-- The number of launches of kernels of that name (in all programs). -/
+  launches : Nat
+  /-- The sum of `CL_PROFILING_COMMAND_END - CL_PROFILING_COMMAND_START` of those launches, in ns. -/
+  nanos : Nat
+  deriving Repr
+
+/-- With profiling on: waits for the events of the kernels launched since the previous call (one host sync,
+counted, when there are any), returns the device time per kernel name in the order of first launch, releases
+the events and clears the list, so a second call returns `#[]`. With profiling off: `#[]`, nothing counted.
+The list grows with every launch until it is taken. -/
+@[extern "numleanopencl_take_kernel_times"]
+opaque takeKernelTimes : IO (Array KernelTime)
 
 /-- Process-wide counters of the C runtime (plan rule 9). -/
 structure Counters where
@@ -83,6 +119,10 @@ opaque debugAddCounter (idx : UInt32) (n : UInt64) : IO Unit
 @[extern "numleanopencl_program_names"]
 opaque programNames : IO (Array String)
 
+/-- The text of the embedded source `name` exactly as it is compiled; an unknown name is an IO error. -/
+@[extern "numleanopencl_program_source"]
+opaque programSource (name : @& String) : IO String
+
 /-- Builds the embedded source `name` with the `-D` macros `options`, or finds it in the program
 cache. An unknown source or a build failure is an IO error with the OpenCL error name and the
 build log. Debug entry point: kernel calls build their programs themselves. -/
@@ -93,5 +133,11 @@ opaque buildProgram (name options : @& String) : IO Unit
 `Counters`: it is not reset, because the cache lives as long as the process. -/
 @[extern "numleanopencl_program_builds_get"]
 opaque programBuilds : IO Nat
+
+/-- Test knob: caps the local (work-group) size of the ring and reduction kernels at `n` (0 removes the
+cap). The results must not depend on it (plan rule 5); the tests run the reductions under several caps
+and compare the bits. Process-wide, not reset by `resetCounters`. -/
+@[extern "numleanopencl_debug_set_local_size_cap"]
+opaque debugSetLocalSizeCap (n : @& Nat) : IO Unit
 
 end NumLean.OpenCL

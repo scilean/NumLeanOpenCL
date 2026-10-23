@@ -1,6 +1,7 @@
 // Runtime core of the OpenCL backend (plan rules 4 and 9): the process-wide context, device and
 // in-order queue created lazily, device selection, error names and panics, the counters, and the
-// IO entry points `init`, `deviceInfo`, `deviceNames`, `counters`, `resetCounters`.
+// IO entry points `init`, `deviceInfo`, `deviceNames`, `counters`, `resetCounters`. The counters
+// are also bumped by the device scalar externs and scalar kernels (`numleanopencl_scalar.c`, real and complex; an in-place result allocates nothing).
 #define _GNU_SOURCE
 #include "numleanopencl.h"
 
@@ -152,6 +153,25 @@ LEAN_EXPORT lean_obj_res numleanopencl_counters_debug_add(uint32_t idx, uint64_t
 }
 
 // ---------------------------------------------------------------------------------------------
+// Local-size cap (test knob)
+// ---------------------------------------------------------------------------------------------
+
+static _Atomic size_t g_local_size_cap = 0;
+
+size_t numleanopencl_local_size_cap(void) {
+    return atomic_load_explicit(&g_local_size_cap, memory_order_relaxed);
+}
+
+// `NumLean.OpenCL.debugSetLocalSizeCap (n : @& Nat) : IO Unit`: 0 removes the cap. A `Nat` that is not
+// a scalar is an IO error.
+LEAN_EXPORT lean_obj_res numleanopencl_debug_set_local_size_cap(b_lean_obj_arg n, lean_obj_arg world) {
+    (void)world;
+    if (!lean_is_scalar(n)) return numleanopencl_io_error_msg("debugSetLocalSizeCap: the cap is too large");
+    atomic_store_explicit(&g_local_size_cap, lean_unbox(n), memory_order_relaxed);
+    return lean_io_result_mk_ok(lean_box(0));
+}
+
+// ---------------------------------------------------------------------------------------------
 // Device enumeration and selection
 // ---------------------------------------------------------------------------------------------
 
@@ -277,6 +297,10 @@ static pthread_once_t g_once = PTHREAD_ONCE_INIT;
 static int g_init_ok = 0;
 static char g_init_msg[2048] = "";
 static numleanopencl_runtime g_rt;
+// Queue profiling is chosen before init (`OpenCL.enableProfiling`); `g_init_done` is set when the
+// first initialisation attempt has finished (successful or not).
+static _Atomic int g_prof_requested = 0;
+static _Atomic int g_init_done = 0;
 
 static int init_fail_cl(const char* what, cl_int err) {
     snprintf(g_init_msg, sizeof g_init_msg, "NumLeanOpenCL: %s failed: %s (%d)", what, numleanopencl_error_name(err), (int)err);
@@ -298,6 +322,9 @@ static void query_capabilities(numleanopencl_runtime* rt) {
     clGetDeviceInfo(d, CL_DEVICE_LOCAL_MEM_SIZE, sizeof rt->local_mem_size, &rt->local_mem_size, NULL);
     clGetDeviceInfo(d, CL_DEVICE_MAX_MEM_ALLOC_SIZE, sizeof rt->max_mem_alloc_size, &rt->max_mem_alloc_size, NULL);
     clGetDeviceInfo(d, CL_DEVICE_MEM_BASE_ADDR_ALIGN, sizeof rt->mem_base_addr_align, &rt->mem_base_addr_align, NULL);
+    rt->profiling_timer_resolution = 0;
+    clGetDeviceInfo(d, CL_DEVICE_PROFILING_TIMER_RESOLUTION, sizeof rt->profiling_timer_resolution,
+                    &rt->profiling_timer_resolution, NULL);
 }
 
 static int do_init(void) {
@@ -311,12 +338,14 @@ static int do_init(void) {
     memset(rt, 0, sizeof *rt);
     rt->platform = entries[idx].platform;
     rt->device = entries[idx].device;
+    rt->profiling = atomic_load_explicit(&g_prof_requested, memory_order_acquire);
     query_capabilities(rt);
     cl_context_properties props[] = {CL_CONTEXT_PLATFORM, (cl_context_properties)rt->platform, 0};
     rt->context = clCreateContext(props, 1, &rt->device, NULL, NULL, &err);
     if (err != CL_SUCCESS) return init_fail_cl("clCreateContext", err);
     if (rt->version_major >= 2) {
-        rt->queue = clCreateCommandQueueWithProperties(rt->context, rt->device, NULL, &err);
+        const cl_queue_properties qprops[] = {CL_QUEUE_PROPERTIES, CL_QUEUE_PROFILING_ENABLE, 0};
+        rt->queue = clCreateCommandQueueWithProperties(rt->context, rt->device, rt->profiling ? qprops : NULL, &err);
         if (err != CL_SUCCESS) {
             clReleaseContext(rt->context);
             return init_fail_cl("clCreateCommandQueueWithProperties", err);
@@ -324,7 +353,7 @@ static int do_init(void) {
     } else {
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-        rt->queue = clCreateCommandQueue(rt->context, rt->device, 0, &err);
+        rt->queue = clCreateCommandQueue(rt->context, rt->device, rt->profiling ? CL_QUEUE_PROFILING_ENABLE : 0, &err);
 #pragma GCC diagnostic pop
         if (err != CL_SUCCESS) {
             clReleaseContext(rt->context);
@@ -336,6 +365,7 @@ static int do_init(void) {
 
 static void init_once(void) {
     g_init_ok = do_init();
+    atomic_store_explicit(&g_init_done, 1, memory_order_release);
 }
 
 int numleanopencl_ensure_init(void) {
@@ -366,12 +396,37 @@ LEAN_EXPORT lean_obj_res numleanopencl_init(lean_obj_arg world) {
     return lean_io_result_mk_ok(lean_box(0));
 }
 
+// `NumLean.OpenCL.enableProfiling : IO Unit`: the queue is created with CL_QUEUE_PROFILING_ENABLE at
+// init, so this must come first. A no-op when profiling is already on; an IO error when OpenCL was
+// already initialised without profiling (or failed to initialise). Call it before any other use.
+LEAN_EXPORT lean_obj_res numleanopencl_enable_profiling(lean_obj_arg world) {
+    (void)world;
+    if (atomic_load_explicit(&g_init_done, memory_order_acquire)) {
+        if (!g_init_ok) return numleanopencl_io_error_init();
+        if (g_rt.profiling) return lean_io_result_mk_ok(lean_box(0));
+        return numleanopencl_io_error_msg(
+            "NumLeanOpenCL: enableProfiling must be called before OpenCL is initialised (the queue was created without profiling)");
+    }
+    atomic_store_explicit(&g_prof_requested, 1, memory_order_release);
+    return lean_io_result_mk_ok(lean_box(0));
+}
+
+// `NumLean.OpenCL.profilingEnabled : IO Bool`: the queue profiles (after init), or profiling has been
+// requested and the queue will (before init). Does not initialise OpenCL.
+LEAN_EXPORT lean_obj_res numleanopencl_profiling_enabled(lean_obj_arg world) {
+    (void)world;
+    int on = atomic_load_explicit(&g_init_done, memory_order_acquire)
+                 ? (g_init_ok && g_rt.profiling)
+                 : atomic_load_explicit(&g_prof_requested, memory_order_acquire);
+    return lean_io_result_mk_ok(lean_box(on ? 1 : 0));
+}
+
 // `NumLean.OpenCL.deviceInfo : IO String`.
 LEAN_EXPORT lean_obj_res numleanopencl_device_info(lean_obj_arg world) {
     (void)world;
     const numleanopencl_runtime* rt = numleanopencl_rt();
     if (!rt) return numleanopencl_io_error_init();
-    char buf[1024];
+    char buf[2048];
     snprintf(buf, sizeof buf,
              "platform: %s\n"
              "device: %s\n"
@@ -380,13 +435,17 @@ LEAN_EXPORT lean_obj_res numleanopencl_device_info(lean_obj_arg world) {
              "max work-group size: %zu\n"
              "local memory: %llu bytes\n"
              "max allocation: %llu bytes\n"
-             "base address alignment: %u bits",
+             "base address alignment: %u bits\n"
+             "queue profiling: %s\n"
+             "profiling timer resolution: %zu ns",
              rt->platform_name, rt->device_name, rt->version,
              rt->fp32_correct_div_sqrt ? "yes" : "no",
              rt->max_work_group_size,
              (unsigned long long)rt->local_mem_size,
              (unsigned long long)rt->max_mem_alloc_size,
-             (unsigned)rt->mem_base_addr_align);
+             (unsigned)rt->mem_base_addr_align,
+             rt->profiling ? "on" : "off",
+             rt->profiling_timer_resolution);
     return lean_io_result_mk_ok(lean_mk_string(buf));
 }
 
@@ -401,6 +460,18 @@ LEAN_EXPORT lean_obj_res numleanopencl_program_names(lean_obj_arg world) {
     for (size_t i = 0; i < numleanopencl_sources_count; i++)
         names = lean_array_push(names, lean_mk_string(numleanopencl_sources[i].name));
     return lean_io_result_mk_ok(names);
+}
+
+// `NumLean.OpenCL.programSource (name : @& String) : IO String`: the embedded text of that source.
+LEAN_EXPORT lean_obj_res numleanopencl_program_source(b_lean_obj_arg name, lean_obj_arg world) {
+    (void)world;
+    const char* n = lean_string_cstr(name);
+    for (size_t i = 0; i < numleanopencl_sources_count; i++)
+        if (strcmp(numleanopencl_sources[i].name, n) == 0)
+            return lean_io_result_mk_ok(lean_mk_string(numleanopencl_sources[i].source));
+    char err[512];
+    snprintf(err, sizeof err, "NumLeanOpenCL: no embedded kernel source named \"%s\"", n);
+    return numleanopencl_io_error_msg(err);
 }
 
 // `NumLean.OpenCL.buildProgram (name options : @& String) : IO Unit`.

@@ -11,7 +11,9 @@ padded product, and a 12-byte product for the byte loop), with the counters and 
 in-place path of `replicateInto`; `push` and `pop`: in-place reuse when exclusive (allocation counts
 against the growth policy), copy-on-write when shared, and host views; `append` and `extract`
 against `Buffer.append` and `Array.extract` (edge cases, byte-exact data, counters, in-place
-`append`, copy-on-write, host views).
+`append`, copy-on-write, host views); `swap` against `Buffer.swap` (exclusive, shared and host-view
+buffers with exact counters, `i = j` without OpenCL calls); `emptyWithCapacity` with its counters,
+and pushes and appends into the capacity without allocation, the overflow by the growth policy.
 -/
 
 open NumLean
@@ -411,11 +413,178 @@ def copyAll {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] (label : String) (mk 
   appendInPlaceTest label mk
   extractTest label mk
 
+/-- `Buffer.swap` when both indices are in range, else the buffer. -/
+def hostSwap {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] (b : Buffer K) (i j : Nat) : Buffer K :=
+  if h : i < b.size ∧ j < b.size then b.swap i j h.1 h.2 else b
+
+/-- `CLBuffer.swap` when both indices are in range, else the buffer. -/
+def deviceSwap {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] (xs : CLBuffer K) (i j : Nat) :
+    CLBuffer K :=
+  if h : i < xs.size ∧ j < xs.size then xs.swap i j h.1 h.2 else xs
+
+/-- `swap` on an exclusive buffer object (1 allocation for the temporary, nothing else; none for
+`i = j`), a shared one (2 allocations, the original unchanged) and a host view (2 allocations and
+`size * n` bytes up, the view unchanged), against `Buffer.swap`. -/
+def swapTest {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] (label : String) (mk : Nat → K) :
+    IO Unit := do
+  for s in [1, 2, 1000] do
+    let b := arr mk s 0
+    let pairs : List (Nat × Nat) :=
+      [(0, 0), (s - 1, s - 1), (s / 2, s / 2), (0, s - 1), (s - 1, 0), (0, 1 % s), (s / 3, s - 1 - s / 3)]
+    for (i, j) in pairs do
+      let tag := s!"{label} size {s} swap {i} {j}"
+      let expected := hostSwap b i j
+      let same := i == j
+      -- exclusive
+      -- (`inside` keeps the compiler from sharing this object with `xs` below)
+      let r ← IO.mkRef (some (← inside CLBuffer.ofBuffer b))
+      let ((), d) ← OpenCL.withCounters do
+        r.modify fun o => o.map fun xs => deviceSwap xs i j
+      check (d == { allocations := if same then 0 else 1 }) s!"{tag}: exclusive counters {repr d}"
+      let some c ← r.get | lost
+      check (c.size == s && sameElems c.toBuffer expected) s!"{tag}: exclusive result"
+      -- shared: `xs` is used afterwards
+      let xs := CLBuffer.ofBuffer b
+      let (c, d) ← OpenCL.withCounters (inside (fun xs => deviceSwap xs i j) xs)
+      check (d == { allocations := if same then 0 else 2 }) s!"{tag}: shared counters {repr d}"
+      check (c.size == s && sameElems c.toBuffer expected) s!"{tag}: shared result"
+      check (xs.size == s && sameElems xs.toBuffer b) s!"{tag}: shared swap changed the original"
+      -- host view
+      let v : CLBuffer K ← inside debugHostView b
+      let (c, d) ← OpenCL.withCounters (inside (fun xs => deviceSwap xs i j) v)
+      check (d == (if same then {} else { allocations := 2, bytesUp := n * s }))
+        s!"{tag}: host-view counters {repr d}"
+      check (c.size == s && sameElems c.toBuffer expected) s!"{tag}: host-view result"
+      check (sameElems v.toBuffer b) s!"{tag}: host-view swap changed the view"
+  -- a run of swaps on one exclusive buffer, each with the same counters; the result is a
+  -- permutation computed on the host
+  let b := arr mk 1000 0
+  let r ← IO.mkRef (some (← inside CLBuffer.ofBuffer b))
+  let steps := 200
+  let ((), d) ← OpenCL.withCounters do
+    for t in [0:steps] do
+      r.modify fun o => o.map fun xs => deviceSwap xs (t * 7 % 1000) (t * 13 % 1000)
+  let distinct := (List.range steps).filter fun t => t * 7 % 1000 != t * 13 % 1000
+  check (d == { allocations := distinct.length }) s!"{label}: swap run counters {repr d}"
+  let some c ← r.get | lost
+  let expected := (List.range steps).foldl (fun b t => hostSwap b (t * 7 % 1000) (t * 13 % 1000)) b
+  check (sameElems c.toBuffer expected) s!"{label}: swap run result"
+
+/-- `emptyWithCapacity`: 0 and 1000 with their counters; 1000 pushes with no allocation; an
+overflowing push by the growth policy `2 * size + 1`; an append that fits with no allocation (a
+device operand: nothing at all; a host view: bytes up); the overflowing append; a shared buffer
+with capacity is never written; a capacity that cannot be allocated gives the empty buffer. -/
+def emptyCapTest {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] (label : String) (mk : Nat → K) :
+    IO Unit := do
+  let hostEmpty : Buffer K := Buffer.emptyWithCapacity 0
+  -- capacity 0: the empty object, no OpenCL call
+  let (e0, d) ← OpenCL.withCounters (inside (fun (c : Nat) => CLBuffer.emptyWithCapacity (K := K) c) 0)
+  check (d == {} && e0.size == 0) s!"{label}: emptyWithCapacity 0 counters {repr d}"
+  check (e0.toBuffer.size == 0) s!"{label}: emptyWithCapacity 0 contents"
+  -- capacity 1000: one allocation, nothing written
+  let (e, d) ← OpenCL.withCounters (inside (fun (c : Nat) => CLBuffer.emptyWithCapacity (K := K) c) 1000)
+  check (d == { allocations := 1 } && e.size == 0) s!"{label}: emptyWithCapacity 1000 counters {repr d}"
+  check (e.toBuffer.size == 0) s!"{label}: emptyWithCapacity 1000 contents"
+  -- 1000 pushes into it: no allocation
+  let r ← IO.mkRef (some e)
+  let ((), d) ← OpenCL.withCounters do
+    for i in [0:1000] do
+      r.modify fun o => o.map fun xs => xs.push (mk i)
+  check (d == { bytesUp := n * 1000 }) s!"{label}: pushes into the capacity counters {repr d}"
+  check (predictAllocs 0 1000 1000 == 0) s!"{label}: test model"
+  let some xs ← r.get | lost
+  let pushed := hostPushes hostEmpty ((List.range 1000).map mk)
+  check (xs.size == 1000 && sameElems xs.toBuffer pushed) s!"{label}: pushes into the capacity differ"
+  -- the 1001st push overflows: `2 * 1000 + 1` elements, one allocation
+  let ((), d) ← OpenCL.withCounters do
+    r.modify fun o => o.map fun xs => xs.push (mk 1000)
+  check (d == { allocations := 1, bytesUp := n }) s!"{label}: overflowing push counters {repr d}"
+  -- the new capacity is 2001: 1000 more pushes fit, the next one allocates again
+  let ((), d) ← OpenCL.withCounters do
+    for i in [0:1000] do
+      r.modify fun o => o.map fun xs => xs.push (mk (1001 + i))
+  check (d == { bytesUp := n * 1000 }) s!"{label}: pushes after the overflow counters {repr d}"
+  let ((), d) ← OpenCL.withCounters do
+    r.modify fun o => o.map fun xs => xs.push (mk 2001)
+  check (d == { allocations := 1, bytesUp := n }) s!"{label}: second overflow counters {repr d}"
+  check (predictAllocs 0 1000 2002 == 2) s!"{label}: test model of the growth policy"
+  let some xs ← r.get | lost
+  check (xs.size == 2002 && sameElems xs.toBuffer (hostPushes hostEmpty ((List.range 2002).map mk)))
+    s!"{label}: pushes across the overflow differ"
+  -- append: a device operand that fits is copied behind it, nothing else happens
+  let (e, _) ← OpenCL.withCounters (inside (fun (c : Nat) => CLBuffer.emptyWithCapacity (K := K) c) 1000)
+  let r ← IO.mkRef (some e)
+  let yb := arr mk 700 0
+  let ys := CLBuffer.ofBuffer yb
+  let ((), d) ← OpenCL.withCounters do
+    r.modify fun o => o.map fun xs => xs.append ys
+  check (d == {}) s!"{label}: append into an empty buffer with capacity counters {repr d}"
+  let some xs ← r.get | lost
+  check (xs.size == 700 && sameElems xs.toBuffer yb) s!"{label}: append into the capacity result"
+  check (ys.size == 700 && sameElems ys.toBuffer yb) s!"{label}: append changed ys"
+  -- a host view that fits: bytes up, no allocation
+  let wb := arr mk 300 700
+  let ws ← inside debugHostView wb
+  let ((), d) ← OpenCL.withCounters do
+    r.modify fun o => o.map fun xs => xs.append ws
+  check (d == { bytesUp := n * 300 }) s!"{label}: host-view append into the capacity counters {repr d}"
+  let some xs ← r.get | lost
+  check (xs.size == 1000 && sameElems xs.toBuffer (yb.append wb)) s!"{label}: host-view append result"
+  -- one more element overflows: `max 1001 (2 * 1000 + 1)` elements
+  let zb := arr mk 1 5000
+  let zs := CLBuffer.ofBuffer zb
+  let ((), d) ← OpenCL.withCounters do
+    r.modify fun o => o.map fun xs => xs.append zs
+  check (d == { allocations := 1 }) s!"{label}: overflowing append counters {repr d}"
+  let some xs ← r.get | lost
+  check (xs.size == 1001 && sameElems xs.toBuffer ((yb.append wb).append zb))
+    s!"{label}: overflowing append result"
+  -- a first append that is larger than the capacity: the second operand is returned, no OpenCL call
+  let (e, _) ← OpenCL.withCounters (inside (fun (c : Nat) => CLBuffer.emptyWithCapacity (K := K) c) 4)
+  let r ← IO.mkRef (some e)
+  let ((), d) ← OpenCL.withCounters do
+    r.modify fun o => o.map fun xs => xs.append ys
+  check (d == {}) s!"{label}: append larger than the capacity counters {repr d}"
+  let some xs ← r.get | lost
+  check (xs.size == 700 && sameElems xs.toBuffer yb) s!"{label}: append larger than the capacity result"
+  -- shared: never written
+  let (e, _) ← OpenCL.withCounters (inside (fun (c : Nat) => CLBuffer.emptyWithCapacity (K := K) c) 10)
+  let (p, d) ← OpenCL.withCounters (inside (fun xs => xs.push (mk 3)) e)
+  check (d == { allocations := 1, bytesUp := n }) s!"{label}: push onto a shared empty buffer counters {repr d}"
+  check (p.size == 1 && e.size == 0) s!"{label}: shared push into the capacity changed the original"
+  let (p, d) ← OpenCL.withCounters (inside (fun xs => xs.append ys) e)
+  check (d == {} && p.size == 700 && e.size == 0) s!"{label}: shared append counters {repr d}"
+  -- an empty buffer made by `pop` has capacity too, and `append` uses it
+  let r ← IO.mkRef (some (CLBuffer.ofBuffer (arr mk 5 0)))
+  r.modify fun o => o.map fun xs => (((xs.pop).pop).pop).pop.pop
+  let wb := arr mk 4 50
+  let ws := CLBuffer.ofBuffer wb
+  let ((), d) ← OpenCL.withCounters do
+    r.modify fun o => o.map fun xs => xs.append ws
+  check (d == {}) s!"{label}: append into a popped empty buffer counters {repr d}"
+  let some xs ← r.get | lost
+  check (xs.size == 4 && sameElems xs.toBuffer wb) s!"{label}: append into a popped empty buffer result"
+  -- a capacity that is not a scalar, or cannot be allocated: the empty buffer, no panic
+  for c in [2 ^ 70, 2 ^ 50] do
+    let (e, d) ← OpenCL.withCounters (inside (fun (c : Nat) => CLBuffer.emptyWithCapacity (K := K) c) c)
+    check (d == {} && e.size == 0) s!"{label}: emptyWithCapacity {c} counters {repr d}"
+    let p ← inside (fun xs => xs.push (mk 1)) e
+    check (p.size == 1 && sameElems p.toBuffer (Buffer.ofArray #[mk 1])) s!"{label}: push onto the capacity-less buffer"
+
+def swapCapAll {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] (label : String) (mk : Nat → K) :
+    IO Unit := do
+  swapTest label mk
+  emptyCapTest label mk
+
 def runCopy : IO Unit := do
   copyAll "Float32 (4)" fun i => Float32.ofNat i * 0.5 - 3.0
   copyAll "Float32 × Int8 (8, padded)" fun i => (Float32.ofNat i, (Int8.ofNat i))
   copyAll "Complex32 (8)" fun i => (⟨Float32.ofNat i, Float32.ofNat i + 0.25⟩ : Complex32)
   copyAll "UInt8 (1)" fun i => i.toUInt8
+  swapCapAll "Float32 (4)" fun i => Float32.ofNat i * 0.5 - 3.0
+  swapCapAll "Float32 × Int8 (8, padded)" fun i => (Float32.ofNat i, (Int8.ofNat i))
+  swapCapAll "Complex64 (16)" fun i => (⟨Float.ofNat i, 1.5⟩ : Complex64)
+  swapCapAll "UInt8 (1)" fun i => i.toUInt8
 
 def run : IO Unit := do
   for m in [0, 1, 1000] do

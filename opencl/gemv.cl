@@ -1,0 +1,167 @@
+// `tensorGemv` (plan rules 2, 5 and 8): `y[ymap i] := alpha * dot i + beta * y[ymap i]` with the row dot
+// `dot i` in the order of `OpenCL.Spec.gemvRowDot` (`NumLeanOpenCL/Spec/Gemv.lean`).
+//
+// Build options (all required, those of `ring.cl`): -D T=<scalar type>, -D R=<its real type> and
+// -D IS_COMPLEX=<0|1> (`float`/`float`/0 and `float2`/`float`/1, `.x` the real part).
+//
+// Two descriptors, normalised on the host (`c/numleanopencl_ring.c`): the rows `(A rows, y)`, at most
+// MAX_RANK axes per launch (more are looped on the host), and the columns `(A columns, x)`, at most
+// MAX_RANK axes (more are packed into contiguous temporaries first). Element `(i, j)` of `A` is
+// `A[aoff + Σ i·arstr + Σ j·acstr]`, element `j` of `x` is `x[xoff + Σ j·xstr]`, `i` and `j` the row-major
+// indices of the row and column shapes (the last axis fastest).
+//
+// * `gemv_short` (rows of fewer than `gemvTreeMinCols` columns, one lane): one work item per row,
+//   `acc = 0; acc = acc + A(i, j) * x(j)` for `j = 0, 1, …` in order (`treeReduce 0 0`, the sequential
+//   fold); global size the number of rows, local size NULL (or the test cap).
+// * `gemv_long` (`2^LOG2_LANES` lanes, one group, the tree of `reduce.cl` without the second stage): one
+//   work-group per row; virtual lane `v` sums `j = v, v + L, …` from `0`, the `L` lane sums go to local
+//   memory and the halving tree `buf[v] = buf[v] + buf[v + s]`, `s = L/2 … 1`, gives the dot. A work item
+//   takes the virtual lanes `v = lid, lid + lsz, …`, so the bits do not depend on the local size.
+//
+// Both then write `y(i) = alpha * acc + beta * y(i)`, with `alpha` and `beta` the scalar triples of plan
+// rule 2. Every row is written by one work item (or group) and `y` is not read by another row (`ymap` is
+// injective), so the result does not depend on the schedule. No atomics.
+#pragma OPENCL FP_CONTRACT OFF
+
+// Must equal NUMLEANOPENCL_MAX_RANK in c/numleanopencl.h.
+#define MAX_RANK 4
+// Must equal `NumLean.OpenCL.Spec.reduceLog2Lanes` and NUMLEANOPENCL_REDUCE_LOG2_LANES.
+#define LOG2_LANES 8
+#define LANES (1u << LOG2_LANES)
+
+#ifndef T
+#error "gemv.cl: define T (the scalar type)"
+#endif
+#ifndef R
+#error "gemv.cl: define R (the real type of the scalar)"
+#endif
+#ifndef IS_COMPLEX
+#error "gemv.cl: define IS_COMPLEX (0 or 1)"
+#endif
+
+#if IS_COMPLEX
+
+// `Complex32`: `⟨x, y⟩ + ⟨x', y'⟩ = ⟨x + x', y + y'⟩`.
+static T s_add(T p, T q) {
+    R re = p.x + q.x;
+    R im = p.y + q.y;
+    return (T)(re, im);
+}
+
+// `Complex32`: `⟨a, b⟩ * ⟨c, d⟩ = ⟨a * c - b * d, a * d + b * c⟩`.
+static T s_mul(T p, T q) {
+    R ac = p.x * q.x;
+    R bd = p.y * q.y;
+    R re = ac - bd;
+    R ad = p.x * q.y;
+    R bc = p.y * q.x;
+    R im = ad + bc;
+    return (T)(re, im);
+}
+
+#else
+
+static T s_add(T p, T q) {
+    return p + q;
+}
+
+static T s_mul(T p, T q) {
+    return p * q;
+}
+
+#endif
+
+// The `0` of the scalar (`+0`).
+static T s_zero(void) {
+    return (T)((R)0);
+}
+
+// The value of a scalar argument (plan rule 2): `on_device ? buf[0] : val`.
+static T scalar_arg(T val, __global const T* buf, int on_device) {
+    return on_device ? buf[0] : val;
+}
+
+// The element offsets `*a`, `*b` of the index `g` in two layouts over the same axes (the last axis
+// fastest). A copy of `layout_offsets` of `layout.cl`.
+static void layout_offsets(ulong g, uint rank, ulong4 ext, ulong4 str_a, ulong4 str_b, ulong* a, ulong* b) {
+    ulong e[MAX_RANK] = {ext.s0, ext.s1, ext.s2, ext.s3};
+    ulong sa[MAX_RANK] = {str_a.s0, str_a.s1, str_a.s2, str_a.s3};
+    ulong sb[MAX_RANK] = {str_b.s0, str_b.s1, str_b.s2, str_b.s3};
+    ulong rest = g;
+    for (int d = (int)rank - 1; d > 0; d--) {
+        ulong idx = rest % e[d];
+        rest /= e[d];
+        *a += idx * sa[d];
+        *b += idx * sb[d];
+    }
+    if (rank > 0) {
+        *a += rest * sa[0];
+        *b += rest * sb[0];
+    }
+}
+
+// The term of column `j` of the row whose `A` offset is `ai`: `A(i, j) * x(j)`.
+static T gemv_term(__global const T* A, ulong ai, __global const T* x, ulong xoff, ulong j, uint crank, ulong4 cext,
+                   ulong4 acstr, ulong4 xstr) {
+    ulong ca = ai, cx = xoff;
+    layout_offsets(j, crank, cext, acstr, xstr, &ca, &cx);
+    return s_mul(A[ca], x[cx]);
+}
+
+// `y(i) = alpha * acc + beta * y(i)`.
+static T gemv_out(T alpha, T acc, T beta, T yv) {
+    T a = s_mul(alpha, acc);
+    T b = s_mul(beta, yv);
+    return s_add(a, b);
+}
+
+// Short rows: one work item per row, the sequential dot.
+__kernel void gemv_short(__global const T* A, ulong aoff, __global T* y, ulong yoff, ulong rtotal, uint rrank,
+                         ulong4 rext, ulong4 arstr, ulong4 ystr, __global const T* x, ulong xoff, ulong ctotal,
+                         uint crank, ulong4 cext, ulong4 acstr, ulong4 xstr, T alpha_val,
+                         __global const T* alpha_buf, int alpha_on_device, T beta_val, __global const T* beta_buf,
+                         int beta_on_device) {
+    ulong g = (ulong)get_global_id(0);
+    if (g >= rtotal) return;
+    ulong ai = aoff, yi = yoff;
+    layout_offsets(g, rrank, rext, arstr, ystr, &ai, &yi);
+    T acc = s_zero();
+    for (ulong j = 0; j < ctotal; j++) acc = s_add(acc, gemv_term(A, ai, x, xoff, j, crank, cext, acstr, xstr));
+    T alpha = scalar_arg(alpha_val, alpha_buf, alpha_on_device);
+    T beta = scalar_arg(beta_val, beta_buf, beta_on_device);
+    y[yi] = gemv_out(alpha, acc, beta, y[yi]);
+}
+
+// Long rows: one work-group per row, `L` virtual lanes and the halving tree.
+__kernel void gemv_long(__global const T* A, ulong aoff, __global T* y, ulong yoff, ulong rtotal, uint rrank,
+                        ulong4 rext, ulong4 arstr, ulong4 ystr, __global const T* x, ulong xoff, ulong ctotal,
+                        uint crank, ulong4 cext, ulong4 acstr, ulong4 xstr, T alpha_val,
+                        __global const T* alpha_buf, int alpha_on_device, T beta_val, __global const T* beta_buf,
+                        int beta_on_device) {
+    __local T buf[LANES];
+    uint lid = (uint)get_local_id(0);
+    uint lsz = (uint)get_local_size(0);
+    ulong g = (ulong)get_group_id(0);
+    // `rtotal` is the number of groups, so `g < rtotal`: every work item reaches every barrier.
+    ulong ai = aoff, yi = yoff;
+    layout_offsets(g, rrank, rext, arstr, ystr, &ai, &yi);
+    for (uint v = lid; v < LANES; v += lsz) {
+        T acc = s_zero();
+        for (ulong j = v; j < ctotal; j += LANES) acc = s_add(acc, gemv_term(A, ai, x, xoff, j, crank, cext, acstr, xstr));
+        buf[v] = acc;
+    }
+    for (uint s = LANES >> 1; s >= 1; s >>= 1) {
+        barrier(CLK_LOCAL_MEM_FENCE);
+        for (uint v = lid; v < s; v += lsz) {
+            T lo = buf[v];
+            T hi = buf[v + s];
+            buf[v] = s_add(lo, hi);
+        }
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+    if (lid == 0) {
+        T alpha = scalar_arg(alpha_val, alpha_buf, alpha_on_device);
+        T beta = scalar_arg(beta_val, beta_buf, beta_on_device);
+        y[yi] = gemv_out(alpha, buf[0], beta, y[yi]);
+    }
+}

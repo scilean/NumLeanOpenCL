@@ -1,0 +1,178 @@
+// The fixed reduction tree of plan rule 5 (`NumLeanOpenCL/Spec/Reduce.lean`): `tensorSum` and
+// `tensorDot` on device tensors, in two launches.
+//
+// Build options (all required, those of `ring.cl`): -D T=<scalar type>, -D R=<its real type> and
+// -D IS_COMPLEX=<0|1> (`float`/`float`/0 and `float2`/`float`/1, `.x` the real part).
+//
+// The tree, with `L = 2^LOG2_LANES` lanes per group, `G = 2^LOG2_GROUPS` groups, `P = L·G` lanes:
+// * stage 1 (`reduce_sum_stage1`, `reduce_dot_stage1`), `G` work-groups: lane `v` of group `g` is lane
+//   `p = g·L + v`; it computes `acc = 0; acc = acc + f(i)` for `i = p, p + P, p + 2P, …` below `total`
+//   (`laneSum`), where `f(i)` is `x[xmap i]` (sum) or `star x[xmap i] * y[ymap i]` (dot) and `i` is the
+//   row-major index of the shape, split by `layout_offsets`. The `L` lane values go to local memory and
+//   the halving tree `for s = L/2 … 1: buf[v] = buf[v] + buf[v + s]` (a barrier per level) gives the
+//   group sum (`groupSum`), written to `partials[g]`;
+// * stage 2 (`reduce_stage2`), one work-group: the same halving tree over the `G` partials
+//   (`treeReduce`), written to `out[0]`.
+// The constants are literals and must equal `reduceLog2Lanes`/`reduceLog2Groups` in Lean. A work-group
+// of `lsz` work items (any `lsz ≥ 1`, chosen by the host) runs the virtual lanes `v = lid, lid + lsz, …`
+// in loops, at every level of the halving tree too: what is added to what is a function of the lane
+// numbers only, so the bits do not depend on the local size or the schedule. No atomics, no
+// communication between work-groups within a launch (the two stages are two launches of the in-order
+// queue).
+#pragma OPENCL FP_CONTRACT OFF
+
+// Must equal NUMLEANOPENCL_MAX_RANK in c/numleanopencl.h.
+#define MAX_RANK 4
+// Must equal `NumLean.OpenCL.Spec.reduceLog2Lanes` / `reduceLog2Groups` and
+// NUMLEANOPENCL_REDUCE_LOG2_LANES / _GROUPS in c/numleanopencl.h.
+#define LOG2_LANES 8
+#define LOG2_GROUPS 6
+#define LANES (1u << LOG2_LANES)
+#define GROUPS (1u << LOG2_GROUPS)
+
+#ifndef T
+#error "reduce.cl: define T (the scalar type)"
+#endif
+#ifndef R
+#error "reduce.cl: define R (the real type of the scalar)"
+#endif
+#ifndef IS_COMPLEX
+#error "reduce.cl: define IS_COMPLEX (0 or 1)"
+#endif
+
+#if IS_COMPLEX
+
+// `Complex32`: `⟨x, y⟩ + ⟨x', y'⟩ = ⟨x + x', y + y'⟩`.
+static T s_add(T p, T q) {
+    R re = p.x + q.x;
+    R im = p.y + q.y;
+    return (T)(re, im);
+}
+
+// `Complex32`: `⟨a, b⟩ * ⟨c, d⟩ = ⟨a * c - b * d, a * d + b * c⟩`.
+static T s_mul(T p, T q) {
+    R ac = p.x * q.x;
+    R bd = p.y * q.y;
+    R re = ac - bd;
+    R ad = p.x * q.y;
+    R bc = p.y * q.x;
+    R im = ad + bc;
+    return (T)(re, im);
+}
+
+// `Complex32`: `star ⟨re, im⟩ = ⟨re, -im⟩`.
+static T s_star(T p) {
+    R im = -p.y;
+    return (T)(p.x, im);
+}
+
+#else
+
+static T s_add(T p, T q) {
+    return p + q;
+}
+
+static T s_mul(T p, T q) {
+    return p * q;
+}
+
+// `star` is the identity on a real scalar.
+static T s_star(T p) {
+    return p;
+}
+
+#endif
+
+// The `0` of the scalar (`+0`, both components for a complex scalar).
+static T s_zero(void) {
+    return (T)((R)0);
+}
+
+// The element offsets `*a`, `*b` of the index `g` in two layouts over the same axes (the last axis
+// fastest). A copy of `layout_offsets` of `layout.cl`.
+static void layout_offsets(ulong g, uint rank, ulong4 ext, ulong4 str_a, ulong4 str_b, ulong* a, ulong* b) {
+    ulong e[MAX_RANK] = {ext.s0, ext.s1, ext.s2, ext.s3};
+    ulong sa[MAX_RANK] = {str_a.s0, str_a.s1, str_a.s2, str_a.s3};
+    ulong sb[MAX_RANK] = {str_b.s0, str_b.s1, str_b.s2, str_b.s3};
+    ulong rest = g;
+    for (int d = (int)rank - 1; d > 0; d--) {
+        ulong idx = rest % e[d];
+        rest /= e[d];
+        *a += idx * sa[d];
+        *b += idx * sb[d];
+    }
+    if (rank > 0) {
+        *a += rest * sa[0];
+        *b += rest * sb[0];
+    }
+}
+
+// The halving tree on `buf[0 .. n)` (`n` a power of two): `for s = n/2 … 1: buf[v] = buf[v] + buf[v + s]`
+// for `v < s`, the work items taking the virtual lanes `v = lid, lid + lsz, …`. A level reads only
+// `buf[v]` and `buf[v + s]` with `v + s < 2s`, written at the level before; the barrier before each level
+// orders them. Every work item runs the same number of barriers. Afterwards `buf[0]` is the result.
+static void halving_tree(__local T* buf, uint n, uint lid, uint lsz) {
+    for (uint s = n >> 1; s >= 1; s >>= 1) {
+        barrier(CLK_LOCAL_MEM_FENCE);
+        for (uint v = lid; v < s; v += lsz) {
+            T lo = buf[v];
+            T hi = buf[v + s];
+            buf[v] = s_add(lo, hi);
+        }
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+}
+
+// Stage 1 of `tensorSum`: `partials[g]` is the sum of group `g` (`groupSum`).
+__kernel void reduce_sum_stage1(__global const T* x, ulong xoff, ulong total, uint rank, ulong4 ext, ulong4 xstr,
+                                __global T* partials) {
+    __local T buf[LANES];
+    uint lid = (uint)get_local_id(0);
+    uint lsz = (uint)get_local_size(0);
+    ulong g = (ulong)get_group_id(0);
+    ulong stride = (ulong)LANES * (ulong)GROUPS;
+    for (uint v = lid; v < LANES; v += lsz) {
+        T acc = s_zero();
+        for (ulong i = g * LANES + v; i < total; i += stride) {
+            ulong xi = xoff, unused = 0;
+            layout_offsets(i, rank, ext, xstr, xstr, &xi, &unused);
+            acc = s_add(acc, x[xi]);
+        }
+        buf[v] = acc;
+    }
+    halving_tree(buf, LANES, lid, lsz);
+    if (lid == 0) partials[g] = buf[0];
+}
+
+// Stage 1 of `tensorDot`: as `reduce_sum_stage1` with the term `star x[xmap i] * y[ymap i]`.
+__kernel void reduce_dot_stage1(__global const T* x, ulong xoff, __global const T* y, ulong yoff, ulong total,
+                                uint rank, ulong4 ext, ulong4 xstr, ulong4 ystr, __global T* partials) {
+    __local T buf[LANES];
+    uint lid = (uint)get_local_id(0);
+    uint lsz = (uint)get_local_size(0);
+    ulong g = (ulong)get_group_id(0);
+    ulong stride = (ulong)LANES * (ulong)GROUPS;
+    for (uint v = lid; v < LANES; v += lsz) {
+        T acc = s_zero();
+        for (ulong i = g * LANES + v; i < total; i += stride) {
+            ulong xi = xoff, yi = yoff;
+            layout_offsets(i, rank, ext, xstr, ystr, &xi, &yi);
+            T sx = s_star(x[xi]);
+            T term = s_mul(sx, y[yi]);
+            acc = s_add(acc, term);
+        }
+        buf[v] = acc;
+    }
+    halving_tree(buf, LANES, lid, lsz);
+    if (lid == 0) partials[g] = buf[0];
+}
+
+// Stage 2, one work-group: `out[0]` is the halving tree of the `G` group sums (`treeReduce`).
+__kernel void reduce_stage2(__global const T* partials, __global T* out) {
+    __local T buf[GROUPS];
+    uint lid = (uint)get_local_id(0);
+    uint lsz = (uint)get_local_size(0);
+    for (uint v = lid; v < GROUPS; v += lsz) buf[v] = partials[v];
+    halving_tree(buf, GROUPS, lid, lsz);
+    if (lid == 0) out[0] = buf[0];
+}

@@ -3,12 +3,43 @@ import NumLeanOpenCL
 import OpenCLTests.Runtime
 import OpenCLTests.CLBuffer
 import OpenCLTests.CLBufferMatrix
+import OpenCLTests.Scalar
+import OpenCLTests.ScalarOps
+import OpenCLTests.ScalarAlgebra
+import OpenCLTests.ScalarComplex
+import OpenCLTests.ScalarPhase
+import OpenCLTests.ScalarElem
+import OpenCLTests.TensorArrayType
+import OpenCLTests.TensorTransfer
+import OpenCLTests.TensorNested
+import OpenCLTests.TensorTypeKernels
+import OpenCLTests.TensorTypeInstance
+import OpenCLTests.TensorTypeMatrix
+import OpenCLTests.TensorTypeCounts
+import OpenCLTests.ReduceSpec
+import OpenCLTests.OrderedTreeSpec
+import OpenCLTests.CLTensorMax
+import OpenCLTests.CLTensorSoftMax
+import OpenCLTests.RingElementwise
+import OpenCLTests.RingReduce
+import OpenCLTests.RingGemv
+import OpenCLTests.RingGemm
+import OpenCLTests.RingScatter
+import OpenCLTests.RingInstance
+import OpenCLTests.RingMatrix
+import OpenCLTests.EndToEnd
+import OpenCLTests.EndToEndMatrix
+import OpenCLTests.Profiling
 import OpenCLTests.Audit
 
 open NumLean
 
-/-- Runs one test group; a failure is reported and gives a non-zero exit code. -/
+/-- Runs one test group; a failure is reported and gives a non-zero exit code. With the environment
+variable `NUMLEAN_TEST_ONLY=<group>` (e.g. `NUMLEAN_TEST_ONLY=RingMatrix lake test`) only that group
+runs, for development. -/
 def runGroup (name : String) (act : IO Unit) : IO Bool := do
+  if let some only ← IO.getEnv "NUMLEAN_TEST_ONLY" then
+    if only != name then return true
   try
     act
     return true
@@ -19,6 +50,8 @@ def runGroup (name : String) (act : IO Unit) : IO Bool := do
 def main (args : List String) : IO UInt32 := do
   -- Child process of the device-selection tests (`Tests/OpenCLTests/Runtime.lean`).
   if args == ["--init"] then return (← OpenCLTests.Runtime.initChild)
+  -- Child process of the queue-profiling test (`Tests/OpenCLTests/Profiling.lean`).
+  if args == ["--profile"] then return (← OpenCLTests.Profiling.profileChild)
   let names ← OpenCL.deviceNames
   IO.println s!"OpenCL devices: {names}"
   if names.isEmpty then
@@ -30,4 +63,32 @@ def main (args : List String) : IO UInt32 := do
   let ok₁ ← runGroup "Runtime" OpenCLTests.Runtime.run
   let ok₂ ← runGroup "CLBuffer" OpenCLTests.CLBuffer.run
   let ok₃ ← runGroup "CLBufferMatrix" OpenCLTests.CLBufferMatrix.run
-  return if ok₁ && ok₂ && ok₃ then 0 else 1
+  let ok₄ ← runGroup "Scalar" OpenCLTests.Scalar.run
+  let ok₅ ← runGroup "ScalarOps" OpenCLTests.ScalarOps.run
+  let ok₆ ← runGroup "ScalarAlgebra" OpenCLTests.ScalarAlgebra.run
+  let ok₇ ← runGroup "ScalarComplex" OpenCLTests.ScalarComplex.run
+  let ok₈ ← runGroup "ScalarPhase" OpenCLTests.ScalarPhase.run
+  let ok₉ ← runGroup "ScalarElem" OpenCLTests.ScalarElem.run
+  let ok₁₀ ← runGroup "TensorArrayType" OpenCLTests.TensorArrayType.run
+  let ok₁₁ ← runGroup "TensorTransfer" OpenCLTests.TensorTransfer.run
+  let ok₁₂ ← runGroup "TensorNested" OpenCLTests.TensorNested.run
+  let ok₁₃ ← runGroup "TensorTypeKernels" OpenCLTests.TensorTypeKernels.run
+  let ok₁₄ ← runGroup "TensorTypeInstance" OpenCLTests.TensorTypeInstance.run
+  let ok₁₅ ← runGroup "TensorTypeMatrix" OpenCLTests.TensorTypeMatrix.run
+  let ok₁₆ ← runGroup "TensorTypeCounts" OpenCLTests.TensorTypeCounts.run
+  let ok₁₇ ← runGroup "ReduceSpec" OpenCLTests.ReduceSpec.run
+  let ok₂₉ ← runGroup "OrderedTreeSpec" OpenCLTests.OrderedTreeSpec.run
+  let ok₁₈ ← runGroup "RingElementwise" OpenCLTests.RingElementwise.run
+  let ok₁₉ ← runGroup "RingReduce" OpenCLTests.RingReduce.run
+  let ok₂₀ ← runGroup "RingGemv" OpenCLTests.RingGemv.run
+  let ok₂₁ ← runGroup "RingGemm" OpenCLTests.RingGemm.run
+  let ok₂₂ ← runGroup "RingScatter" OpenCLTests.RingScatter.run
+  let ok₂₃ ← runGroup "RingInstance" OpenCLTests.RingInstance.run
+  let ok₂₄ ← runGroup "RingMatrix" OpenCLTests.RingMatrix.run
+  let ok₂₅ ← runGroup "EndToEnd" OpenCLTests.EndToEnd.run
+  let ok₂₆ ← runGroup "EndToEndMatrix" OpenCLTests.EndToEndMatrix.run
+  let ok₂₇ ← runGroup "Profiling" OpenCLTests.Profiling.run
+  let ok₃₀ ← runGroup "CLTensorMax" OpenCLTests.CLTensorMax.run
+  let ok₃₁ ← runGroup "CLTensorSoftMax" OpenCLTests.CLTensorSoftMax.run
+  let ok₂₈ ← runGroup "Audit" OpenCLTests.Audit.run
+  return if ok₁ && ok₂ && ok₃ && ok₄ && ok₅ && ok₆ && ok₇ && ok₈ && ok₉ && ok₁₀ && ok₁₁ && ok₁₂ && ok₁₃ && ok₁₄ && ok₁₅ && ok₁₆ && ok₁₇ && ok₁₈ && ok₁₉ && ok₂₀ && ok₂₁ && ok₂₂ && ok₂₃ && ok₂₄ && ok₂₅ && ok₂₆ && ok₂₇ && ok₂₈ && ok₂₉ && ok₃₀ && ok₃₁ then 0 else 1

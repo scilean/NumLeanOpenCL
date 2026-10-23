@@ -39,6 +39,10 @@ typedef struct {
     cl_ulong local_mem_size;
     cl_ulong max_mem_alloc_size;
     cl_uint mem_base_addr_align;           // CL_DEVICE_MEM_BASE_ADDR_ALIGN, in bits
+    // Queue profiling (`OpenCL.enableProfiling`, chosen before init): the queue was created with
+    // CL_QUEUE_PROFILING_ENABLE and every launch records an event (`numleanopencl_launch`).
+    int profiling;
+    size_t profiling_timer_resolution;     // CL_DEVICE_PROFILING_TIMER_RESOLUTION, in ns
 } numleanopencl_runtime;
 
 // Runs the initialisation once (`pthread_once`) and returns 1 on success, 0 on failure. The
@@ -117,18 +121,34 @@ typedef struct {
 
 // The one way to launch: under the kernel's mutex (`clSetKernelArg` is not thread-safe on a
 // shared `cl_kernel`) sets all arguments and enqueues an NDRange on the queue, and counts one
-// kernel launch if the enqueue succeeded. `local` may be NULL. Returns the OpenCL error code of
+// kernel launch if the enqueue succeeded. With profiling on (`numleanopencl_runtime.profiling`) the
+// enqueue returns an event, which is appended with the kernel name to a global list under its own
+// mutex; `OpenCL.takeKernelTimes` (`numleanopencl_take_kernel_times`) waits for the events, sums
+// END - START per kernel name, releases them and clears the list. With profiling off there are
+// no events and nothing else changes. Copies and writes are not timed. `local` may be NULL. Returns the OpenCL error code of
 // the first failing call.
 cl_int numleanopencl_launch(numleanopencl_kernel* k, cl_uint nargs, const numleanopencl_arg* args,
                             cl_uint work_dim, const size_t* global, const size_t* local);
+
+// The local size for a launch of `k` that wants `want` work items per work-group: `min(want, the
+// device's maximal work-group size, the kernel's CL_KERNEL_WORK_GROUP_SIZE, the test cap)`, at least 1.
+// Kernels that use it must not depend on the local size for their result (plan rule 5).
+size_t numleanopencl_local_size(numleanopencl_kernel* k, size_t want);
+
+// The test knob `OpenCL.debugSetLocalSizeCap` (`c/numleanopencl_runtime.c`): 0 means no cap. The ring
+// and reduction kernels honour it.
+size_t numleanopencl_local_size_cap(void);
 
 // ---------------------------------------------------------------------------------------------
 // Buffers (plan rule 1): `CLBuffer K` at run time.
 // ---------------------------------------------------------------------------------------------
 
-// The payload of the buffer external object. An empty buffer has `mem == NULL` and `capacity ==
-// 0` (`clCreateBuffer` rejects size 0), so size-0 operations make no OpenCL call and do not
-// initialise OpenCL. Otherwise `count * elem_bytes <= capacity`, and `mem` holds `capacity` bytes.
+// The payload of the buffer external object. An empty buffer made without room has `mem == NULL`
+// and `capacity == 0` (`clCreateBuffer` rejects size 0), so size-0 operations make no OpenCL call
+// and do not initialise OpenCL. An empty buffer may also have capacity (`emptyWithCapacity`, or a
+// buffer popped to empty): `mem != NULL`, `count == 0`, and `push`/`append` fill it in place when
+// it is exclusive. In every case `count * elem_bytes <= capacity`, and `mem` holds `capacity`
+// bytes.
 typedef struct {
     cl_mem mem;
     size_t elem_bytes;  // `n` of `ByteRepr K n`
@@ -185,6 +205,228 @@ cl_int numleanopencl_fill(cl_mem dst, size_t elem_bytes, size_t count, const voi
 // need not outlive the call. Counts `len` bytes up. If the callback cannot be set, waits for the
 // write (one counted host sync) and frees the block.
 cl_int numleanopencl_write_staged(cl_mem mem, size_t offset, const void* src, size_t len);
+
+// Writes a device scalar into a buffer, byte-generic in the element size `eb` (the scalar wrappers
+// in `numleanopencl_scalar.c` give the sizes). The scalar `x` is borrowed: a host `ByteArray` of `eb`
+// bytes (a staged non-blocking write, `eb` bytes up) or a one-element buffer object (a device
+// copy: 0 bytes up, no sync). Neither launches a kernel or syncs. `xs` is owned.
+// * `push_elem`: as `pushPattern`: in place when `xs` is an exclusive buffer object with room
+//   (also an empty one with capacity), else a new buffer of `2 * size + 1` elements.
+// * `set_elem`: element `i` (a borrowed `Nat` below the size) is replaced: in place when `xs` is an
+//   exclusive buffer object, else a copy of `xs` is allocated first (the original is intact).
+lean_obj_res numleanopencl_buffer_push_elem(lean_obj_arg xs, b_lean_obj_arg x, size_t eb);
+lean_obj_res numleanopencl_buffer_set_elem(lean_obj_arg xs, b_lean_obj_arg i, b_lean_obj_arg x, size_t eb);
+
+// `xs` (owned, viewed as `v`, with at least one element) as a buffer object that may be written in
+// place. With `may_reuse` and `xs` an exclusive buffer object: `xs` itself. Otherwise a new buffer
+// with the same elements (a buffer object: a device copy, 1 allocation; a host view: an upload, 1
+// allocation and `count * n` bytes up), and `xs` is released; the original is intact. No sync. On
+// failure returns NULL with `*err` and `*what` (the failing call) set, and `xs` is still owned by
+// the caller. Init must have succeeded.
+lean_obj_res numleanopencl_buffer_unshare(lean_obj_arg xs, const numleanopencl_view* v, int may_reuse,
+                                          cl_int* err, const char** what);
+// The device memory of a buffer object (not a host view).
+cl_mem numleanopencl_buffer_mem(b_lean_obj_arg x);
+
+// ---------------------------------------------------------------------------------------------
+// Layouts (plan rule 8; `c/numleanopencl_layout.c`, kernels in `opencl/layout.cl`).
+// ---------------------------------------------------------------------------------------------
+
+// The maximal rank of a layout kernel; higher ranks loop on the host over the outer axes. Must
+// equal MAX_RANK in `opencl/layout.cl`.
+#define NUMLEANOPENCL_MAX_RANK 4
+// The number of layouts that one descriptor walks together (a source and a destination; `tensorGer`: x, y and A).
+#define NUMLEANOPENCL_MAX_LAYOUTS 3
+// After dropping the axes of extent 1 of a shape with a non-zero element count that fits a
+// `size_t`, at most 63 axes remain (each has extent at least 2).
+#define NUMLEANOPENCL_LAYOUT_AXES 64
+
+// `nlayouts` affine layouts over one shape: element `idx` (a multi-index below `ext`, row-major) of
+// layout `l` is the element `off[l] + Σ idx[d] * str[l][d]` of its buffer.
+typedef struct {
+    size_t nlayouts;
+    size_t rank;
+    size_t total;  // Π ext: the number of indices
+    size_t ext[NUMLEANOPENCL_LAYOUT_AXES];
+    size_t off[NUMLEANOPENCL_MAX_LAYOUTS];
+    size_t str[NUMLEANOPENCL_MAX_LAYOUTS][NUMLEANOPENCL_LAYOUT_AXES];
+} numleanopencl_layout;
+
+// Reads a layout descriptor from Lean (`extents` and each `strides[l]` borrowed `Array USize` of
+// one length, `offs[l]` the offsets) and normalises it: drops the axes of extent 1, then merges
+// adjacent axes `d, d+1` when every layout has `str[d] = str[d+1] * ext[d+1]` (the merged axis has
+// extent `ext[d] * ext[d+1]` and the strides of `d+1`). The set of (index, offset) pairs is
+// unchanged and so is their row-major order. A zero extent gives `total = 0` and rank 0. An
+// internal panic if the arrays disagree in length or the element count overflows.
+void numleanopencl_layout_read(numleanopencl_layout* L, b_lean_obj_arg extents, size_t nlayouts,
+                               const size_t* offs, b_lean_obj_arg const* strides);
+
+// Whether every element of layout `l` is below `count` (no overflow). Always true for `total = 0`.
+int numleanopencl_layout_in_bounds(const numleanopencl_layout* L, size_t l, size_t count);
+
+// A sufficient test that layout `l` of the normalised `L` is injective (`c/numleanopencl_scatter.c`): no
+// stride-0 axis, and with the axes sorted by increasing stride `s_k`, `s_{k+1} > Σ_{j≤k} (e_j - 1)·s_j` (so
+// every axis jumps past everything the smaller axes reach). Overflow counts as not injective.
+int numleanopencl_layout_injective(const numleanopencl_layout* L, size_t l);
+
+// The number of kernel launches for `L`: 0 for `total = 0`, otherwise the product of the extents
+// of the axes beyond the last `NUMLEANOPENCL_MAX_RANK`.
+size_t numleanopencl_layout_launches(const numleanopencl_layout* L);
+
+// `dst[L(1)] := src[L(0)]` for a two-layout descriptor with `total > 0`: launches `copy_layout` of
+// `opencl/layout.cl` (program `-DELEM_BYTES=eb`) once per index of the outer axes (all
+// asynchronous, global size the inner element count, local size NULL). `src` and `dst` may be the
+// same `cl_mem` when the two layouts are disjoint. Returns the OpenCL error code; a build failure is
+// `CL_BUILD_PROGRAM_FAILURE` with the message in `err`.
+cl_int numleanopencl_layout_copy(const numleanopencl_layout* L, size_t eb, cl_mem src, cl_mem dst,
+                                 char* err, size_t errlen);
+
+// Exchanges `data[L(0)]` and `data[L(1)]` for a two-layout descriptor with `total > 0` whose layouts
+// are injective with disjoint ranges: launches `swap_layout` of `opencl/layout.cl` like
+// `numleanopencl_layout_copy`, one pass, no temporary. Returns the OpenCL error code.
+cl_int numleanopencl_layout_swap(const numleanopencl_layout* L, size_t eb, cl_mem data, char* err,
+                                 size_t errlen);
+
+// ---------------------------------------------------------------------------------------------
+// Ring kernels (`c/numleanopencl_ring.c`, kernels in `opencl/ring.cl`; Lean side
+// `NumLeanOpenCL/Data/Ring/`).
+// ---------------------------------------------------------------------------------------------
+
+// The scalar kinds of the ring program: the values of `CLRingScalar.kind` in Lean.
+#define NUMLEANOPENCL_RING_FLOAT32 0u
+#define NUMLEANOPENCL_RING_COMPLEX32 1u
+// The reduction tree (`opencl/reduce.cl`): `log₂` of the lanes per group and of the groups. Must equal
+// `NumLean.OpenCL.Spec.reduceLog2Lanes` / `reduceLog2Groups` and LOG2_LANES / LOG2_GROUPS in reduce.cl.
+#define NUMLEANOPENCL_REDUCE_LOG2_LANES 8
+#define NUMLEANOPENCL_REDUCE_LOG2_GROUPS 6
+// The largest tile size of `opencl/gemm.cl` (`c/numleanopencl_gemm.c`): `TS×TS` work-groups, `TS` halved
+// until the device, the kernel and the test cap allow it. The result does not depend on `TS`.
+#define NUMLEANOPENCL_GEMM_TS 16
+// The most by-value arguments after the layout arguments of a ring kernel.
+#define NUMLEANOPENCL_RING_MAX_EXTRA 12
+// The order-preserving max tree (`opencl/rops.cl`, `c/numleanopencl_rops.c`): `log₂` of the lanes per
+// group and of the groups. Must equal `NumLean.OpenCL.Spec.maxLog2Lanes` / `maxLog2Groups` and
+// LOG2_LANES / LOG2_GROUPS in rops.cl.
+#define NUMLEANOPENCL_ROPS_LOG2_LANES 8
+#define NUMLEANOPENCL_ROPS_LOG2_GROUPS 6
+
+// Layout `l` of `L` (more than `MAX_RANK` axes) copied into a new contiguous buffer `*out` of `L->total`
+// elements of `eb` bytes in row-major order (`copy_layout`, `numleanopencl_layout_launches` launches, 1
+// allocation): exact data movement, so a reduction over the copy reads the same values in the same order.
+// The `copy_layout` program must be built already. Returns the OpenCL error code (`err` for a build
+// failure).
+cl_int numleanopencl_reduce_pack(const numleanopencl_layout* L, size_t l, size_t eb, cl_mem src, cl_mem* out,
+                                 char* err, size_t errlen);
+
+// The program options of `ring.cl` for the scalar kind (those of `scalar.cl`), and its element size in
+// `*eb`. An unknown kind is an internal panic.
+const char* numleanopencl_ring_options(uint32_t kind, size_t* eb);
+
+// Launches the ring kernel `k` once per index of the outer axes of the descriptor `L` (`total > 0`;
+// all asynchronous, global size the inner element count, local size NULL unless capped), with the arguments
+// `(mems[0], off_0, …, mems[nl-1], off_{nl-1}, inner, rank, ext, str_0, …, str_{nl-1}, extra…)`:
+// layout `l` walks the buffer `mems[l]` (offsets and `inner` as `ulong`, `rank` as `uint`, extents and
+// strides as `ulong4`, unused axes extent 1 and stride 0), then `n_extra <=
+// NUMLEANOPENCL_RING_MAX_EXTRA` by-value arguments (e.g. the scalar triple of
+// `numleanopencl_scalar_set_args`). With the test cap `numleanopencl_local_size_cap` set, the local size
+// is `numleanopencl_local_size(k, cap)` and the global size is rounded up to a multiple of it (the
+// kernels skip the work items beyond `total`). Returns the OpenCL error code.
+cl_int numleanopencl_ring_launch(const numleanopencl_layout* L, numleanopencl_kernel* k, const cl_mem* mems,
+                                 const numleanopencl_arg* extra, cl_uint n_extra);
+
+// ---------------------------------------------------------------------------------------------
+// Real reductions (`c/numleanopencl_rops.c`, kernels in `opencl/rops.cl`; Lean side
+// `NumLeanOpenCL/Data/CLTensor/`).
+// ---------------------------------------------------------------------------------------------
+
+// `CLTensor.maxEntryRaw`: the order-preserving max tree over a layout of a `Float32` buffer, as a pending
+// device scalar (2 launches, 2 allocations, 0 syncs). See the definition for the details.
+LEAN_EXPORT lean_obj_res numleanopencl_rops_max(b_lean_obj_arg n, b_lean_obj_arg inst, b_lean_obj_arg dflt,
+                                                b_lean_obj_arg xs, b_lean_obj_arg extents, size_t off,
+                                                b_lean_obj_arg strides);
+
+// `CLTensor.sumExpSubRaw`: the tree sum of `exp (x - m)` over a layout of a `Float32` buffer, with the
+// scalar `m` (host or pending) as an argument of the kernel, as a pending device scalar (2 launches, 2
+// allocations, 0 syncs). See the definition for the details.
+LEAN_EXPORT lean_obj_res numleanopencl_rops_sumexpsub(b_lean_obj_arg n, b_lean_obj_arg inst, b_lean_obj_arg dflt,
+                                                      b_lean_obj_arg m, b_lean_obj_arg xs, b_lean_obj_arg extents,
+                                                      size_t off, b_lean_obj_arg strides);
+
+// `CLTensor.softmaxRaw`: `exp (x - m) / s` element-wise over a layout of a `Float32` buffer, with the scalars
+// `m` and `s` (host or pending) as kernel arguments; in place when `xs` is exclusive (1 launch, 0
+// allocations), otherwise into a copy (1 allocation). See the definition for the details.
+LEAN_EXPORT lean_obj_res numleanopencl_rops_softmax(b_lean_obj_arg n, b_lean_obj_arg inst, b_lean_obj_arg m,
+                                                    b_lean_obj_arg s, lean_obj_arg xs, b_lean_obj_arg extents,
+                                                    size_t off, b_lean_obj_arg strides);
+
+// ---------------------------------------------------------------------------------------------
+// Device scalars (`NumLeanOpenCL/Data/Scalar/Basic.lean`): `CLFloat32`, `CLComplex32` at run time.
+// ---------------------------------------------------------------------------------------------
+
+// A device scalar is a `lean_object*` in one of two states (plan note, "Settled in Phase 2"):
+// * host: a `ByteArray` of the `elem_bytes` bytes of the value (the `ByteRepr` encoding);
+// * pending: the buffer external object with `elem_bytes` per element and count 1.
+// The helpers are byte-generic in the element size, shared by `CLFloat32` (4) and `CLComplex32`
+// (8). Scalars are little-endian in the bytes, as `ByteRepr` writes them on the host.
+
+// A new host scalar holding the `eb` bytes at `bytes`. No OpenCL call, nothing counted.
+lean_obj_res numleanopencl_scalar_host(const void* bytes, size_t eb);
+
+// Whether the (borrowed) scalar is in the host state (`lean_is_sarray`).
+uint8_t numleanopencl_scalar_is_host(b_lean_obj_arg x);
+
+// Copies the `eb` bytes of the (borrowed) scalar to `out`. Host: a copy, nothing counted.
+// Pending: a blocking `clEnqueueReadBuffer`, counted as 1 host sync, `eb` bytes down and 1 scalar
+// transfer; never memoized. Anything else is an internal panic. On an OpenCL error it panics and
+// zeroes `out`.
+void numleanopencl_scalar_read(b_lean_obj_arg x, size_t eb, void* out);
+
+// Element `i` of the (borrowed) buffer `xs` as a scalar. A device buffer: one allocation of `eb`
+// bytes and one `clEnqueueCopyBuffer`, no launch, no sync: a pending scalar. A host view (rule 1):
+// a host scalar with that element's bytes, no OpenCL call. `i` must be below the size (internal
+// panic otherwise).
+lean_obj_res numleanopencl_scalar_of_elem(b_lean_obj_arg xs, b_lean_obj_arg i, size_t eb);
+
+// The three kernel arguments of a scalar operand (plan rule 2: `(T val, __global const T* buf, int
+// on_device)`), set by `numleanopencl_scalar_set_args`. The state must outlive the launch.
+typedef struct {
+    cl_mem mem;
+    cl_int on_device;
+} numleanopencl_scalar_arg;
+
+// The one place that sets a scalar kernel argument triple: `out[0..2]` for the (borrowed) scalar
+// `x` of element size `eb` (at most 16). A host scalar gives `(its bytes by value, NULL, 0)`, 0
+// bytes up; a pending scalar gives `(zeros, its cl_mem, 1)`. Anything else is an internal panic.
+// Every kernel with a scalar argument uses it; `st` and `x` must stay alive until the launch.
+void numleanopencl_scalar_set_args(b_lean_obj_arg x, size_t eb, numleanopencl_scalar_arg* st,
+                                   numleanopencl_arg out[3]);
+
+// The general scalar op (all kernels of `opencl/scalar.cl` take `(int op, __global OUT* out, operand
+// triples…, extra arguments…)`): the kernel `kernel` of the program `options`, the result of
+// element size `eb_out`, the owned operands `a` (element size `eb_a`) and `b` (`NULL` for none;
+// `eb_b`), and `n_extra <= 4` extra by-value arguments after the operands (`extra` points to
+// descriptors that must stay alive during the call). The in-place rule applies to an exclusive
+// operand whose element size is `eb_out`. Operands of different element sizes are fine.
+lean_obj_res numleanopencl_scalar_apply(const char* options, const char* kernel, size_t eb_out, int op,
+                                        lean_obj_arg a, size_t eb_a, lean_obj_arg b, size_t eb_b,
+                                        const numleanopencl_arg* extra, cl_uint n_extra);
+// A scalar op with a pending result (`opencl/scalar.cl`, program options `options`): builds the
+// program through the cache, allocates a one-element result buffer (1 allocation), launches
+// `scalar_unop` / `scalar_binop` with global size 1 and returns the pending scalar: one launch, no
+// sync, 0 bytes up. The operands are owned and released after the enqueue (safe with pending
+// commands). An exclusive pending operand of the result's element size (the first, else the
+// second) is reused: the kernel writes the result into its `cl_mem` and that object is returned,
+// with no allocation; host scalars, shared and persistent objects are never written. Errors panic
+// and return a host scalar of zero bytes.
+lean_obj_res numleanopencl_scalar_unop(size_t eb, const char* options, int op, lean_obj_arg a);
+lean_obj_res numleanopencl_scalar_binop(size_t eb, const char* options, int op, lean_obj_arg a,
+                                        lean_obj_arg b);
+
+// `m` copies of the (borrowed) scalar `x` of element size `eb` as a device buffer (`opencl/fill.cl`):
+// 1 allocation and 1 launch, no sync. A host `x` is the by-value pattern (0 bytes up); a pending `x`
+// is the device pattern (its `cl_mem`; no sync, no upload). `m = 0`: an empty buffer object, no
+// OpenCL call.
+lean_obj_res numleanopencl_scalar_replicate(b_lean_obj_arg m, b_lean_obj_arg x, size_t eb);
 
 // ---------------------------------------------------------------------------------------------
 // Counters (plan rule 9). Process-wide, atomic, relaxed.

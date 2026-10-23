@@ -51,15 +51,17 @@ target libNumLeanOpenCLNative pkg : Dynlib := do
     if e.path.extension == some "c" then some e.path else none
   let incl := #["-I", (← getLeanIncludeDir).toString, "-I", (pkg.dir / "c").toString]
   let flags := #["-fPIC", "-O2", "-ffp-contract=off"]
+  -- every C file includes the header, which Lake does not trace: an edit of a struct there must
+  -- rebuild all objects
+  let header := TextFilePath.mk (pkg.dir / "c" / "numleanopencl.h")
+  let withHeader := do return (← getLeanTrace).mix (← computeTrace header)
   let objJobs ← cFiles.mapM fun cFile => do
     let srcJob ← inputFile cFile true
     let oFile := (pkg.buildDir / "c" / cFile.fileName.get!).withExtension "o"
-    buildO oFile srcJob incl flags "cc" getLeanTrace
+    buildO oFile srcJob incl flags "cc" withHeader
   let embedded ← openclSources.fetch
-  -- the generated file includes the header, which Lake does not trace
-  let header := TextFilePath.mk (pkg.dir / "c" / "numleanopencl.h")
   let embeddedO ← buildO (pkg.buildDir / "c" / "numleanopencl_sources.o") embedded incl flags "cc"
-    (do return (← getLeanTrace).mix (← computeTrace header))
+    withHeader
   buildSharedLib "NumLeanOpenCLNative" (pkg.sharedLibDir / nameToSharedLib "NumLeanOpenCLNative")
     (objJobs.push embeddedO) #[] #["-lOpenCL"] #[] "cc" getLeanTrace
 
@@ -79,6 +81,13 @@ lean_lib NumLeanOpenCL.Data.CLBuffer where
   precompileModules := true
   moreLinkLibs := #[libNumLeanOpenCLNative]
 
+/-- Device scalars `CLFloat32`/`CLComplex32`, the `OpenCLType` class and the `CL` gadget: externs,
+precompiled like `NumLeanOpenCL.Data.CLBuffer`. -/
+lean_lib NumLeanOpenCL.Data.Scalar where
+  globs := #[.andSubmodules `NumLeanOpenCL.Data.Scalar]
+  precompileModules := true
+  moreLinkLibs := #[libNumLeanOpenCLNative]
+
 /-- The test modules. Not `Tests.*`: NumLean has `Tests` libraries, which capture that prefix. -/
 lean_lib OpenCLTests where
   srcDir := "Tests"
@@ -86,5 +95,20 @@ lean_lib OpenCLTests where
 @[test_driver]
 lean_exe tests where
   root := `Tests
+  moreLinkLibs := #[libNumLeanOpenCLNative]
+  moreLinkArgs := numLeanNativeLinkArgs
+
+/-- The power-iteration example (`Examples/PowerIteration.lean`): `lake exe powerIteration [n iterations
+interval]`. `Examples.*` collides with no other package. -/
+lean_exe powerIteration where
+  root := `Examples.PowerIteration
+  moreLinkLibs := #[libNumLeanOpenCLNative]
+  moreLinkArgs := numLeanNativeLinkArgs
+
+/-- The benchmark (`Benchmarks/OpenCLBenchmark.lean`): `lake exe openclBenchmark [--quick]`. NumLean's own
+benchmark executables also have `Benchmarks.*` roots, but they are executables, not libraries, so the
+module path `Benchmarks.OpenCLBenchmark` resolves into this package. -/
+lean_exe openclBenchmark where
+  root := `Benchmarks.OpenCLBenchmark
   moreLinkLibs := #[libNumLeanOpenCLNative]
   moreLinkArgs := numLeanNativeLinkArgs
