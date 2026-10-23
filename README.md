@@ -53,8 +53,22 @@ The C runtime counts kernel launches, syncs, bytes up and down and allocations
   and touch no device memory. The `gather` table is uploaded per call.
 - `View.extract` (NumLean's own path) and `ofFn` are still per-element device paths: no sync or host
   traffic, but one allocation and one device copy per element.
-- The ring operations (`+`, `•`, ...) still run through NumLean's generic per-element instances until
-  Phase 5 adds kernels.
+- The ring operations run as kernels: `instTensorRingOpsCLBuffer` and `instTensorScatterAddOpsCLBuffer`
+  make `tensorSum`, `tensorAxpy`, `tensorAxpySelf`, `tensorScal`, `tensorDot`, `tensorMul`, `tensorGemv`,
+  `tensorGer`, `tensorGemm` and `tensorScatterAdd` on `(CL Float32)^[I]` and `(CL Complex32)^[I]` one or two
+  launches each (so `+`, `•` and `Axpy.axpy` too), layout-aware (offsets, strides, transposes, broadcasts) and in
+  place when the output is exclusive.
+  - **Scalar arguments are dual device scalars.** `alpha`/`beta` are passed by value when host (`tensorScal 2 x`
+    uploads nothing) and read from device memory when pending, so `tensorScal (tensorSum x) y` has no sync before
+    the final readback. `tensorSum`/`tensorDot` return a pending scalar.
+  - **Reductions use a fixed tree** (256 lanes × 64 groups, then halving), defined once in
+    `NumLeanOpenCL.Spec` and independent of the work-group size, so repeated runs give identical bits. The sums
+    are therefore not NumLean's sequential order; they agree within the tolerances in the plan note (GEMM, GER,
+    the elementwise operations, scatter-add and short GEMV rows have NumLean's order and match it bit for bit on
+    the test device). `tensorScatterAdd` uses no atomics (host-built CSR for non-injective destinations).
+  - Still per-element device paths: `ofFn`/`Tensor.ofFn` and `View.extract`.
+  - There is no `LawfulTensorRingOps` instance: float sums are not the exact ones. The wrappers have host-image
+    laws instead (`CLScalar.toHost_*`). Details: "Phase 5 closing summary" in the plan note.
 
 ## Limitations
 

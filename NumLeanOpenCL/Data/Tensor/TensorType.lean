@@ -15,7 +15,7 @@ public import NumLean.Data.ArrayType.TensorType
 NumLean's generic `instTensorType : TensorType Ks` for every `ArrayType Ks K` already resolves on
 `CLBuffer K` (Phase 3). It runs through `ArrayType.uget`/`uset`, i.e. one device-side copy per
 element. This instance is declared later at the same (default) priority, so it is tried first; the
-test `OpenCLTests.TensorTypeKernels` checks that it is the one selected.
+test `OpenCLTests.TensorTypeInstance` checks that it is the one selected.
 
 The logical body of each wrapper below is NumLean's generic definition at `Ks := CLBuffer K`
 (`ArrayType.copySlice`, …), so the laws are NumLean's (`Tensor.toVector_ofVector`,

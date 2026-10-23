@@ -121,3 +121,42 @@ class TensorType (Ks : Type) ... where
 (with the generic instance using `layoutGatherImpl` and a kernel backend one launch), or by writing
 `extract` as `copySlice` of the view into a fresh uninitialised destination of `nJ * nX` elements with
 the identity layout, so that every backend's `copySlice` is used.
+
+## `TensorRingOps` has no lawful instance for floating point
+
+**Awkward.** `LawfulTensorRingOps` states exact-arithmetic laws (sums equal the `Finset` sum, `tensorDot` is
+sesquilinear, ...). On `Float32`/`Complex32` they are false, and a kernel reduction must use a fixed tree that is
+not the sequential left fold of the generic `ArrayType` definition, so the backend has no `Lawful` instance
+(`ai/notes/opencl_backend_plan.md`, Phase 5 closing summary). Generic code that needs `[LawfulTensorRingOps]`
+cannot be used on `CLBuffer`.
+
+**Local workaround.** The wrappers carry host-image laws (`CLScalar.toHost_tensorSum`, ...) and the tree is
+proved equal to the sum over an `AddCommMonoid` (`treeReduce_eq_sum`).
+
+**Suggested API.** A reduction-order parameter in the spec, e.g. a class `ReductionOrder Ks` with a fold-like
+`reduce : (Fin n → K) → K` that `tensorSum`/`tensorDot`/`tensorGemv` are specified by, and `Lawful…` stated
+for an exact `K` only through `reduce = ∑`.
+
+## The class methods do not elaborate at a concrete storage without binders
+
+**Awkward.** `TensorRingOps.tensorAxpy (Ks := CLBuffer Float32) …` and the other methods, written at a concrete
+storage, do not elaborate reliably without the instance binders `[RingOps K] [Star K] …` being in scope; tests
+call them through helper functions with class binders (`OpenCLTests.RingInstance.via*`) to force the instance.
+
+**Local workaround.** Call through `[TensorRingOps Ks K]` binders (the `via*` helpers).
+
+**Suggested API.** Make the storage and scalar arguments of the `TensorRingOps` methods explicit-or-named so
+that `TensorRingOps.tensorAxpy (Ks := Ks) (K := K)` elaborates, or export one `Ks`-explicit abbreviation per
+method.
+
+## `tensorScatterAdd` is layout-based, not `LookupMap`-based
+
+**Awkward.** `TensorScatterAddOps.tensorScatterAdd` takes affine layouts `srcMap`, `dstMap` and the destination
+may be non-injective. A scatter-add through an arbitrary index table (`LookupMap`, as `copyGather` has) is
+missing, and the backend cannot build a CSR from a table.
+
+**Local workaround.** The CSR by destination is built on the host from the destination layout; a table-based
+scatter would need the table API below.
+
+**Suggested API.** `TensorScatterAddOps.tensorScatterAddTable` with a `LookupMap` destination table, specified
+by the same ordered fold as `Vector.tensorScatterAdd`.

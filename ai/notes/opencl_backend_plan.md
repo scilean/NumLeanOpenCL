@@ -61,8 +61,12 @@ added later).
     summary"). State after Phase 4 (2026-10-23): the data-movement kernels `opencl/layout.cl`
     (`copy_layout`, `swap_layout`, `gather_blocks`), `CLBuffer.copySlice`/`copySliceSelf`/`swapSliceSelf`/
     `copyGather` and `instTensorTypeCLBuffer`, so slicing, `set`, `fill` and `gather` on `(CL K)^[I]`
-    run as kernels (see "Phase 4 closing summary"). No kernels for the ring operations yet: the tensor
-    algebra (`+`, `•`, ...) still runs through NumLean's generic per-element instances.
+    run as kernels (see "Phase 4 closing summary"). State after Phase 5 (2026-10-23): the nine
+    `TensorRingOps` operations and `tensorScatterAdd` run as kernels on `(CL K)^[I]` for `Float32` and
+    `Complex32` (`opencl/ring.cl`, `reduce.cl`, `gemv.cl`, `gemm.cl`, `scatter.cl`;
+    `NumLeanOpenCL/Data/Ring/`, `NumLeanOpenCL/Spec/`), selected by `instTensorRingOpsCLBuffer` and
+    `instTensorScatterAddOpsCLBuffer`, so the tensor algebra (`+`, `•`, `Axpy.axpy`, ...) is one launch per
+    call (see "Phase 5 closing summary"). `ofFn` and `View.extract` are still per-element paths.
   - `lake-manifest.json` lists NumLean's packages (inherited). `.lake/packages` is a hard-linked
     copy of NumLean's, so Mathlib is prebuilt.
 - Modules use the module system (`module`, `public import`, `public section`) like NumLean.
@@ -1855,7 +1859,7 @@ one call with the `LookupMap` passed as its `table : USizeArray` (proofs erased,
   instance is the build-time `run_cmd` of `TensorTypeInstance.lean` (head constant of the synthesised
   instance, plus a control on `Buffer`); copy it for `TensorRingOps`/`TensorScatterAddOps`. Exact-counter
   equalities and run-twice determinism comparisons are the test pattern of `TensorTypeKernels`/`TensorTypeMatrix`.
-- **Open doc slip (non-blocking):** the module doc of `NumLeanOpenCL/Data/Tensor/TensorType.lean` names
+- **Doc slip (fixed in phase-5/s14):** the module doc of `NumLeanOpenCL/Data/Tensor/TensorType.lean` names
   `OpenCLTests.TensorTypeKernels` as the selection test; it is `OpenCLTests.TensorTypeInstance`. Fix it with
   the next change to that file.
 
@@ -1868,7 +1872,7 @@ overrides; the audit covers `NumLeanOpenCL.Data.CLBuffer` and `NumLeanOpenCL.Dat
 checks of `TensorTypeCounts` show 0 syncs and no per-element transfers for slicing, `gather`, `Reshape`
 and `View.extract`. `lake build NumLeanOpenCL tests` and `lake test` are green without new warnings.
 
-## Phase 5: `TensorRingOps` and `TensorScatterAddOps` kernels
+## Phase 5: `TensorRingOps` and `TensorScatterAddOps` kernels [done]
 
 - Kernels for `tensorSum`, `tensorAxpy`, `tensorAxpySelf`, `tensorScal`, `tensorDot` (sesquilinear,
   `star` on the left as in NumLean), `tensorMul`, `tensorGemv`, `tensorGer` and `tensorGemm`.
@@ -2572,6 +2576,108 @@ count), for `Float32` and `Complex32`. For development, `NUMLEAN_TEST_ONLY=RingM
   the readback, which is exactly 1 sync and `n·e` bytes down.
 - **Run time** (local device, `lake test`): the group takes about 60–95 s (the host references dominate: the
   1000×1000 and 10^6 spec evaluations, 256³ host GEMMs), the whole suite a few minutes more.
+
+#### Phase 5 closing summary (2026-10-23)
+
+**API as built** (namespace `NumLean`, `CLScalar.*` for the wrappers; C in `c/numleanopencl_ring.c`,
+`_gemm.c`, `_scatter.c`; each wrapper is `@[expose, implemented_by]` a safe `…Impl` over a `…Buf` over an
+`@[extern] unsafe …Raw`):
+
+| module | wrapper | extern / kernel | logical body | laws |
+|---|---|---|---|---|
+| `Ring/Basic` | class `CLRingScalar K KCL` (dual scalar arguments) | none | none | data laws `toHost_add`, `toHost_star`, … |
+| `Ring/Elementwise` | `tensorScal`, `tensorAxpy` | `numleanopencl_ring_scal`/`_axpy`; `ring_scal`, `ring_axpy` | `ArrayType.*` | `toHost_*`, `toVector_*`, `size_*Buf` |
+| `Ring/Elementwise` | `tensorAxpySelf`, `tensorMul` | `…_axpy_self`/`_mul`; `ring_axpy_self`, `ring_mul` | `ArrayType.*` | same |
+| `Ring/Elementwise` | `tensorGer` | `…_ger`; `ring_ger` (3 layouts) | `ArrayType.tensorGer` | same |
+| `Ring/Reduce` | `tensorSum`, `tensorDot` | `…_sum`/`_dot`; `reduce_sum_stage1`, `reduce_dot_stage1`, `reduce_stage2` | `OpenCL.Spec.tensorSum`/`tensorDot` | `toHost_tensorSum`/`tensorDot` |
+| `Ring/Gemv` | `tensorGemv` | `…_gemv`; `gemv_short`, `gemv_long` | `OpenCL.Spec.tensorGemv` | `toHost_tensorGemv`, `Spec.tensorGemv_eq_of_lt` |
+| `Ring/Gemm` | `tensorGemm` | `…_gemm`; `gemm_tiled` | `ArrayType.tensorGemm` | `toVector_tensorGemm`, `toHost_tensorGemm` |
+| `Ring/Scatter` | `tensorScatterAdd` | `…_scatter_add`; `scatter_injective`, `scatter_csr` | `ArrayType.tensorScatterAdd` | `toVector_tensorScatterAdd`, `toHost_tensorScatterAdd` |
+| `Ring/Instances` | `instTensorRingOpsCLBuffer`, `instTensorScatterAddOpsCLBuffer` | none | the wrappers | no `LawfulTensorRingOps` instance |
+| `Spec/Reduce`, `ReduceSum`, `Gemv` | `treeReduce`, `treeSum`, `Spec.tensorSum`/`tensorDot`/`tensorGemv` | none | | tree laws, `treeReduce_eq_sum`, order lemmas ((a), (k)) |
+| `Ring/Laws`, `LawsReduce` | | | | host-image laws and examples ((j), (k)) |
+
+**What each operation counts** (exact in the tests; operands on the device; all 0 syncs, 0 bytes down, 0 scalar
+transfers; `L` = launches, 1 for at most 4 axes after merging, else the product of the outer extents; an empty
+output shape costs nothing):
+
+| operation | launches | allocations | bytes up |
+|---|---|---|---|
+| `scal`, `axpy`, `axpySelf`, `mul`, `ger`, exclusive output | `L` | 0 | 0 |
+| same, shared output (original intact) / host-view output | `L` | 1 / 1 | 0 / output bytes |
+| same, host-view `x`/`y` | `L` | +1 each | their bytes |
+| `sum`, `dot` | 2 | 2 (partials, result) | 0 |
+| `gemv`, exclusive `y` | 1 | 0 | 0 |
+| `gemm`, exclusive `C` | 1 | 0 | 0 |
+| `gemm`/`gemv` with a packed operand (a group with several axes) | + the copy's launches | +1 per packed operand | 0 |
+| `scatterAdd`, injective destination (fast path) | `L` | 0 | 0 |
+| `scatterAdd`, CSR path | 1 | 3 | `8·(2·ndest + 1 + N)` |
+
+A pending scalar argument adds nothing; a host scalar argument is passed by value, so `tensorScal 2 x` uploads 0
+bytes. `tensorScal (tensorSum x) y` is 3 launches, 2 allocations, 0 syncs and 0 bytes up before the readback.
+
+**Kernel design.**
+- *Elementwise* (`ring.cl`): one work item per element, global size = element count, offsets from
+  `layout_offsets`/`layout_offsets3` over the normalised descriptor of Phase 4; no dependence on the local size.
+- *Reductions*: the two-stage tree with virtual lanes (below), 64 groups of 256 lanes plus one stage-2 group.
+- *GEMV* (`gemv.cl`): rows of fewer than `gemvTreeMinCols = 128` columns run one work item per row with the
+  sequential fold (`gemv_short`, bit-identical to NumLean's GEMV); longer rows run one work-group per row with
+  the tree (`gemv_long`). Lean passes `gemvLog2Lanes c` so the kernel cannot disagree with the logical body.
+- *GEMM* (`gemm.cl`): `TS×TS` work-groups (`TS` the largest power of two ≤ 16 the device allows), one
+  accumulator per work item, tiles of `A` and `B` in local memory, `k` added in increasing order only below `K`
+  (so the bits do not depend on `TS`); written as `alpha*acc + beta*C`. Operands are packed with
+  `numleanopencl_layout_copy` when a group keeps several axes; `C` is copied back.
+- *Scatter-add* (`scatter.cl`): if the destination layout is provably injective (a sufficient test on the
+  sorted strides) one elementwise launch; else a host-built CSR by destination (counting sort, stable in source
+  order; arrays `dests`, `starts`, `offs`), uploaded per call, then one work item per touched destination
+  running `acc = dst[d]; acc = acc + src[off]` in order. No atomics.
+- Common: `FP_CONTRACT OFF`, no fast-math, no atomics; outputs through `numleanopencl_buffer_unshare`.
+
+**The reduction tree (exit criterion; full definition in (a)).** `lanes P = L·G` with `L = 2^reduceLog2Lanes =
+256` and `G = 2^reduceLog2Groups = 64`, so `P = 16384`. Lane `p = g·L + l` sums `0 + f p + f (p+P) + …` in
+increasing order (`laneSum`); a group is `halvingTree 8` of its lanes (`buf[i] = buf[i] + buf[i+s]`,
+`s = 128 … 1`); the result is `halvingTree 6` of the 64 group sums: `treeReduce 8 6 N f`. Kernel mapping: stage 1
+= `G` work-groups, work item `l` runs the virtual lanes `l, l+S, …`; stage 2 = one group over the partials.
+It is proved to be a permutation and reassociation of the sum (`treeReduce_eq_sum`), reduces to the
+sequential fold with one lane and one group (`treeReduce_zero_zero`), and the GEMV long rows use the same tree
+over `c` columns.
+
+**Tolerances (failing tests).** 2 ulp per component against the logical body for every operation (`scatterAdd`
+bit for bit). Sanity against NumLean's sequential host results: `sum`/`dot`: `|gpu − seq| ≤ 2·γ(N+2)·W +
+(N+2)·2^-126`; `gemv` long rows: `2·γ(c+4)·(|α|W_i + |β||y_i|) + (c+4)(1+|α|)2^-126`; short GEMV rows,
+`axpy`, `scal`, `mul`, `ger`, `axpySelf`, `gemm` and `scatterAdd` are NumLean's order, so they are bit-identical.
+Observed worst relative differences: 4·10⁻⁵ (sum 10⁶), 1.5·10⁻⁴ (complex dot 10⁶), 5.2·10⁻⁴ (GEMV 1×10⁶), each
+at about 0.127 of the bound.
+
+**Bitwise report on the Iris Xe.** Phase matrix (`RingMatrix`): 1288 comparisons with the logical body, 0 with a
+bitwise mismatch, max 0 ulp. Per-step reports: 189 (elementwise), 46 (reductions), 168 (GEMV), 36 (GER), 96
+(GEMM), 116 (scatter): all bit-identical. Determinism: 10 runs identical everywhere; `sum`, `dot`, `gemv`,
+`gemm` also identical under local-size caps 256, 64, 32, 1.
+
+**Timings.** `Float32`: `tensorSum` + readback at 10⁶ 1.9 ms, `tensorDot` 2.2 ms; GEMM at 1024³ 86.9 ms,
+**24.7 GFLOP/s** (tile 16, no register blocking) against 7.65 s (0.28 GFLOP/s) for the host GEMM, about 90×;
+scatter CSR host construction at 10⁶ into one destination 20–25 ms (36–38 ms per call), the injective fast
+path 0.13 ms. The GEMV threshold measurement is in (e).
+
+**Findings.**
+- **`LookupMap` vs `Layout`.** The phase text planned the inverse map from a `LookupMap` table; NumLean's
+  `TensorScatterAddOps.tensorScatterAdd` takes affine layouts, and the destination layout may be non-injective.
+  The CSR is built from the destination layout, and the fast path needs only an injectivity test (h).
+- **No lawful float instance.** `LawfulTensorRingOps` would need the exact-sum laws, which float rounding
+  and the tree order break, so no such instance is declared; the wrappers carry host-image laws
+  (`toHost_*`) and order lemmas instead, and nothing states a law about floating-point arithmetic.
+- A lake detail: the header `numleanopencl.h` must be in the trace of every native object (`lakefile.lean`),
+  or changing `MAX_LAYOUTS` leaves stale objects.
+- Elementwise and reduction wrappers take the class path with the dictionary erased; the generated C is one
+  extern call (i).
+
+**Exit-criterion check.** All nine ring operations and `tensorScatterAdd` run as kernels (counters of
+`RingMatrix`/`RingInstance` show 1 or 2 launches, no per-element path); the reduction tree is recorded above and
+in (a); the laws are proved (the grep of `NumLeanOpenCL`, `Tests` and `Tests.lean` for the forbidden proof-escape
+patterns finds nothing; the build-time audit covers `NumLeanOpenCL.Data.CLBuffer`,
+`.Scalar`, `.Tensor`, `NumLeanOpenCL.Data.Ring` and `NumLeanOpenCL.Spec` and finds only `propext`,
+`Classical.choice`, `Quot.sound`); determinism checks and tests are green; `lake build NumLeanOpenCL tests` and
+`lake test` pass without new warnings.
 
 ## Phase 6: End to end, benchmarks, documentation
 
