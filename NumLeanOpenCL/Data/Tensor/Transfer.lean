@@ -30,7 +30,7 @@ namespace Tensor
 section Generic
 
 variable {X XCL I K KCL : Type} {n nX nI : Nat} [ByteRepr K n] [NeZero n] [OpenCLType K KCL]
-  [CLScalar K KCL] [HasDefaultFlatRepr X (Buffer K)] [HasFlatRepr X (Buffer K) nX]
+  [CLScalar K (CL K)] [HasDefaultFlatRepr X (Buffer K)] [HasFlatRepr X (Buffer K) nX]
   [HasDefaultFlatRepr XCL (CLBuffer K)] [HasFlatRepr XCL (CLBuffer K) nX] [IndexType I nI]
 
 /-- The tensor on the host: one download of the whole storage (1 sync, the bytes down; nothing for
@@ -85,11 +85,11 @@ end Generic
 section Scalar
 
 variable {I K KCL : Type} {n nI : Nat} [ByteRepr K n] [NeZero n] [OpenCLType K KCL]
-  [CLScalar K KCL] [HasDefaultFlatRepr K (Buffer K)] [HasDefaultFlatRepr KCL (CLBuffer K)]
+  [CLScalar K (CL K)] [HasDefaultFlatRepr K (Buffer K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)]
   [IndexType I nI]
 
 /-- For scalar elements, `x[i]` on the host is the host value of the device scalar `x[i]`. -/
-theorem getElem_toHost (x : Tensor KCL I) (i : I) :
+theorem getElem_toHost (x : Tensor (CL K) I) (i : I) :
     (toHost (X := K) x)[i] = OpenCLType.toHost x[i] := by
   have e : ∀ (y : Tensor K I), y[i] = y.getComp i 0 (by omega) := fun _ => rfl
   have e' : x[i] = x.getComp i 0 (by omega) := rfl
@@ -97,8 +97,8 @@ theorem getElem_toHost (x : Tensor KCL I) (i : I) :
 
 /-- For scalar elements, `x[i]` on the device is the device scalar of the host value `x[i]`. -/
 theorem getElem_ofHost (x : Tensor K I) (i : I) :
-    (ofHost (XCL := KCL) x)[i] = OpenCLType.toDevice x[i] := by
-  have e : ∀ (y : Tensor KCL I), y[i] = y.getComp i 0 (by omega) := fun _ => rfl
+    (ofHost (XCL := CL K) x)[i] = OpenCLType.toDevice x[i] := by
+  have e : ∀ (y : Tensor (CL K) I), y[i] = y.getComp i 0 (by omega) := fun _ => rfl
   have e' : x[i] = x.getComp i 0 (by omega) := rfl
   rw [e, e', getComp_ofHost]
 
@@ -113,7 +113,7 @@ section Instance
 have an `OpenCLType`). The hypothesis `OpenCLType X XCL` only determines the device element type `XCL`
 for instance search (it is an `outParam` of that class); it is not used. -/
 instance {X XCL I K KCL : Type} {n nX nI : Nat} [ByteRepr K n] [NeZero n] [OpenCLType K KCL]
-    [CLScalar K KCL] [OpenCLType X XCL] [HasDefaultFlatRepr X (Buffer K)]
+    [CLScalar K (CL K)] [OpenCLType X XCL] [HasDefaultFlatRepr X (Buffer K)]
     [HasFlatRepr X (Buffer K) nX] [HasDefaultFlatRepr XCL (CLBuffer K)]
     [HasFlatRepr XCL (CLBuffer K) nX] [IndexType I nI] :
     OpenCLType (Tensor X I) (Tensor XCL I) where

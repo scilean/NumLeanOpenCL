@@ -10,7 +10,7 @@ Plan rule 3: the storage of a GPU tensor is chosen by its element type. `HasDefa
 (CLBuffer K)` and `ArrayType (CLBuffer K) (CL K)` make `(CL K)^[I]` a `Tensor` stored in a device
 buffer, and element access `x[i]` a device scalar made by a device-side copy (no sync).
 
-`CLScalar K KCL` says that `KCL` is the device scalar of `K` and the element type of `CLBuffer K`.
+`CLScalar K (CL K)` says that `CL K` is the device scalar of `K` and the element type of `CLBuffer K`.
 It carries the four operations between a device buffer and a device scalar that are not
 byte-generic (a device scalar is a host `ByteArray` or a one-element `CLBuffer K` at run time, so
 they are per scalar type in C), with their laws against `Buffer`:
@@ -34,27 +34,27 @@ public section
 
 namespace NumLean
 
-/-- `KCL` is the device scalar of `K` and the element type of `CLBuffer K`: the operations between
+/-- `CL K` is the device scalar of `K` and the element type of `CLBuffer K`: the operations between
 a device buffer and a device scalar, with their laws against `Buffer` and `OpenCLType`. At run time
-a `KCL` is a host `ByteArray` of one element or a one-element `CLBuffer K`; the operations are
+a `CL K` is a host `ByteArray` of one element or a one-element `CLBuffer K`; the operations are
 externs per scalar type. No laws about arithmetic. -/
 class CLScalar (K : Type) {n : Nat} [ByteRepr K n] [NeZero n] (KCL : outParam Type)
     [OpenCLType K KCL] where
   /-- Element `i` as a device scalar, by a device-side copy (no sync). -/
-  ofElem (xs : CLBuffer K) (i : Nat) (h : i < xs.size) : KCL
+  ofElem (xs : CLBuffer K) (i : Nat) (h : i < xs.size) : CL K
   ofElem_eq (xs : CLBuffer K) (i : Nat) (h : i < xs.size) :
     ofElem xs i h = OpenCLType.toDevice (xs.toBuffer.get i (by simpa using h))
   /-- `xs` with element `i` replaced by `x`; in place when `xs` is exclusive. -/
-  setElem (xs : CLBuffer K) (i : Nat) (x : KCL) (h : i < xs.size) : CLBuffer K
-  toBuffer_setElem (xs : CLBuffer K) (i : Nat) (x : KCL) (h : i < xs.size) :
+  setElem (xs : CLBuffer K) (i : Nat) (x : CL K) (h : i < xs.size) : CLBuffer K
+  toBuffer_setElem (xs : CLBuffer K) (i : Nat) (x : CL K) (h : i < xs.size) :
     (setElem xs i x h).toBuffer = xs.toBuffer.set i (OpenCLType.toHost x) (by simpa using h)
   /-- `xs` with `x` appended; in place when `xs` is exclusive with room. -/
-  pushElem (xs : CLBuffer K) (x : KCL) : CLBuffer K
-  toBuffer_pushElem (xs : CLBuffer K) (x : KCL) :
+  pushElem (xs : CLBuffer K) (x : CL K) : CLBuffer K
+  toBuffer_pushElem (xs : CLBuffer K) (x : CL K) :
     (pushElem xs x).toBuffer = xs.toBuffer.push (OpenCLType.toHost x)
   /-- `m` copies of `x`, by one fill kernel (no sync, no upload). -/
-  replicate (m : Nat) (x : KCL) : CLBuffer K
-  toBuffer_replicate (m : Nat) (x : KCL) :
+  replicate (m : Nat) (x : CL K) : CLBuffer K
+  toBuffer_replicate (m : Nat) (x : CL K) :
     (replicate m x).toBuffer = Buffer.replicate m (OpenCLType.toHost x)
 
 attribute [simp] CLScalar.toBuffer_setElem CLScalar.toBuffer_pushElem CLScalar.toBuffer_replicate
@@ -88,17 +88,17 @@ attribute [simp] CLScalar.toBuffer_setElem CLScalar.toBuffer_pushElem CLScalar.t
 namespace CLScalar
 
 variable {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] {KCL : Type} [OpenCLType K KCL]
-  [CLScalar K KCL]
+  [CLScalar K (CL K)]
 
-@[simp] theorem size_setElem (xs : CLBuffer K) (i : Nat) (x : KCL) (h : i < xs.size) :
+@[simp] theorem size_setElem (xs : CLBuffer K) (i : Nat) (x : CL K) (h : i < xs.size) :
     (setElem xs i x h).size = xs.size := by
   rw [← CLBuffer.size_toBuffer, toBuffer_setElem]; simp
 
-@[simp] theorem size_pushElem (xs : CLBuffer K) (x : KCL) :
+@[simp] theorem size_pushElem (xs : CLBuffer K) (x : CL K) :
     (pushElem xs x).size = xs.size + 1 := by
   rw [← CLBuffer.size_toBuffer, toBuffer_pushElem]; simp
 
-@[simp] theorem size_replicate (m : Nat) (x : KCL) : (replicate (K := K) m x).size = m := by
+@[simp] theorem size_replicate (m : Nat) (x : CL K) : (replicate (K := K) m x).size = m := by
   rw [← CLBuffer.size_toBuffer, toBuffer_replicate]; simp
 
 end CLScalar
@@ -109,14 +109,14 @@ variable {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] {KCL : Type} [OpenCLType
 
 /-- The loop of `ofFnImpl`: pushes `f i, …, f (m - 1)` onto `xs`. `xs` is threaded through, so it
 stays exclusive and every push is in place. -/
-@[specialize] unsafe def ofFnLoop [CLScalar K KCL] {m : Nat} (f : Fin m → KCL) (i : Nat)
+@[specialize] unsafe def ofFnLoop [CLScalar K (CL K)] {m : Nat} (f : Fin m → CL K) (i : Nat)
     (xs : CLBuffer K) : CLBuffer K :=
   if h : i < m then ofFnLoop f (i + 1) (pushElem xs (f ⟨i, h⟩)) else xs
 
 /-- Run-time body of `ofFn`: an empty buffer with room for `m` elements, then one `pushElem` per
 element. Not inlined, so that `emptyWithCapacity m` is never a closed term (a persistent object is
 never exclusive, and each push would copy). -/
-@[noinline, specialize] unsafe def ofFnImpl [CLScalar K KCL] (m : Nat) (f : Fin m → KCL) :
+@[noinline, specialize] unsafe def ofFnImpl [CLScalar K (CL K)] (m : Nat) (f : Fin m → CL K) :
     CLBuffer K :=
   ofFnLoop f 0 (CLBuffer.emptyWithCapacity m)
 
@@ -126,30 +126,30 @@ then per element one staged write of `n` bytes (a host scalar) or one device cop
 scalar), and 0 syncs. Correct but slow: `m` enqueued commands for `m` elements. The fast path from
 host data is `Tensor.ofHost` (one bulk upload). -/
 @[implemented_by ofFnImpl]
-def ofFn [CLScalar K KCL] (m : Nat) (f : Fin m → KCL) : CLBuffer K :=
+def ofFn [CLScalar K (CL K)] (m : Nat) (f : Fin m → CL K) : CLBuffer K :=
   CLBuffer.ofBuffer (Buffer.ofFn m fun i => OpenCLType.toHost (f i))
 
 /-- The inner loop of `ofFnBlocksImpl`: pushes `g a j` for `j = j₀, …, w - 1`. -/
-@[specialize] unsafe def ofFnBlocksInner [CLScalar K KCL] {α : Type} {w : Nat}
-    (g : α → Fin w → KCL) (a : α) (j : Nat) (xs : CLBuffer K) : CLBuffer K :=
+@[specialize] unsafe def ofFnBlocksInner [CLScalar K (CL K)] {α : Type} {w : Nat}
+    (g : α → Fin w → CL K) (a : α) (j : Nat) (xs : CLBuffer K) : CLBuffer K :=
   if h : j < w then ofFnBlocksInner g a (j + 1) (pushElem xs (g a ⟨j, h⟩)) else xs
 
 /-- The outer loop of `ofFnBlocksImpl`: block `i` evaluates `f i` once and pushes its `w`
 components. -/
-@[specialize] unsafe def ofFnBlocksLoop [CLScalar K KCL] {α : Type} {m w : Nat} (f : Fin m → α)
-    (g : α → Fin w → KCL) (i : Nat) (xs : CLBuffer K) : CLBuffer K :=
+@[specialize] unsafe def ofFnBlocksLoop [CLScalar K (CL K)] {α : Type} {m w : Nat} (f : Fin m → α)
+    (g : α → Fin w → CL K) (i : Nat) (xs : CLBuffer K) : CLBuffer K :=
   if h : i < m then ofFnBlocksLoop f g (i + 1) (ofFnBlocksInner g (f ⟨i, h⟩) 0 xs) else xs
 
 /-- Run-time body of `ofFnBlocks`: as `ofFnImpl`, with `f i` evaluated once per block. -/
-@[noinline, specialize] unsafe def ofFnBlocksImpl [CLScalar K KCL] (m w : Nat) {α : Type}
-    (f : Fin m → α) (g : α → Fin w → KCL) : CLBuffer K :=
+@[noinline, specialize] unsafe def ofFnBlocksImpl [CLScalar K (CL K)] (m w : Nat) {α : Type}
+    (f : Fin m → α) (g : α → Fin w → CL K) : CLBuffer K :=
   ofFnBlocksLoop f g 0 (CLBuffer.emptyWithCapacity (m * w))
 
 /-- `m` blocks of width `w`: element `i * w + j` is `g (f i) j`. As `ofFn (m * w)` (correct but
 slow: one push per element, 1 allocation, 0 syncs), but `f i` is evaluated once per block, as
 `ArrayType.ofFnBlocks` requires. -/
 @[implemented_by ofFnBlocksImpl]
-def ofFnBlocks [CLScalar K KCL] (m w : Nat) {α : Type} (f : Fin m → α) (g : α → Fin w → KCL) :
+def ofFnBlocks [CLScalar K (CL K)] (m w : Nat) {α : Type} (f : Fin m → α) (g : α → Fin w → CL K) :
     CLBuffer K :=
   ofFn (m * w) (ArrayType.flatten f g)
 
@@ -158,7 +158,7 @@ end CLScalar
 namespace CLScalar
 
 variable {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] {KCL : Type} [OpenCLType K KCL]
-  [CLScalar K KCL]
+  [CLScalar K (CL K)]
 
 /-- `Array.map` commutes with `Array.swap`. -/
 theorem map_swap {α β : Type} (f : α → β) (a : Array α) (i j : Nat) (hi : i < a.size)
@@ -170,21 +170,21 @@ theorem map_swap {α β : Type} (f : α → β) (a : Array α) (i j : Nat) (hi :
     simp only [Array.getElem_map, Array.getElem_swap]
     split <;> [rfl; split <;> rfl]
 
-theorem toBuffer_ofFn (m : Nat) (f : Fin m → KCL) :
+theorem toBuffer_ofFn (m : Nat) (f : Fin m → CL K) :
     (ofFn (K := K) m f).toBuffer = Buffer.ofFn m fun i => OpenCLType.toHost (f i) := by
   simp [ofFn]
 
-theorem toArray_toBuffer_ofFn (m : Nat) (f : Fin m → KCL) :
+theorem toArray_toBuffer_ofFn (m : Nat) (f : Fin m → CL K) :
     (ofFn (K := K) m f).toBuffer.toArray.map OpenCLType.toDevice = Array.ofFn f := by
   simp [toBuffer_ofFn, Buffer.toArray_ofFn, Array.map_ofFn, Function.comp_def]
 
-theorem toArray_size_ofFnBlocks (m w : Nat) {α : Type} (f : Fin m → α) (g : α → Fin w → KCL) :
+theorem toArray_size_ofFnBlocks (m w : Nat) {α : Type} (f : Fin m → α) (g : α → Fin w → CL K) :
     ((ofFnBlocks (K := K) m w f g).toBuffer.toArray.map OpenCLType.toDevice).size = m * w :=
   ArrayType.toArray_size_ofFnBlocks_default
     (toArray := fun xs : CLBuffer K => xs.toBuffer.toArray.map OpenCLType.toDevice)
     (ofFn := fun m f => ofFn (K := K) m f) toArray_toBuffer_ofFn m w f g
 
-theorem getElem_toArray_ofFnBlocks (m w : Nat) {α : Type} (f : Fin m → α) (g : α → Fin w → KCL)
+theorem getElem_toArray_ofFnBlocks (m w : Nat) {α : Type} (f : Fin m → α) (g : α → Fin w → CL K)
     (i : Fin m) (j : Fin w) :
     ((ofFnBlocks (K := K) m w f g).toBuffer.toArray.map OpenCLType.toDevice)[i.val * w + j.val]'(by
       rw [toArray_size_ofFnBlocks]; exact ArrayType.block_index_lt i j) = g (f i) j :=
@@ -200,7 +200,7 @@ copy, 0 syncs), `set`/`uset`/`push` write a device scalar in place when the buff
 `replicate` is the fill kernel. `toArray` is the specification view (one sync); `ofFn` and
 `ofFnBlocks` call `f` per element (correct but slow, see `CLScalar.ofFn`). -/
 @[inline] instance {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] {KCL : Type} [OpenCLType K KCL]
-    [CLScalar K KCL] : ArrayType (CLBuffer K) KCL where
+    [CLScalar K (CL K)] : ArrayType (CLBuffer K) (CL K) where
   toArray xs := xs.toBuffer.toArray.map OpenCLType.toDevice
   ofArray a := CLBuffer.ofBuffer (Buffer.ofArray (a.map OpenCLType.toHost))
   toArray_ofArray a := by simp [Array.map_map, Function.comp_def]
@@ -238,20 +238,20 @@ copy, 0 syncs), `set`/`uset`/`push` write a device scalar in place when the buff
 namespace CLScalar
 
 variable {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] {KCL : Type} [OpenCLType K KCL]
-  [CLScalar K KCL]
+  [CLScalar K (CL K)]
 
 /-- `ArrayType.size` on a device buffer is `CLBuffer.size` (no sync). -/
-@[simp] theorem arraySize_eq (xs : CLBuffer K) : ArrayType.size (K := KCL) xs = xs.size := rfl
+@[simp] theorem arraySize_eq (xs : CLBuffer K) : ArrayType.size (K := CL K) xs = xs.size := rfl
 
 /-- `ArrayType.get` on a device buffer is the device scalar of the host element. -/
-theorem arrayGet_eq (xs : CLBuffer K) (i : Nat) (h : i < ArrayType.size (K := KCL) xs) :
+theorem arrayGet_eq (xs : CLBuffer K) (i : Nat) (h : i < ArrayType.size (K := CL K) xs) :
     ArrayType.get xs i h = OpenCLType.toDevice (xs.toBuffer.get i (by simpa using h)) :=
   ofElem_eq xs i h
 
 end CLScalar
 
 /-- Tensors of `CL Float32` are stored in device buffers. Per type, since the storage of
-`HasDefaultFlatRepr` is an `outParam` and a generic instance could not recover `K` from `KCL`. -/
+`HasDefaultFlatRepr` is an `outParam` and a generic instance could not recover `K` from `CL K`. -/
 instance : HasDefaultFlatRepr CLFloat32 (CLBuffer Float32) where
 
 /-- Tensors of `CL Complex32` are stored in device buffers. -/

@@ -4,6 +4,7 @@ public import NumLeanOpenCL.Data.Tensor.ArrayType
 public import NumLeanOpenCL.Data.CLBuffer.Layout
 public import NumLeanOpenCL.Data.CLBuffer.Gather
 public import NumLean.Data.ArrayType.TensorType
+public import NumLean.Data.Tensor.Notation
 
 /-!
 # `TensorType (CLBuffer K)`: data movement on device tensors
@@ -34,72 +35,72 @@ namespace CLScalar
 open Tensor
 
 variable {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] {KCL : Type} [OpenCLType K KCL]
-  [CLScalar K KCL] [HasDefaultFlatRepr KCL (CLBuffer K)]
+  [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)]
 
 /-- The size of the storage of a tensor of `N` scalars. -/
-theorem size_data_eq {N : Nat} (x : Tensor KCL (Fin N)) : x.data.size = N := by
+theorem size_data_eq {N : Nat} (x : (CL K)^[N]) : x.data.size = N := by
   simpa [arraySize_eq] using x.size_data
 
 /-- The tensor of `N` scalars stored in `xs`, given the size of `xs`. -/
-def tensorOfBuffer {N : Nat} (xs : CLBuffer K) (h : xs.size = N) : Tensor KCL (Fin N) :=
+def tensorOfBuffer {N : Nat} (xs : CLBuffer K) (h : xs.size = N) : (CL K)^[N] :=
   ⟨xs, by simpa [arraySize_eq] using h⟩
 
 /-- Run-time body of `copySlice`: `CLBuffer.copySlice` on the storages. -/
-def copySliceImpl {m n' : Nat} {r : Rank} {shape : Shape r} (src : Tensor KCL (Fin n'))
-    (srcMap : Layout shape h(n')) (dst : Tensor KCL (Fin m)) (dstMap : Layout shape h(m))
-    (hdst : dstMap.Injective) : Tensor KCL (Fin m) :=
+def copySliceImpl {m n' : Nat} {r : Rank} {shape : Shape r} (src : (CL K)^[n'])
+    (srcMap : Layout shape h(n')) (dst : (CL K)^[m]) (dstMap : Layout shape h(m))
+    (hdst : dstMap.Injective) : (CL K)^[m] :=
   tensorOfBuffer (CLBuffer.copySlice src.data srcMap dst.data dstMap hdst (size_data_eq src)
     (size_data_eq dst)) (by rw [CLBuffer.size_copySlice]; exact size_data_eq dst)
 
 /-- `dst[dstMap i] := src[srcMap i]` on device tensors. Logically NumLean's generic
 `ArrayType.copySlice` at `Ks := CLBuffer K`; at run time one `CLBuffer.copySlice` kernel launch. -/
 @[expose, implemented_by copySliceImpl]
-def copySlice {m n' : Nat} {r : Rank} {shape : Shape r} (src : Tensor KCL (Fin n'))
-    (srcMap : Layout shape h(n')) (dst : Tensor KCL (Fin m)) (dstMap : Layout shape h(m))
-    (hdst : dstMap.Injective) : Tensor KCL (Fin m) :=
+def copySlice {m n' : Nat} {r : Rank} {shape : Shape r} (src : (CL K)^[n'])
+    (srcMap : Layout shape h(n')) (dst : (CL K)^[m]) (dstMap : Layout shape h(m))
+    (hdst : dstMap.Injective) : (CL K)^[m] :=
   ArrayType.copySlice src srcMap dst dstMap hdst
 
 /-- Run-time body of `copySliceSelf`: `CLBuffer.copySliceSelf` on the storage. -/
-def copySliceSelfImpl {m : Nat} {r : Rank} {shape : Shape r} (data : Tensor KCL (Fin m))
+def copySliceSelfImpl {m : Nat} {r : Rank} {shape : Shape r} (data : (CL K)^[m])
     (srcMap dstMap : Layout shape h(m)) (hdst : dstMap.Injective)
-    (h : Disjoint srcMap.range dstMap.range) : Tensor KCL (Fin m) :=
+    (h : Disjoint srcMap.range dstMap.range) : (CL K)^[m] :=
   tensorOfBuffer (CLBuffer.copySliceSelf data.data srcMap dstMap hdst h (size_data_eq data))
     (by rw [CLBuffer.size_copySliceSelf]; exact size_data_eq data)
 
 /-- `data[dstMap i] := data[srcMap i]` on a device tensor. Logically NumLean's generic
 `ArrayType.copySliceSelf`; at run time one `CLBuffer.copySliceSelf` kernel launch. -/
 @[expose, implemented_by copySliceSelfImpl]
-def copySliceSelf {m : Nat} {r : Rank} {shape : Shape r} (data : Tensor KCL (Fin m))
+def copySliceSelf {m : Nat} {r : Rank} {shape : Shape r} (data : (CL K)^[m])
     (srcMap dstMap : Layout shape h(m)) (hdst : dstMap.Injective)
-    (h : Disjoint srcMap.range dstMap.range) : Tensor KCL (Fin m) :=
+    (h : Disjoint srcMap.range dstMap.range) : (CL K)^[m] :=
   ArrayType.copySliceSelf data srcMap dstMap hdst h
 
 /-- Run-time body of `swapSliceSelf`: `CLBuffer.swapSliceSelf` on the storage. -/
-def swapSliceSelfImpl {m : Nat} {r : Rank} {shape : Shape r} (data : Tensor KCL (Fin m))
+def swapSliceSelfImpl {m : Nat} {r : Rank} {shape : Shape r} (data : (CL K)^[m])
     (map map' : Layout shape h(m)) (hmap : map.Injective) (hmap' : map'.Injective)
-    (h : Disjoint map.range map'.range) : Tensor KCL (Fin m) :=
+    (h : Disjoint map.range map'.range) : (CL K)^[m] :=
   tensorOfBuffer (CLBuffer.swapSliceSelf data.data map map' hmap hmap' h (size_data_eq data))
     (by rw [CLBuffer.size_swapSliceSelf]; exact size_data_eq data)
 
 /-- Swaps two layouts of a device tensor. Logically NumLean's generic `ArrayType.swapSliceSelf`; at
 run time one `CLBuffer.swapSliceSelf` kernel launch. -/
 @[expose, implemented_by swapSliceSelfImpl]
-def swapSliceSelf {m : Nat} {r : Rank} {shape : Shape r} (data : Tensor KCL (Fin m))
+def swapSliceSelf {m : Nat} {r : Rank} {shape : Shape r} (data : (CL K)^[m])
     (map map' : Layout shape h(m)) (hmap : map.Injective) (hmap' : map'.Injective)
-    (h : Disjoint map.range map'.range) : Tensor KCL (Fin m) :=
+    (h : Disjoint map.range map'.range) : (CL K)^[m] :=
   ArrayType.swapSliceSelf data map map' hmap hmap' h
 
 /-- Run-time body of `copyGather`: `CLBuffer.copyGather` on the storage. -/
-def copyGatherImpl {m n' width : Nat} (src : Tensor KCL (Fin (n' * width)))
-    (srcMap : LookupMap m n') : Tensor KCL (Fin (m * width)) :=
+def copyGatherImpl {m n' width : Nat} (src : (CL K)^[n' * width])
+    (srcMap : LookupMap m n') : (CL K)^[m * width] :=
   tensorOfBuffer (CLBuffer.copyGather src.data srcMap (size_data_eq src))
     (by rw [CLBuffer.size_copyGather])
 
 /-- Gathers blocks of a device tensor. Logically NumLean's generic `ArrayType.copyGather`; at run
 time one `CLBuffer.copyGather` (a table upload and one kernel launch). -/
 @[expose, implemented_by copyGatherImpl]
-def copyGather {m n' width : Nat} (src : Tensor KCL (Fin (n' * width)))
-    (srcMap : LookupMap m n') : Tensor KCL (Fin (m * width)) :=
+def copyGather {m n' width : Nat} (src : (CL K)^[n' * width])
+    (srcMap : LookupMap m n') : (CL K)^[m * width] :=
   ArrayType.copyGather src srcMap
 
 end CLScalar
@@ -108,8 +109,8 @@ end CLScalar
 generic `instTensorType` at the same priority, so it is the one found for `CLBuffer K`. The laws
 are NumLean's: the logical bodies are the generic definitions. -/
 instance instTensorTypeCLBuffer {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] {KCL : Type}
-    [OpenCLType K KCL] [CLScalar K KCL] [HasDefaultFlatRepr KCL (CLBuffer K)] :
-    TensorType (CLBuffer K) (K := KCL) where
+    [OpenCLType K KCL] [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] :
+    TensorType (CLBuffer K) (K := CL K) where
   copyGather := CLScalar.copyGather
   toVector_copyGather := ArrayType.toVector_copyGather
   copySlice := CLScalar.copySlice

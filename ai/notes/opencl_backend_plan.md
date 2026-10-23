@@ -3242,4 +3242,11 @@ NumLean's generic `maxEntry`/`softmax` still cannot route to these functions; th
 
 ### Settled in the PR #2 review
 
+- `Data/Scalar/Basic.lean`, `Data/Tensor/ArrayType.lean`, `TensorType.lean`, `Transfer.lean`: `CL K` elaborates everywhere
+  (signatures, statements, instance binders `[CLScalar K (CL K)]`, `[HasDefaultFlatRepr (CL K) (CLBuffer K)]`, the fields of
+  `CLScalar`, `TensorType (CLBuffer K) (K := CL K)`), no exception. `KCL` stays on the `variable` lines, in the instance
+  headers `{KCL : Type} [OpenCLType K KCL]`, in the declarations of `OpenCLType`, `CL`, `CLScalar` (outParam) and in their
+  docstrings. `(CL K)^[n]` needs `NumLean.Data.Tensor.Notation`, now imported by `TensorType.lean`; without it `^[` parses as
+  `Nat.iterate`.
+
 (Later steps add their findings here.)
