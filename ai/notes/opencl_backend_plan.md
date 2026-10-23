@@ -72,6 +72,8 @@ added later).
     `EndToEndMatrix`), the executables `powerIteration` and `openclBenchmark`, opt-in queue profiling
     (`enableProfiling`, `takeKernelTimes`), `programSource` with the run-time `Audit` group, `README.md` and
     `NUMLEAN_GAPS.md` (see "Phase 6 closing summary").
+    PR #2 review round 1 (2026-10-23): readable `CL K` types and max/softmax-family reductions as kernels
+    (see "Review of PR #2").
   - `lake-manifest.json` lists NumLean's packages (inherited). `.lake/packages` is a hard-linked
     copy of NumLean's, so Mathlib is prebuilt.
 - Modules use the module system (`module`, `public import`, `public section`) like NumLean.
@@ -3154,3 +3156,70 @@ heartbeat overrides.
 the numbers are recorded ((f), above) and the gaps are recorded (`NUMLEAN_GAPS.md`); `README.md` is written and its numbers
 (GEMM 76× / 439× / 420×, 7 launches per power-iteration step, the test group list including `Audit`) agree with this note; the
 audit items are automatic ((g)). Phase 6 is done.
+
+## Review of PR #2 (2026-10-23): readable types, reductions as kernels
+
+The owner's review of PR #2 (comment-491), round 1. Two changes before merge, plus a list of out-of-scope notes.
+
+### (a) Style rule: write `CL K`, never the outParam `KCL`
+
+Signatures, theorem statements, binders and docstrings (and the README) write the device scalar as `CL K`:
+- `(x : (CL K)^[n])` when the index type is `Fin n`, otherwise `Tensor (CL K) I`;
+- `(a : CL K)` for a device scalar;
+- instance binders `[RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)]`.
+
+`{KCL : Type} [OpenCLType K KCL]` stays only on the `variable` lines that elaboration needs, plus the declarations of
+`OpenCLType`, `CL` and the class `CLRingScalar` themselves. `CL K` is the reducible `abbrev CL K := KCL`.
+
+Expected exceptions (to be confirmed and listed by the rename steps): the `@[extern] unsafe def ...Raw` launchers take no
+`OpenCLType` binder, because every instance binder would become an extern argument; they keep `KCL`-free types only where
+that is possible. Every other place where `CL K` does not elaborate (instance search on the abbrev, outParam
+unification) is listed in the section "Settled in the PR #2 review" with the reason, not silently left as `KCL`.
+
+### (b) Max and the softmax family as kernels
+
+Today `Tensor.maxEntry`, `Rounding.logSumExp` and `Rounding.softmax` on `(CL Float32)^[n+1]` are per-element paths
+(`maxEntry`: 999 launches and 1000 allocations for `n = 1000`). The backend adds, each a constant number of kernels:
+- `CLTensor.maxEntry`: a two-stage max reduction that equals NumLean's sequential `Tensor.maxEntry` exactly;
+- `CLTensor.sumExpSub`: `Σ exp (x[i] - m)` with a pending `m`, on the existing lane/halving tree of the dot;
+- `CLTensor.logSumExp`: `m + log (sumExpSub x m)` from the two above;
+- `CLTensor.softmax`: a fused `exp (x[i] - m) / s` kernel.
+
+They are on `(CL Float32)^[n + 1]` only: `Complex32` has no `ROps`. The kernel sources stay generic in `T`.
+`maxEntry` has spec theorems against NumLean's definition (exact). `sumExpSub`, `logSumExp` and `softmax` cannot be bit for
+bit (tree order, device `exp`); they get documented bounds and tolerance-style tests like the dot.
+Tests assert the counters: launches, allocations, and 0 syncs before readback. Benchmark rows at `n = 10^6, 10^7`.
+NumLean's generic `maxEntry`/`softmax` still cannot route to these functions; the `tensorMax` / op-code `map` hook stays in
+`NUMLEAN_GAPS.md`, and the README says that until the hook exists GPU code calls the `CLTensor.*` versions.
+
+**Why the max tree must preserve order.** NumLean's `ROps.max x y = if y.isNaN then y else if x < y then y else x`
+selects the last NaN, or else the first index of the maximum. The first index decides between `+0` and `-0` (they compare
+equal, so `x < y` is false and the earlier one stays). A strided tree such as `treeReduce` would change both the NaN
+payload (which NaN is last) and the sign of zero (which zero is first). As a selection, `ROps.max` on `Float32` is
+associative, and `-inf` is a two-sided identity for it, bit for bit. Hence the order-preserving tree: lanes cover
+contiguous chunks, each lane folds its chunk left to right, and the combining steps always have the left operand covering
+lower indices (the halving combines neighbours, never strided partners across the order). By associativity the result
+equals `Fin.foldl`, i.e. NumLean's sequential `Tensor.maxEntry`. Padding lanes hold `-inf`, the identity. Any case where the
+device could still differ (for example a device that canonicalizes NaN payloads in comparisons or loads) is recorded in
+"Settled in the PR #2 review" together with how the test checks it.
+
+### (c) Out of scope (owner notes, later work)
+
+- GEMM register blocking or local-memory tiling beyond the current tile 16.
+- The zero fill of `matVecMul`/`matMul` (a separate NumLean API question).
+- An opt-in flag for devices without correctly rounded `/` and `sqrt`.
+
+### (d) Checklist of this round
+
+- [ ] r1: this section (no code).
+- [ ] r2-r11: the steps of the round, in order, one line each. Planned content (titles are the planner's; the rename steps
+  split by module group, the kernel steps follow (b)): the `CL K` rename of the runtime/scalar/buffer modules and of the tensor
+  and ring modules (including the exception list of (a)); the order-preserving max reduction kernel and `CLTensor.maxEntry`
+  with its spec theorem against `Tensor.maxEntry`; `sumExpSub` and `CLTensor.logSumExp`; the fused `softmax` kernel and
+  `CLTensor.softmax`; tests with counters and tolerance checks; benchmark rows at `n = 10^6, 10^7`; README and
+  `NUMLEAN_GAPS.md` (the `CLTensor.*` note and the `CL K` style); audit update for the new kernel sources; the round's closing
+  summary.
+
+### Settled in the PR #2 review
+
+(Later steps add their findings here.)
