@@ -2,7 +2,7 @@ import NumLean
 import NumLeanOpenCL
 
 /-!
-# Benchmark: axpy, dot, gemv and gemm on `(CL Float32)^[n]` against `Float32^[n]`
+# Benchmark: axpy, dot, gemv, gemm, maxEntry, logSumExp and softmax on `(CL Float32)^[n]` against `Float32^[n]`
 
 `lake exe openclBenchmark [--quick]` (`--quick` runs the smallest size of each row with few repetitions, as a
 smoke run). Both sides use NumLean's normal API on the same expression:
@@ -13,6 +13,9 @@ smoke run). Both sides use NumLean's normal API on the same expression:
 | dot | `inner (CL Float32) x y`, resp. `inner Float32 x y` | `n = 4096, 10^6, 10^7` |
 | gemv | `Tensor.matVecMul A x`, threaded on `x` | `A` square `m × m` with `m = 64, 1000, 3162`, i.e. `n = m² ≈ 4096, 10^6, 10^7` matrix elements |
 | gemm | `Tensor.matMul A Z`, threaded on `Z` | `m = 256, 1024, 2048` (`2m³` flops) |
+| maxEntry | `CLTensor.maxEntry x`, resp. `Tensor.maxEntry x` (with `tensorSum` bandwidth at the same size) | `n = 4096, 10^6, 10^7` |
+| logSumExp | `CLTensor.logSumExp x`, resp. `Rounding.logSumExp x` | `n = 4096, 10^6, 10^7` |
+| softmax | `CLTensor.softmax x`, resp. `Rounding.softmax x`, threaded on the output | `n = 4096, 10^6, 10^7` |
 
 The matrices are Householder reflections `I − 2vvᵀ`, `v_i = ±1/√m`, so the threaded vector or matrix keeps its norm
 and stays finite. The scalar `a` and the scale of the data are derived from a run-time value (`runtimeOne`, as in
@@ -191,9 +194,9 @@ def report (name : String) (n gpuReps : Nat) (cpu : Array Float) (gpu : Array Tr
     IO.println s!"    GFLOP/s: CPU {fmt (flops / (median cpu * 1000.0))}, GPU wall {fmt (flops / (median walls * 1000.0))}, GPU device {fmt (flops / (med.device * 1000.0))}"
 
 /-- Plain agreement check of the checksums (the two sides compute the same expression; the sums differ by rounding). -/
-def checkSums (name : String) (cpuSum gpuSum : Float) : IO Unit := do
+def checkSums (name : String) (cpuSum gpuSum : Float) (tol : Float := 1e-2) : IO Unit := do
   let d := (cpuSum - gpuSum).abs
-  if !(d ≤ 1e-2 * (cpuSum.abs + gpuSum.abs) + 1e-3) then
+  if !(d ≤ tol * (cpuSum.abs + gpuSum.abs) + 1e-3) then
     fail s!"{name}: checksums differ: CPU {cpuSum}, GPU {gpuSum}"
 
 /-! ### The rows -/
@@ -253,6 +256,53 @@ def benchGemm (m : Nat) (p : Plan) (one : Float) : IO Unit := do
   let mf := m.toUInt64.toFloat
   report "gemm" m p.gpuReps cpu gpu (2.0 * mf * mf * mf) (sumMat cres) (sumMat gres)
 
+/-- The bandwidth line of a reduction row: `4 n` bytes read, over the median device time. -/
+def bandwidth (name : String) (n : Nat) (gpu : Array Trial) : IO Unit := do
+  let byWall := gpu.qsort (fun a b => a.wall < b.wall)
+  let med : Trial := byWall[gpu.size / 2]!
+  -- bytes / (us * 1000) = GB/s
+  IO.println s!"    {name} bandwidth (4n bytes read): GPU device {fmt (4.0 * n.toUInt64.toFloat / (med.device * 1000.0))} GB/s, GPU wall {fmt (4.0 * n.toUInt64.toFloat / (median (gpu.map (·.wall)) * 1000.0))} GB/s"
+
+/-- `CLTensor.maxEntry` against `Tensor.maxEntry` (size `n + 1`), and `tensorSum` at the same size for the bandwidth. -/
+def benchMax (n : Nat) (p : Plan) (one : Float) : IO Unit := do
+  let xH := mkVec (n + 1) one
+  let (cpu, cres) ← timeHost p.cpuTrials p.cpuReps (0.0 : Float)
+    (fun t => t * 0.0 + (Tensor.maxEntry xH).toFloat + one)
+  let x : Vec (n + 1) ← pure (Tensor.ofHost xH)
+  let s0 : CL Float32 := OpenCLType.toDevice (0 : Float32)
+  let (gpu, gres) ← timeGpu "maxEntry" p.gpuTrials p.gpuReps s0 (fun _ => CLTensor.maxEntry x)
+    (fun s => inside (fun (s : CL Float32) => (OpenCLType.toHost s : Float32)) s)
+  checkSums "maxEntry" (cres - one) gres.toFloat 0
+  report "maxEntry" (n + 1) p.gpuReps cpu gpu 0 (cres - one) gres.toFloat
+  bandwidth "maxEntry" (n + 1) gpu
+  let (gpuS, _) ← timeGpu "tensorSum" p.gpuTrials p.gpuReps s0
+    (fun _ => CLScalar.tensorSum x (Layout.id h(n + 1)))
+    (fun s => inside (fun (s : CL Float32) => (OpenCLType.toHost s : Float32)) s)
+  bandwidth "tensorSum" (n + 1) gpuS
+
+def benchLogSumExp (n : Nat) (p : Plan) (one : Float) : IO Unit := do
+  let xH := mkVec (n + 1) one
+  let (cpu, cres) ← timeHost p.cpuTrials p.cpuReps (0.0 : Float)
+    (fun t => t * 0.0 + (Rounding.logSumExp xH).toFloat + one)
+  let x : Vec (n + 1) ← pure (Tensor.ofHost xH)
+  let s0 : CL Float32 := OpenCLType.toDevice (0 : Float32)
+  let (gpu, gres) ← timeGpu "logSumExp" p.gpuTrials p.gpuReps s0 (fun _ => CLTensor.logSumExp x)
+    (fun s => inside (fun (s : CL Float32) => (OpenCLType.toHost s : Float32)) s)
+  -- the host sum is a sequential `Float32` fold (about 1% off at 10^7), the device sum is a tree
+  checkSums "logSumExp" (cres - one) gres.toFloat 1e-3
+  report "logSumExp" (n + 1) p.gpuReps cpu gpu 0 (cres - one) gres.toFloat
+
+/-- `softmax` threaded on its own output (the entries converge to the uniform distribution; the sum stays 1). -/
+def benchSoftmax (n : Nat) (p : Plan) (one : Float) : IO Unit := do
+  let xH := mkVec (n + 1) one
+  let (cpu, cres) ← timeHost p.cpuTrials p.cpuReps xH (fun z => Rounding.softmax z)
+  let x : Vec (n + 1) ← pure (Tensor.ofHost xH)
+  let (gpu, gres) ← timeGpu "softmax" p.gpuTrials p.gpuReps x (fun z => CLTensor.softmax z)
+    (fun z => inside (fun (t : Vec (n + 1)) => (Tensor.toHost (X := Float32) t : Float32^[n + 1])) z)
+  -- the sequential `Float32` sum of the host side drifts by percent at 10^7
+  checkSums "softmax" (sumVec cres) (sumVec gres) 5e-2
+  report "softmax" (n + 1) p.gpuReps cpu gpu 0 (sumVec cres) (sumVec gres)
+
 end OpenCLBenchmark
 
 open OpenCLBenchmark in
@@ -282,6 +332,12 @@ def main (args : List String) : IO UInt32 := do
       [(256, ⟨1, 5, 50, 7⟩), (1024, ⟨1, 3, 5, 5⟩), (2048, ⟨1, 1, 2, 5⟩)]
       [(256, ⟨1, 1, 5, 3⟩)] do
     benchGemm m p one
+  for (n, p) in sel
+      [(999999, ⟨20, 7, 200, 7⟩), (9999999, ⟨3, 7, 20, 7⟩)]
+      [(4095, ⟨200, 3, 20, 3⟩)] do
+    benchMax n p one
+    benchLogSumExp n p one
+    benchSoftmax n p one
   if ← failed.get then
     IO.eprintln "the benchmark's checks failed"
     return 1

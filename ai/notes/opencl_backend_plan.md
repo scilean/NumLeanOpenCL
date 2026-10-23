@@ -3235,7 +3235,7 @@ NumLean's generic `maxEntry`/`softmax` still cannot route to these functions; th
 - [x] the `sumExpSub` kernel, `CLTensor.sumExpSub` and `CLTensor.logSumExp`
 - [x] the fused softmax kernel and `CLTensor.softmax`
 - [ ] tests: exact max (NaN payloads, ±0, -∞), tolerance tests for sumExpSub/logSumExp/softmax, and counters
-- [ ] benchmark rows at `n = 10^6, 10^7`
+- [x] benchmark rows at `n = 10^6, 10^7`
 - [ ] README and `NUMLEAN_GAPS.md` (the `CLTensor.*` note and the `CL K` style)
 - [ ] the audit/`programSource` update for the new kernel sources
 - [ ] the round's closing summary
@@ -3535,3 +3535,35 @@ The full proof through the IEEE model went through, with no extra hypothesis and
   `s`, and the division): `N = 4096` moderate 2199 of 4096 elements, max 3 ulp; `N = 10^6` moderate 685550 of 10^6, max 4 ulp; the sum
   of the outputs is 1.000000. Against NumLean's sequential `Rounding.softmax` the largest relative distance is `1.6·10⁻³` at `N = 10^6`
   (the sequential float32 sum's error, as for `sumExpSub`) and below 10⁻⁶ at `N ≤ 4096`.
+
+- **Benchmark rows for `maxEntry`, `logSumExp`, `softmax` (r10).** `Benchmarks/OpenCLBenchmark.lean` has the rows `maxEntry`, `logSumExp`
+  and `softmax` on `(CL Float32)^[n]` against `Tensor.maxEntry`, `Rounding.logSumExp`, `Rounding.softmax` on `Float32^[n]`, with the
+  method of (e) (warm-up, median of 7 trials, final readback in the wall time, device time from the profiling events, operands through
+  `IO.Ref`). Sizes `n = 4096, 10^6, 10^7` (`--quick`: 4096 only). `maxEntry` and `logSumExp` are scalar rows like the dot (the CPU state
+  is a `Float`), `softmax` is threaded on its output (entries converge to uniform, the sum stays 1). A `bandwidth` line (`4n` bytes over
+  the median device and wall time) is printed for `maxEntry` and for `tensorSum` at the same `n`. Checksum tolerances: `maxEntry` exact,
+  `logSumExp` `10⁻³`, `softmax` (sum of the output) `5·10⁻²`: the host sum is a sequential `Float32` fold. All harness checks passed
+  (1 sync, 0 bytes up per trial, profiled launches = counter); `--quick` and the full run exit 0.
+
+  Machine: Intel Core i7-1280P host, Intel Iris Xe Graphics (OpenCL 3.0 NEO, no correctly rounded fp32 divide/sqrt). Times in µs per call,
+  one full run (2026-10-23):
+
+  | row | n | CPU med | GPU wall med | GPU device med | speedup (CPU / GPU wall) | launches |
+  |---|---|---|---|---|---|---|
+  | maxEntry | 10^6 | 6381.8 | 252.0 | 170.0 | 25.3× | 2 |
+  | maxEntry | 10^7 | 65048.6 | 4336.6 | 4264.5 | 15.0× | 2 |
+  | logSumExp | 10^6 | 16294.2 | 1111.3 | 264.5 | 14.7× | 6 |
+  | logSumExp | 10^7 | 159149.6 | 3969.7 | 3836.9 | 40.1× | 6 |
+  | softmax | 10^6 | 25789.0 | 569.5 | 318.4 | 45.3× | 5 |
+  | softmax | 10^7 | 247335.0 | 5339.8 | 4719.8 | 46.3× | 5 |
+
+  Bandwidth of the reads (GB/s, `4n` bytes / time): `maxEntry` 23.5 (device) / 15.9 (wall) at 10^6 and 9.4 / 9.2 at 10^7;
+  `tensorSum` 69.9 / 13.1 at 10^6 and 47.5 / 43.2 at 10^7. So the contiguous-chunk max tree reads about 5× slower than the strided dot
+  tree at 10^7, as found in r7 (`rmax_stage1` is 4255 of 4264 µs): the contiguous chunk per lane is not coalesced. It is still 15× faster
+  than the host fold and a constant number of kernels. Closing the gap needs a different order-preserving tree (and a new spec), see r7.
+  In `logSumExp` and `softmax`, `rmax_stage1` is 75–85% of the device time at 10^7 (3175 of 3837, 3156 of 4720 µs).
+
+  Caveats: one run on one shared-memory iGPU, so the wall medians at 10^6 are noisy (`logSumExp` 10^6: median 1111 µs, min 613 µs; its
+  device time is 264 µs, so the rest is launch overhead of 6 launches plus the readback); the CPU side is a single thread of NumLean's
+  `Float32` code; the CPU `logSumExp`/`softmax` use NumLean's sequential sums, the GPU ones a tree and the device `exp`, so the values
+  differ within the tolerances above (the `logSumExp` checksums at 10^7 are 16.2928 and 16.2786).
