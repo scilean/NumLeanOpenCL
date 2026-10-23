@@ -3233,7 +3233,7 @@ NumLean's generic `maxEntry`/`softmax` still cannot route to these functions; th
 - [ ] the exception list of (a) recorded under "Settled in the PR #2 review"
 - [x] the order-preserving max kernel and `CLTensor.maxEntry` with its spec theorem against `Tensor.maxEntry`
 - [x] the `sumExpSub` kernel, `CLTensor.sumExpSub` and `CLTensor.logSumExp`
-- [ ] the fused softmax kernel and `CLTensor.softmax`
+- [x] the fused softmax kernel and `CLTensor.softmax`
 - [ ] tests: exact max (NaN payloads, ±0, -∞), tolerance tests for sumExpSub/logSumExp/softmax, and counters
 - [ ] benchmark rows at `n = 10^6, 10^7`
 - [ ] README and `NUMLEAN_GAPS.md` (the `CLTensor.*` note and the `CL K` style)
@@ -3494,3 +3494,44 @@ The full proof through the IEEE model went through, with no extra hypothesis and
   or a host `m`; `logSumExp` 6 launches (max 2, sum 2, `log`, `+`) and **4 allocations**: the max (2), the sum (2), and the
   device-scalar `log` and `+` write into an exclusive pending operand (0 allocations each, Phase 2 (i)). 0 syncs, 0 bytes up,
   0 bytes down everywhere.
+
+### The fused softmax kernel and `CLTensor.softmax` (`opencl/rops.cl`, `c/numleanopencl_rops.c`, `Data/CLTensor/SoftMax.lean`)
+
+- **Kernel** (`opencl/rops.cl`). `rsoftmax(x, xoff, y, yoff, total, rank, ext, xstr, ystr, m_val, m_buf, m_on_device, s_val, s_buf,
+  s_on_device)`: one work item per element of the shape (global size `total`, local size NULL), `d = x[xmap i] - m; e = exp(d); q =
+  e / s; y[ymap i] = q`, one float operation per statement; `m` and `s` are rule-2 triples (a pending one is read on the device, no
+  sync). `x` and `y` are the same buffer with the same layout when the input is exclusive: each work item reads and writes only
+  its own element, no `restrict`. The `/` is the OpenCL division: correctly rounded only on devices that guarantee it (the
+  opt-in flag for devices without is out of scope, (c)), so an element may differ from the host's by the `exp` ulps and one more
+  ulp.
+- **C** (`numleanopencl_rops_softmax(n, inst, m, s, xs, extents, off, strides)`). Modelled on `numleanopencl_ring_axpy_self`: the
+  program is built first, `numleanopencl_buffer_unshare` gives an exclusive `xs` itself (0 allocations) and a copy of a shared one
+  (1 allocation, the original intact), the `cl_mem` is passed twice, `m` and `s` go through `numleanopencl_scalar_set_args`, and
+  `numleanopencl_ring_launch` launches (one launch for at most `MAX_RANK` axes). In place is safe because the reductions that read
+  `xs` were enqueued earlier on the in-order queue.
+- **Lean** (`NumLeanOpenCL.Data.CLTensor.SoftMax`). `softmaxRaw` (extern, owned `xs`, borrowed `m`, `s`); the logical body
+  `softmaxWith x m s := Tensor.ofFn fun i => ROps.exp (x[i] - m) / s`; the `…Buf` pair `softmaxBuf` (`implemented_by softmaxBufImpl`,
+  with `size_softmaxBuf`); and
+  `@[expose, implemented_by softmaxImpl] def softmax (x : (CL Float32)^[n + 1]) := let m := maxEntry x; let s := sumExpSub x m;
+  Tensor.ofFn fun i => ROps.exp (x[i] - m) / s`. `softmaxImpl` calls `maxEntryImpl`, `sumExpSubImpl` and `softmaxBuf` (then
+  `tensorOfBuffer` with the size proof), `x` owned only in the last.
+- **Theorems**: `softmax_def`, `softmax_eq` (the body with `Tensor.maxEntry`, via `maxEntry_eq`), and `toHost_softmax`:
+  `Tensor.toHost (softmax x) = Tensor.ofFn fun i => ROps.exp ((toHost x)[i] - m') / s'` with `m' = Tensor.maxEntry (toHost x)` and `s' =
+  Spec.sumExpSub (toHost x) (Layout.id _) m'`. It is NumLean's `Rounding.softmax (toHost x)` except that `s'` is the tree sum.
+- **Generated C** (`.lake/build/ir/…/CLTensor/SoftMax.c`, `softmaxImpl`; `lake env lean --root=/tmp/scratch_r9 -c` on a scratch file
+  gives a call of `softmaxImpl`, which is not inlined). Three extern calls in a row, `numleanopencl_rops_max`,
+  `numleanopencl_rops_sumexpsub` and `numleanopencl_rops_softmax`, no per-element loop. The layout descriptor (extents, offset,
+  strides) is built once and shared by the three. `x` is never `lean_inc`'d: it is passed borrowed to the first two and owned to the
+  last, and only `m` and `s` are `lean_dec_ref`'d afterwards. So an exclusive `x` is still exclusive in the last call.
+- **Tests** (group `CLTensorSoftMax`): 15 softmax cases (`N = 1, 31, 4096, 10^6` with three data sets, then `-∞` first, a NaN, `+∞`
+  and all `-∞` for `N = 1, 31, 4096`). Per element: NaN agreement with the spec on the host and with `Rounding.softmax`; the spec
+  within `2.1·2^-20 + 2^-22` relative (+ `2^-125`); `Rounding.softmax` (for `N ≤ 10^6`) within the same plus the relative error of its
+  sequential sum, `(2γ(N+2)W + (N+2)2^-126 + 2^-20 W) / max W 1`; the outputs sum to 1 within `2·2^-20 + 2^-22 + 2γ(⌈N/P⌉ + 16)`;
+  determinism under the caps 256, 64, 7, 1 and over 10 runs.
+- **Counters**, asserted, before readback: an exclusive `x` 5 launches, **4 allocations** (max 2, sum 2, `rsoftmax` in place); a shared
+  `x` 5 launches, **5 allocations**, the original intact (re-read) and the same bits as the in-place result. 0 syncs, 0 bytes up, 0
+  bytes down. The readback of the result is 1 sync, `4·N` bytes down.
+- **Results** (Iris Xe). Against the spec on the host most elements differ by 1–4 ulp (the `exp` ulps of the numerator, of the device
+  `s`, and the division): `N = 4096` moderate 2199 of 4096 elements, max 3 ulp; `N = 10^6` moderate 685550 of 10^6, max 4 ulp; the sum
+  of the outputs is 1.000000. Against NumLean's sequential `Rounding.softmax` the largest relative distance is `1.6·10⁻³` at `N = 10^6`
+  (the sequential float32 sum's error, as for `sumExpSub`) and below 10⁻⁶ at `N ≤ 4096`.

@@ -352,6 +352,13 @@ LEAN_EXPORT lean_obj_res numleanopencl_rops_sumexpsub(b_lean_obj_arg n, b_lean_o
                                                       b_lean_obj_arg m, b_lean_obj_arg xs, b_lean_obj_arg extents,
                                                       size_t off, b_lean_obj_arg strides);
 
+// `CLTensor.softmaxRaw`: `exp (x - m) / s` element-wise over a layout of a `Float32` buffer, with the scalars
+// `m` and `s` (host or pending) as kernel arguments; in place when `xs` is exclusive (1 launch, 0
+// allocations), otherwise into a copy (1 allocation). See the definition for the details.
+LEAN_EXPORT lean_obj_res numleanopencl_rops_softmax(b_lean_obj_arg n, b_lean_obj_arg inst, b_lean_obj_arg m,
+                                                    b_lean_obj_arg s, lean_obj_arg xs, b_lean_obj_arg extents,
+                                                    size_t off, b_lean_obj_arg strides);
+
 // ---------------------------------------------------------------------------------------------
 // Device scalars (`NumLeanOpenCL/Data/Scalar/Basic.lean`): `CLFloat32`, `CLComplex32` at run time.
 // ---------------------------------------------------------------------------------------------

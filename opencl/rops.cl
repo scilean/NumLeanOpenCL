@@ -1,7 +1,7 @@
 // Reductions of real scalars: `CLTensor.maxEntry` (`NumLeanOpenCL/Data/CLTensor/MaxEntry.lean`), the
 // order-preserving tree of `NumLeanOpenCL/Spec/OrderedTree.lean`, and `CLTensor.sumExpSub`
 // (`NumLeanOpenCL/Data/CLTensor/SoftMax.lean`), the strided lane/halving tree of `reduce.cl`, each in two
-// launches.
+// launches; and the element-wise `CLTensor.softmax` (`rsoftmax`), one launch.
 //
 // Build options (all required): -D T=float -D R=float -D IS_COMPLEX=0. The source stays generic in the
 // real scalar `T`; complex scalars have no `ROps` and are rejected.
@@ -34,6 +34,13 @@
 // with the OpenCL built-in `exp` (as `SCALAR_OP_EXP` of `scalar.cl`), so the device `exp` may differ from
 // the host's by a few ulps (plan rule 5). `m` is the scalar triple of plan rule 2,
 // `(T m_val, __global const T* m_buf, int m_on_device)`: a pending `m` is read on the device, no sync.
+//
+// `softmax` (`rsoftmax`): `y[i] = exp (x[i] - m) / s` element-wise, one work item per element of the shape
+// (global size `total`, local size NULL), `m` and `s` scalar triples. `d = x[xmap i] - m; e = exp(d); q =
+// e / s; y[ymap i] = q`, one float operation per statement. `x` and `y` may be the same buffer with the same
+// layout (the host passes it twice when it is exclusive): every work item reads and writes only its own
+// element. `/` is the OpenCL division, correctly rounded only on devices that guarantee it (no
+// `-cl-fp32-correctly-rounded-divide-sqrt`), so the result may differ from the host's by an ulp.
 #pragma OPENCL FP_CONTRACT OFF
 
 // Must equal NUMLEANOPENCL_MAX_RANK in c/numleanopencl.h.
@@ -187,4 +194,21 @@ __kernel void rsumexp_stage1(__global const T* x, ulong xoff, ulong total, uint 
     }
     halving_tree(buf, SUM_LANES, lid, lsz);
     if (lid == 0) partials[g] = buf[0];
+}
+
+// Softmax: `y[yoff + Σ idx·ystr] := exp (x[xoff + Σ idx·xstr] - m) / s` (the body of NumLean's
+// `Rounding.softmax` with the shift `m` and the sum `s` as scalar triples). Layouts as in `ring.cl`.
+__kernel void rsoftmax(__global const T* x, ulong xoff, __global T* y, ulong yoff, ulong total, uint rank,
+                       ulong4 ext, ulong4 xstr, ulong4 ystr, T m_val, __global const T* m_buf,
+                       int m_on_device, T s_val, __global const T* s_buf, int s_on_device) {
+    ulong g = (ulong)get_global_id(0);
+    if (g >= total) return;
+    ulong xi = xoff, yi = yoff;
+    layout_offsets(g, rank, ext, xstr, ystr, &xi, &yi);
+    T m = m_on_device ? m_buf[0] : m_val;
+    T s = s_on_device ? s_buf[0] : s_val;
+    T d = x[xi] - m;
+    T e = exp(d);
+    T q = e / s;
+    y[yi] = q;
 }

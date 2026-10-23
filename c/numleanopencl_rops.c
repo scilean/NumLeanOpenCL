@@ -1,5 +1,5 @@
 // Reductions of real scalars (plan rules 2, 5 and 8): the externs of
-// `NumLeanOpenCL/Data/CLTensor/MaxEntry.lean` (`maxEntry`) and `SoftMax.lean` (`sumExpSub`). Kernels in
+// `NumLeanOpenCL/Data/CLTensor/MaxEntry.lean` (`maxEntry`) and `SoftMax.lean` (`sumExpSub`, `softmax`). Kernels in
 // `opencl/rops.cl` (and `reduce_stage2` of `opencl/reduce.cl` for `sumExpSub`); the layout descriptor and
 // its normalisation are those of `c/numleanopencl_layout.c`, the packing of a high-rank layout that of
 // the sum reduction (`numleanopencl_reduce_pack`, `c/numleanopencl_ring.c`).
@@ -178,4 +178,52 @@ LEAN_EXPORT lean_obj_res numleanopencl_rops_sumexpsub(b_lean_obj_arg n, b_lean_o
     (void)dflt;
     return rops_run("sumExpSub", n, xs, extents, off, strides, "rsumexp_stage1", "reduce", "reduce_stage2",
                     SUM_LANES, SUM_GROUPS, m, rops_zero);
+}
+
+// `CLTensor.softmaxRaw (m s : @& CLFloat32) (xs : CLBuffer Float32) (extents : @& Array USize) (off : USize)
+// (strides : @& Array USize) : CLBuffer Float32`: `xs[off + Σ idx·stride] := exp (xs[…] - m) / s` for every
+// `idx` below `extents` (the kernel `rsoftmax`, x and y the same layout of one buffer). `m` and `s` are
+// borrowed device scalars, `xs` owned. `n` and `inst` are the `ByteRepr Float32 4` arguments; neither is used.
+// * No index (a zero extent; not reachable from Lean): `xs` itself, no OpenCL call.
+// * The layout must stay in the buffer: an internal panic otherwise. It is trusted to be injective (the Lean
+//   caller passes the identity layout).
+// * `xs` an exclusive buffer object: written in place, 0 allocations. A shared one is copied on the device
+//   first (1 allocation, the original intact); a host `ByteArray` is uploaded (1 allocation and its bytes
+//   up). This is safe in place because the reductions that read `xs` were enqueued earlier on the in-order
+//   queue, and each work item reads and writes only its own element.
+// * `m` and `s` by `numleanopencl_scalar_set_args` (host: by value, pending: their `cl_mem`, no sync).
+// * Then `numleanopencl_layout_launches` launches (1 for at most `MAX_RANK` axes), no sync. On failure it
+//   panics and returns `xs` (or its copy).
+LEAN_EXPORT lean_obj_res numleanopencl_rops_softmax(b_lean_obj_arg n, b_lean_obj_arg inst, b_lean_obj_arg m,
+                                                    b_lean_obj_arg s, lean_obj_arg xs, b_lean_obj_arg extents,
+                                                    size_t off, b_lean_obj_arg strides) {
+    (void)inst;
+    numleanopencl_view v;
+    numleanopencl_view_of(n, xs, &v);
+    const size_t eb = 4;
+    if (v.elem_bytes != eb) lean_internal_panic("NumLeanOpenCL: softmax: the element size is not that of Float32");
+    numleanopencl_layout L;
+    size_t offs[2] = {off, off};
+    b_lean_obj_arg strs[2] = {strides, strides};
+    numleanopencl_layout_read(&L, extents, 2, offs, strs);
+    if (L.total == 0) return xs;
+    if (!numleanopencl_layout_in_bounds(&L, 0, v.count)) lean_internal_panic("NumLeanOpenCL: softmax: layout out of bounds");
+    if (!numleanopencl_ensure_init()) return numleanopencl_panic_init(xs);
+    // Build the program before allocating anything.
+    char err[4096];
+    numleanopencl_kernel* k = numleanopencl_get_kernel("rops", ROPS_FLOAT32_OPTIONS, "rsoftmax", err, sizeof err);
+    if (!k) return numleanopencl_panic_msg(xs, err);
+    cl_int e;
+    const char* what;
+    lean_object* r = numleanopencl_buffer_unshare(xs, &v, 1, &e, &what);
+    if (!r) return numleanopencl_panic_cl(xs, what, e);
+    cl_mem mem = numleanopencl_buffer_mem(r);
+    cl_mem mems[2] = {mem, mem};
+    numleanopencl_scalar_arg sm, ss;
+    numleanopencl_arg sargs[6];
+    numleanopencl_scalar_set_args(m, eb, &sm, sargs);
+    numleanopencl_scalar_set_args(s, eb, &ss, sargs + 3);
+    e = numleanopencl_ring_launch(&L, k, mems, sargs, 6);
+    if (e != CL_SUCCESS) return numleanopencl_panic_cl(r, "rsoftmax kernel", e);
+    return r;
 }
