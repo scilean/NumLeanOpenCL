@@ -7,3 +7,4 @@ public import NumLeanOpenCL.Data.Ring.Gemv
 public import NumLeanOpenCL.Data.Ring.Gemm
 public import NumLeanOpenCL.Data.Ring.Scatter
 public import NumLeanOpenCL.Data.Ring.Instances
+public import NumLeanOpenCL.Data.Ring.Laws

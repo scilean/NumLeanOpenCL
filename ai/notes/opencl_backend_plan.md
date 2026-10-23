@@ -2478,6 +2478,33 @@ Lean `NumLeanOpenCL/Data/Ring/Scatter.lean`, tests `Tests/OpenCLTests/RingScatte
   `numleanopencl_ring_axpy`, `numleanopencl_ring_sum`, `numleanopencl_ring_gemm`, `numleanopencl_ring_scatter_add`. No
   per-element loop, no `ugetImpl`/`of_elem`/`push_elem` on the data.
 
+#### (j) Host-image laws (2026-10-23)
+
+`NumLeanOpenCL/Data/Ring/Laws.lean` (imported by the aggregator). From the data laws of `CLRingScalar` (`toHost_add`,
+`toHost_mul`, `toHost_zero`, `toHost_star`) the host image of each device operation is NumLean's generic
+operation on the host images. With `h = Tensor.toHost (X := K)`, all generic in `K`/`KCL` with
+`[HasDefaultFlatRepr K (Buffer K)]`, stated at `Ks := Buffer K`, nothing about floating point:
+
+| theorem | statement |
+|---|---|
+| `CLScalar.toHost_tensorScal` | `h (tensorScal a xs xmap hx) = ArrayType.tensorScal (toHost a) (h xs) xmap hx` |
+| `CLScalar.toHost_tensorAxpy` | `… = ArrayType.tensorAxpy (toHost a) (h xs) xmap (h ys) ymap hy` |
+| `CLScalar.toHost_tensorAxpySelf` | `… = ArrayType.tensorAxpySelf (toHost a) (h d) srcMap dstMap hd hdisj` |
+| `CLScalar.toHost_tensorMul` | `… = ArrayType.tensorMul (h xs) xmap (h ys) ymap hy` |
+| `CLScalar.toHost_tensorGer` | `… = ArrayType.tensorGer (toHost alpha) (h x) xmap (h y) ymap (h A) amap hamap` |
+| `CLScalar.toHost_tensorScatterAdd` | `… = ArrayType.tensorScatterAdd (h src) srcMap (h dst) dstMap` |
+
+The first five were proved with the operations in `Data/Ring/Elementwise.lean` (through `toVector_*`, which use
+`Vector.getElem_tensor*` and the data laws); `toHost_tensorScatterAdd` is new. `tensorSum`/`tensorDot`
+(`toHost_tensorSum`/`toHost_tensorDot` in `Reduce.lean`), `tensorGemv` (`toHost_tensorGemv`) and `tensorGemm`
+(`toVector_tensorGemm`) have theirs next to the operation. Helper lemmas in `Laws.lean`:
+`Tensor.Layout.map_vector_map` and `map₂_vector_map` (`Layout.map`/`Layout.map₂` commute with an elementwise map `φ`
+when the update does: `φ (f i x) = g i (φ x)`; `map₂` needs the injective, disjoint layouts of the operation);
+`Vector.map_tensorScatterAddAt` and `Vector.map_tensorScatterAdd` (the ordered scatter fold, read per destination
+through NumLean's `get_tensorScatterAdd`, commutes with a map preserving `+`; an induction over the fold list).
+`example`s at `Float32` (`CLFloat32`) and `Complex32` (`CLComplex32`) instantiate the six statements above (one `example` for
+each type, 12 in all). The build-time audit (`ringTarget`) covers the module: only `propext`, `Classical.choice`, `Quot.sound`.
+
 ## Phase 6: End to end, benchmarks, documentation
 
 - The NumLean tensor algebra on GPU tensors, through the normal API only: `x + y`, `x - y`,
