@@ -1848,6 +1848,16 @@ one call with the `LookupMap` passed as its `table : USizeArray` (proofs erased,
   `TensorType`; on `CLBuffer` it costs `1 + k` allocations and `k` enqueued copies (no sync, no host
   traffic) instead of one launch. No `CLBuffer`-side fix; `NUMLEAN_GAPS.md`, "`View.extract` bypasses
   `TensorType`". `ofFn` and `Tensor.ofFn` stay per-element paths (Phase 3).
+- **For Phase 5 to reuse:** the layout normalisation (`numleanopencl_layout_read`: drop extent-1 axes, merge
+  contiguous axes, host loop above `MAX_RANK`), the shared launcher `layout_launch`, the `ulong4` extents/strides
+  passing and `layout_offsets` in `layout.cl`, and `numleanopencl_buffer_unshare` (exclusive: in place, shared:
+  device copy, host view: upload) for every operation that writes an operand. The selection check for an
+  instance is the build-time `run_cmd` of `TensorTypeInstance.lean` (head constant of the synthesised
+  instance, plus a control on `Buffer`); copy it for `TensorRingOps`/`TensorScatterAddOps`. Exact-counter
+  equalities and run-twice determinism comparisons are the test pattern of `TensorTypeKernels`/`TensorTypeMatrix`.
+- **Open doc slip (non-blocking):** the module doc of `NumLeanOpenCL/Data/Tensor/TensorType.lean` names
+  `OpenCLTests.TensorTypeKernels` as the selection test; it is `OpenCLTests.TensorTypeInstance`. Fix it with
+  the next change to that file.
 
 **Exit-criterion check:** all four operations (`copySlice`, `copySliceSelf`, `swapSliceSelf`,
 `copyGather`) run as kernels for the element sizes 1, 2, 4, 8, 16 and the padded 8-byte and 12-byte
