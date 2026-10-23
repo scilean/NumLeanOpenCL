@@ -139,6 +139,9 @@ instance : FieldOps CLFloat32 where
 instance : Star CLFloat32 where
   star x := x
 
+/-- `star` is the identity on both sides. -/
+@[simp] theorem toHost_star (a : CLFloat32) : (Star.star a).toHost = Star.star a.toHost := rfl
+
 instance : RNorm CLFloat32 CLFloat32 where
   rnorm := abs
 

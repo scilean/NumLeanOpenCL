@@ -100,13 +100,14 @@ def testSelection : IO Unit := do
     check ((out.stderr.splitOn "NUMLEAN_OPENCL_DEVICE").length > 1)
       s!"NUMLEAN_OPENCL_DEVICE={bad}: the error does not name the variable: {out.stderr}"
 
-/-- The option sets used for each embedded source (`fill`: every size class; `scalar`: the real
-program). -/
+/-- The option sets used for each embedded source (`fill`: every size class; `scalar` and `ring`: the
+real and the complex program). -/
 def programOptions (name : String) : Option (Array String) :=
   match name with
   | "fill" => some ((#[1, 2, 4, 8, 16, 3, 12, 32, 128, 129, 1000] : Array Nat).map fun n => s!"-DELEM_BYTES={n}")
   | "layout" => some ((#[1, 2, 4, 8, 12, 16] : Array Nat).map fun n => s!"-DELEM_BYTES={n}")
   | "scalar" => some #["-DT=float -DR=float -DIS_COMPLEX=0", "-DT=float2 -DR=float -DIS_COMPLEX=1"]
+  | "ring" => some #["-DT=float -DR=float -DIS_COMPLEX=0", "-DT=float2 -DR=float -DIS_COMPLEX=1"]
   | _ => none
 
 def failsWith (act : IO Unit) (needle : String) (msg : String) : IO Unit := do

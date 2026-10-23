@@ -2,7 +2,7 @@ import Lean
 import NumLeanOpenCL
 
 /-!
-# Audit of `NumLeanOpenCL.Data.CLBuffer.*`, `NumLeanOpenCL.Data.Scalar.*`, `NumLeanOpenCL.Data.Tensor.*` and `NumLeanOpenCL.Spec.*` (checked at build time)
+# Audit of `NumLeanOpenCL.Data.CLBuffer.*`, `NumLeanOpenCL.Data.Scalar.*`, `NumLeanOpenCL.Data.Tensor.*`, `NumLeanOpenCL.Data.Ring.*` and `NumLeanOpenCL.Spec.*` (checked at build time)
 
 `run_cmd` below fails the build unless, for every constant of those modules:
 
@@ -135,6 +135,15 @@ def tensorTarget : Target :=
     structs := [`NumLean.CLBuffer, `NumLean.CLFloat32, `NumLean.CLComplex32], strict := false,
     minConstants := 40 }
 
+/-- Ring-kernel modules (`CLRingScalar`, `CLScalar.tensorScal`, …): as `tensorTarget`, the runnable
+definitions are `@[implemented_by]` bodies that call the externs; no `lcProof` or `unsafeCast` (both
+depend on `lcProof`, which is not one of the three allowed foundations, so the first check rejects
+them). -/
+def ringTarget : Target :=
+  { modPrefix := `NumLeanOpenCL.Data.Ring,
+    structs := [`NumLean.CLBuffer, `NumLean.CLFloat32, `NumLean.CLComplex32], strict := false,
+    minConstants := 20 }
+
 /-- The reduction-tree specification: pure definitions and laws, no structures. -/
 def specTarget : Target :=
   { modPrefix := `NumLeanOpenCL.Spec, structs := [], strict := false, minConstants := 20 }
@@ -144,6 +153,8 @@ run_cmd audit clBufferTarget
 run_cmd audit scalarTarget
 
 run_cmd audit tensorTarget
+
+run_cmd audit ringTarget
 
 run_cmd audit specTarget
 

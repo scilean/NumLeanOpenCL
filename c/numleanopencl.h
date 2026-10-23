@@ -266,6 +266,31 @@ cl_int numleanopencl_layout_swap(const numleanopencl_layout* L, size_t eb, cl_me
                                  size_t errlen);
 
 // ---------------------------------------------------------------------------------------------
+// Ring kernels (`c/numleanopencl_ring.c`, kernels in `opencl/ring.cl`; Lean side
+// `NumLeanOpenCL/Data/Ring/`).
+// ---------------------------------------------------------------------------------------------
+
+// The scalar kinds of the ring program: the values of `CLRingScalar.kind` in Lean.
+#define NUMLEANOPENCL_RING_FLOAT32 0u
+#define NUMLEANOPENCL_RING_COMPLEX32 1u
+// The most by-value arguments after the layout arguments of a ring kernel.
+#define NUMLEANOPENCL_RING_MAX_EXTRA 12
+
+// The program options of `ring.cl` for the scalar kind (those of `scalar.cl`), and its element size in
+// `*eb`. An unknown kind is an internal panic.
+const char* numleanopencl_ring_options(uint32_t kind, size_t* eb);
+
+// Launches the ring kernel `k` once per index of the outer axes of the descriptor `L` (`total > 0`;
+// all asynchronous, global size the inner element count, local size NULL), with the arguments
+// `(mems[0], off_0, …, mems[nl-1], off_{nl-1}, inner, rank, ext, str_0, …, str_{nl-1}, extra…)`:
+// layout `l` walks the buffer `mems[l]` (offsets and `inner` as `ulong`, `rank` as `uint`, extents and
+// strides as `ulong4`, unused axes extent 1 and stride 0), then `n_extra <=
+// NUMLEANOPENCL_RING_MAX_EXTRA` by-value arguments (e.g. the scalar triple of
+// `numleanopencl_scalar_set_args`). Returns the OpenCL error code.
+cl_int numleanopencl_ring_launch(const numleanopencl_layout* L, numleanopencl_kernel* k, const cl_mem* mems,
+                                 const numleanopencl_arg* extra, cl_uint n_extra);
+
+// ---------------------------------------------------------------------------------------------
 // Device scalars (`NumLeanOpenCL/Data/Scalar/Basic.lean`): `CLFloat32`, `CLComplex32` at run time.
 // ---------------------------------------------------------------------------------------------
 

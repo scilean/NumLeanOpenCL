@@ -1985,6 +1985,98 @@ every reduction kernel of this phase. Tests: `OpenCLTests.ReduceSpec` (`#guard`s
   exact) agrees at all sizes. If the layout path matters later, add a proved fast form (`@[csimp]`) of
   `entryAt` for the `leaf` shape, not an `implemented_by`.
 
+#### (b) The ring-kernel layer: `tensorScal` and `tensorAxpy` (2026-10-23)
+
+`opencl/ring.cl`, `c/numleanopencl_ring.c` (declarations in `c/numleanopencl.h`), Lean
+`NumLeanOpenCL/Data/Ring/Basic.lean`, `NumLeanOpenCL/Data/Ring/Elementwise.lean`, aggregator
+`NumLeanOpenCL/Data/Ring.lean` (imported by `NumLeanOpenCL.lean`). This is the pattern for every ring
+operation of the phase.
+
+- **The lib.** The Ring modules are in the default lib `NumLeanOpenCL`, **not** a precompiled
+  `lean_lib NumLeanOpenCL.Data.Ring`. Tried first (globs `.andSubmodules`, `precompileModules := true`,
+  `moreLinkLibs := #[libNumLeanOpenCLNative]`): Lake reports a build cycle. A precompiled module needs the
+  shared libs of the libs of its imports; `NumLeanOpenCL.Data.Tensor.*` belongs to the default lib
+  `NumLeanOpenCL`, whose shared lib contains the root `NumLeanOpenCL`, which imports `Data.Ring`. Making
+  the tensor modules a precompiled lib of their own would break the cycle but restructures Phase 3–4
+  code; not done. Consequence: `#eval` of a ring operation in the editor cannot call the externs (as for
+  the tensor modules); compiled executables (the tests) link them normally.
+- **Kernels** (`ring.cl`, `FP_CONTRACT OFF`, no atomics). Compiled per scalar type with the options of
+  `scalar.cl` (`-DT=float -DR=float -DIS_COMPLEX=0`, `-DT=float2 -DR=float -DIS_COMPLEX=1`; a missing macro
+  is an `#error`). Scalar helpers follow NumLean one float operation per statement: `s_add` componentwise,
+  `s_mul` complex `⟨a*c - b*d, a*d + b*c⟩` (`ac`, `bd`, `re = ac - bd`, `ad`, `bc`, `im = ad + bc`), `s_star`
+  `⟨re, -im⟩` (identity for real). `scalar_arg(val, buf, on_device)` is the rule-2 reader. `layout_offsets`
+  is a copy of `layout.cl`'s (the sources are embedded separately). **Argument order** of every ring
+  kernel: per operand layout `(buffer, offset)`, then `total, rank, ext`, then one stride vector per
+  layout, then the extra by-value arguments (here the scalar triple): `ring_scal(data, off, total, rank,
+  ext, str, a_val, a_buf, a_on_device)` writes `a * x`; `ring_axpy(x, xoff, y, yoff, total, rank, ext, xstr,
+  ystr, a_val, a_buf, a_on_device)` writes `y + a * x` (exactly `Vector.tensorScal`/`Vector.tensorAxpy`).
+  One work item per element of the shape, global size `total`, local size NULL.
+- **C.** `numleanopencl_ring_options(kind, &eb)` (kind 0 = `NUMLEANOPENCL_RING_FLOAT32`, 4 bytes; 1 =
+  `NUMLEANOPENCL_RING_COMPLEX32`, 8 bytes; the element size of the buffers is checked against it) and the
+  generic launcher `numleanopencl_ring_launch(L, kernel, mems, extra, n_extra)`: the argument order above
+  for a 1- or 2-layout descriptor, and the host odometer over the axes beyond `MAX_RANK` (as Phase 4's
+  `layout_launch`, which stays private to `layout.c`). The externs `numleanopencl_ring_scal(n, inst, kind, a,
+  xs, extents, off, strides)` and `numleanopencl_ring_axpy(n, inst, kind, a, xs, ys, extents, xOff, xStrides,
+  yOff, yStrides)`: `numleanopencl_layout_read` (1 or 2 layouts), `numleanopencl_layout_in_bounds` (internal
+  panic), an empty shape returns the output with no OpenCL call (no init), the kernel is built before any
+  allocation, the output goes through `numleanopencl_buffer_unshare` (exclusive: in place; shared, also `xs ==
+  ys`: device copy; host view: upload), a host-view `xs` is uploaded to a temporary released after the
+  launches, and the scalar through `numleanopencl_scalar_set_args` (host: by value, 0 bytes up; pending: its
+  `cl_mem`, no sync).
+- **Lean, `CLRingScalar`.** `class CLRingScalar (K) [ByteRepr K n] [NeZero n] (KCL : outParam Type)
+  [OpenCLType K KCL] [RingOps K] [Star K] [RingOps KCL] [Star KCL]` with `kind : UInt32` and the data laws
+  `toHost_add`, `toHost_mul`, `toHost_zero`, `toHost_star` (the logical bodies of the device scalar ops, not
+  float laws). Instances `Float32`/`CLFloat32` (kind 0) and `Complex32`/`CLComplex32` (kind 1);
+  `CLFloat32.toHost_star` was added (`rfl`). Descriptor helpers `CLScalar.layoutExtents shape`
+  (`loopShape`), `layoutOffset map`, `layoutStrides map` (`loopStrides`), as Phase 4's `copySliceImpl`.
+  `CLScalar.toVector_toHost : (Tensor.toHost x).toVector = x.toVector.map OpenCLType.toHost`.
+- **The Raw/Buf/wrapper pattern** (per operation `op`):
+  1. `@[extern] unsafe def CLScalar.opRaw {e : @& Nat} [_inst : @& ByteRepr K e] [NeZero e] (kind : UInt32)
+     (a : @& KCL) … (descriptor arrays @&, offsets USize)`, declared with no other instance binders (they
+     would become extern arguments);
+  2. `@[implemented_by opBufImpl] def CLScalar.opBuf … : CLBuffer K := (ArrayType.op …).data`, with
+     `opBufImpl` the unsafe descriptor building and Raw call, and `size_opBuf : … .size = m :=
+     size_data_eq _`;
+  3. `def opImpl := tensorOfBuffer (opBuf …) (size_opBuf …)` and `@[expose, implemented_by opImpl] def
+     CLScalar.op … := ArrayType.op …` (the generic body at `Ks := CLBuffer K`).
+  No `lcProof`, no `unsafeCast`. The ring instances `[RingOps K] [Star K] [RingOps KCL] [Star KCL]
+  [CLRingScalar K KCL]` are written on every declaration: section variables used only in a body (the
+  `kind`, the generic op) are not included, and a def and its `implemented_by` target must have the same
+  binders. `CLRingScalar.kind` needs `(n := e)`: `ByteRepr`'s size is not an out-param.
+- **Refinement lemmas.** `CLScalar.toVector_tensorScal`/`toVector_tensorAxpy`: the host values of the
+  result are `Vector.tensorScal`/`tensorAxpy` of the host values (`getElem_tensorScal`/`getElem_tensorAxpy`
+  and the data laws); `CLScalar.toHost_tensorScal`/`toHost_tensorAxpy`: `Tensor.toHost` of the result is
+  NumLean's `ArrayType.tensorScal`/`tensorAxpy` on `Buffer K` with the host data (what the tests compare).
+- **Audit.** `ringTarget` (`NumLeanOpenCL.Data.Ring`, structures `CLBuffer`, `CLFloat32`, `CLComplex32`,
+  non-strict like `tensorTarget`); `lcProof`/`unsafeCast` would fail its foundations check.
+- **Counts** (exact in `Tests/OpenCLTests/RingElementwise.lean`, Float32 and Complex32; `L` = 1, 3 for the
+  rank-5 shape without merges, 0 for an empty shape; always 0 syncs, 0 bytes down, 0 scalar transfers):
+
+  | case | launches | allocations | bytes up |
+  |---|---|---|---|
+  | exclusive output, host `a` | `L` | 0 | 0 |
+  | exclusive output, pending `a` (`x[0]` of a device tensor) | `L` | 0 | 0 |
+  | `tensorScal 2 x` (literal, host scalar), 4096 elements | 1 | 0 | 0 |
+  | shared output (original unchanged) | `L` | 1 | 0 |
+  | host-view output | `L` | 1 | `m·e` |
+  | host-view `x` of `tensorAxpy`, exclusive `y` | `L` | 1 | `nx·e` |
+  | empty shape | 0 | 0 | 0 |
+
+- **Results** (Intel Iris Xe, `lake test`, 2026-10-23): all 77 reported comparisons (contiguous `n = 0, 1,
+  31, 4096, 10^6`, strided, transposed, broadcast `x`, empty 2-D, rank 5 host loop; host and pending `a`;
+  both types; plus `tensorScal 2 x`) are **bit-identical** to NumLean's host evaluation (0 mismatches, max 0
+  ulp); the failing tolerance is 2 ulp per component. 10 runs on fresh exclusive operands give identical
+  bits in every case.
+- **Generated C** (scratch `/tmp/ring_probe/Probe.lean`, outside the repository, `lake env lean --stdin -c`):
+  `CLScalar.tensorAxpy a x (Layout.id h(n)) y (Layout.id h(n)) _` on `(CL Float32)^[n]` compiles to
+  `tensorAxpyImpl` specialised at the call: the descriptor (`HTuple.toVector` of shape and strides, an
+  `Array.mapMUnsafe` to `USize` over the rank entries, `loopShape`/`loopStrides`, `lean_usize_of_nat` of the
+  offsets), the kind as the constant `0`, and one call `numleanopencl_ring_axpy(e, inst, 0, a, xs, ys, …)` with
+  `ys` owned (no `lean_inc`, so an exclusive tensor stays exclusive) and `a`, `xs` borrowed; with general
+  layouts the same. `CLScalar.tensorScal (2 : CLComplex32) x …` is one `numleanopencl_ring_scal(8, inst, 1, two,
+  …)` where `two` is a closed term `numleanopencl_complex32_to_device(2)` (a host scalar). No per-element loop,
+  no `lean_apply`, no `of_elem`/`push_elem`; `tensorOfBuffer` and the size proofs are erased.
+
 ## Phase 6: End to end, benchmarks, documentation
 
 - The NumLean tensor algebra on GPU tensors, through the normal API only: `x + y`, `x - y`,
