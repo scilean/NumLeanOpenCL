@@ -1896,6 +1896,80 @@ and `View.extract`. `lake build NumLeanOpenCL tests` and `lake test` are green w
 Exit criterion: all nine ring operations and scatter-add run as kernels, laws proved, tests and
 determinism checks green, the reduction tree recorded here.
 
+### Settled in Phase 5
+
+#### (a) The reduction tree (2026-10-23)
+
+`NumLeanOpenCL/Spec/Reduce.lean`, namespace `NumLean.OpenCL.Spec`, no externs, imported by
+`NumLeanOpenCL.lean`. It is the one Lean definition of the fixed tree of rule 5, and the logical body of
+every reduction kernel of this phase. Tests: `OpenCLTests.ReduceSpec` (`#guard`s at build time, group
+`ReduceSpec` at run time); the audit target `specTarget` covers `NumLeanOpenCL.Spec`.
+
+- **Definitions** (`K` with `[Add K] [Zero K]`; names as in the file):
+  - `laneCount P N p = (N + P - 1 - p) / P`, the number of indices `p, p + P, …` below `N`
+    (`lane_lt`: `k < laneCount P N p → p + k * P < N`).
+  - `laneSum P N p f`, `f : Fin N → K`: `((0 + f p) + f (p + P)) + …` over the indices `p + k * P < N`
+    in increasing `k` (a `Nat.fold` over `k < laneCount P N p`, so a loop at run time).
+  - `halvingTree k v`, `v : Fin (2^k) → K`: `halvingTree 0 v = v 0`,
+    `halvingTree (k + 1) v = halvingTree k (fun i => v i + v (i + 2^k))`: exactly the kernel loop
+    `for s = L/2 … 1: buf[i] = buf[i] + buf[i + s]` (`halvingTree_zero`, `halvingTree_succ` are `rfl`).
+  - `lanes lgL lgG = 2^lgL * 2^lgG` (`P`), `groupSum lgL lgG N f g = halvingTree lgL (fun l =>
+    laneSum P N (g * L + l) f)` with `L = 2^lgL`, and `treeReduce lgL lgG N f = halvingTree lgG
+    (groupSum lgL lgG N f)`.
+  - Constants, literals, never queried from the device: `reduceLog2Lanes := 8` (`L = 256`),
+    `reduceLog2Groups := 6` (`G = 64`), so `P = 16384`; `treeSum N f := treeReduce reduceLog2Lanes
+    reduceLog2Groups N f`.
+  - Tensor level, generic in `[ArrayType Ks K] [HasDefaultFlatRepr K Ks]`: `entryAt xs xmap j =
+    xs.atLayout xmap (IndexType.fromFin j)` for `j : Fin (HTuple.numel shape)` (row-major order of the
+    shape, last axis fastest: `FinHTuple`'s `fromFin` is `(FinHTuple.equivFin shape).symm`),
+    `Spec.tensorSum xs xmap = treeSum shape.numel (entryAt xs xmap)` and `Spec.tensorDot xs xmap ys
+    ymap = treeSum shape.numel (fun j => star (entryAt xs xmap j) * entryAt ys ymap j)`. Used as
+    `OpenCL.Spec.tensorSum (Ks := …)`.
+- **Laws proved** (no laws about floats): `laneSum_def`, `laneSum_of_le` (`N ≤ p < P` gives `0`),
+  `treeReduce_def`, `groupSum_def`, `treeSum_def`; `laneSum_one` and `treeReduce_zero_zero`: with one lane and
+  one group the tree is `Fin.foldl N (fun acc i => acc + f i) 0` (the sequential left fold from `0`);
+  `map_laneSum`, `map_halvingTree`, `map_treeReduce`, `map_treeSum` for `φ` with `φ 0 = 0` and `φ (a + b) =
+  φ a + φ b`; `map_tensorSum` and `map_tensorDot` (`φ` also multiplicative and `star`-preserving; the
+  relation between the two tensors is stated on the entries, `entryAt xs' xmap' j = φ (entryAt xs xmap j)`,
+  a statement about `Tensor` element maps can be built on it later).
+  *Not yet proved* (needed when a kernel instance wants NumLean's order for one lane): that
+  `entryAt` in order `j = 0, 1, …` is the enumeration `NumLean.entries (0...shape)` that
+  `ArrayType.tensorSum_eq_foldl` folds over (NumLean has the unordered `FinHTuple.sum_map_entries_ofEntry`
+  only). The kernels do not depend on it.
+- **Kernel mapping.** Stage 1 runs `G` work-groups. Lane `p = g * L + l` is work item `l` of group `g`
+  and reads the elements `p, p + P, p + 2P, …` of the flat (row-major) work index, so that adjacent items
+  read adjacent elements (coalesced; through the layout, the flat index is split into the tuple as in
+  the layout kernels). A device whose work-group size `S` is smaller than `L` runs the lanes
+  `l, l + S, …` of the group in a loop in each work item (virtual lanes): a lane sum is a function
+  of `p` only. The `L` lane sums are written to local memory and added by the halving loop
+  (`s = L/2 … 1`, a barrier between steps; the step only reads `buf[i + s]` for `i < s`, so how the indices
+  `i` are shared between work items does not matter). Item 0 writes the group sum to a partial buffer of
+  `G` elements. Stage 2 is one work-group that loads the `G` partials and runs the same halving loop;
+  the result is a pending one-element buffer (the device scalar of `tensorSum`/`tensorDot`; no sync).
+  For `tensorDot` the term is `star x * y`, formed per element before the add (for `Complex32`, with the
+  `+`, `*` and `star` of `Complex32`).
+- **Why it is deterministic.** The value is a function of `(N, f)` only: which work item adds what is fixed
+  by `p` and by the literal constants. There are no atomics, no cross-group communication within a
+  launch (the two stages are two launches, ordered by the in-order queue), and no dependence on the
+  work-group size, the number of compute units or the scheduling. The only device-dependent part is the
+  rounding of `+` and `*` themselves (rule 5, float-semantics limitation).
+- **Empty lanes contribute `0`**, and every non-empty lane starts from `0 + f p`. This is part of the
+  specification: `0 + (-0) = +0`, so `treeSum 1 (fun _ => -0.0) = +0` and `treeReduce 0 0 0 _ = +0`
+  (`#guard`s). No partial sum of the tree is ever `-0` (a sum starting from `+0` cannot be `-0` in
+  round-to-nearest), and `x + 0 = x` for every other `x`, so a kernel may skip empty lanes and empty
+  groups without changing any bit; the logical body keeps the `0`s.
+- **Order is observable.** `Float32` `[2^24, 1, 1, 1]`: the sequential fold gives `2^24`, the tree with
+  4 lanes (`treeReduce 2 0 4`, also `treeSum 4`) gives `(2^24 + 1) + (1 + 1) = 2^24 + 2`
+  (`#guard`s; `tensorSum` on the host `Float32^[4]` too).
+- **Host evaluation** (the test `ReduceSpec`, compiled, `lake test`, this machine, 2026-10-23):
+  `OpenCL.Spec.tensorSum (Ks := Buffer Float32)` on `Float32^[n]` with the identity layout takes 12–14 ms
+  for `n ≤ 4096` (the fixed cost: the 16384 lane loops of the 64 groups) and 195 ms for `n = 10^6`;
+  `treeSum` alone on a plain function takes 41 ms at `10^6`, so about 150 ns per element is the layout
+  path (`fromFin` of `FinHTuple` and `atLayout`). That is acceptable for tests, which compare the
+  kernels with the logical body at `10^6`; the exact-integer check of the test (`i % 7`, every partial sum
+  exact) agrees at all sizes. If the layout path matters later, add a proved fast form (`@[csimp]`) of
+  `entryAt` for the `leaf` shape, not an `implemented_by`.
+
 ## Phase 6: End to end, benchmarks, documentation
 
 - The NumLean tensor algebra on GPU tensors, through the normal API only: `x + y`, `x - y`,

@@ -4,3 +4,4 @@ public import NumLeanOpenCL.Runtime
 public import NumLeanOpenCL.Data.CLBuffer
 public import NumLeanOpenCL.Data.Scalar
 public import NumLeanOpenCL.Data.Tensor
+public import NumLeanOpenCL.Spec.Reduce

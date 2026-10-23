@@ -2,7 +2,7 @@ import Lean
 import NumLeanOpenCL
 
 /-!
-# Audit of `NumLeanOpenCL.Data.CLBuffer.*`, `NumLeanOpenCL.Data.Scalar.*` and `NumLeanOpenCL.Data.Tensor.*` (checked at build time)
+# Audit of `NumLeanOpenCL.Data.CLBuffer.*`, `NumLeanOpenCL.Data.Scalar.*`, `NumLeanOpenCL.Data.Tensor.*` and `NumLeanOpenCL.Spec.*` (checked at build time)
 
 `run_cmd` below fails the build unless, for every constant of those modules:
 
@@ -135,10 +135,16 @@ def tensorTarget : Target :=
     structs := [`NumLean.CLBuffer, `NumLean.CLFloat32, `NumLean.CLComplex32], strict := false,
     minConstants := 40 }
 
+/-- The reduction-tree specification: pure definitions and laws, no structures. -/
+def specTarget : Target :=
+  { modPrefix := `NumLeanOpenCL.Spec, structs := [], strict := false, minConstants := 20 }
+
 run_cmd audit clBufferTarget
 
 run_cmd audit scalarTarget
 
 run_cmd audit tensorTarget
+
+run_cmd audit specTarget
 
 end OpenCLTests.Audit
