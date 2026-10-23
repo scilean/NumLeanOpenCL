@@ -2771,10 +2771,11 @@ whole normalization stays on the device. The readback `Tensor.toHost` is one syn
 a pending scalar is one sync, 4 bytes and one scalar transfer, never memoized (twice: 2 syncs).
 
 **Notes for the gaps step (NumLean API awkward on device scalars).**
-- `x[i]`/`Tensor.get` needs a `Fin n` index with a proof, so generic code over a runtime `n` needs `0 < n`
-  threaded through (`⟨0, hn⟩`); there is no `x[0]` on `Tensor _ (Fin n)` for non-literal `n` without it.
-- `RNorm.rnorm x : R` has `R` as an `outParam`-like implicit: the result type must be ascribed
-  (`(RNorm.rnorm x : CL Float32)`), and `inner (CL Float32) x y` takes the scalar type as an explicit argument.
+- `x[i]`/`Tensor.get` needs a proof that the index is in range, so generic code over a runtime `n` needs `0 < n`
+  threaded through (`x[0]'hn` or `⟨0, hn⟩`); plain `x[0]` on `Tensor _ (Fin n)` with a non-literal `n` fails.
+- `RNorm.rnorm x` elaborates without a result-type ascription (`R` is an `outParam` of `RNorm`; the tests ascribe it
+  only for readability; checked while writing `NUMLEAN_GAPS.md`); `inner (CL Float32) x y` takes the scalar type as an explicit
+  argument, by NumLean's signature.
 - Operators on tensors cannot be tested as closed terms (`x + y` with `x y` known at compile time is evaluated
   at initialisation, outside `OpenCL.withCounters`): the tests route operands through `IO.Ref`/`inside`.
 - The result of `x + y` etc. depends on which operand is exclusive (the left one is the output): an expression
