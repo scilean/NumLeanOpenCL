@@ -187,7 +187,7 @@ theorem toArray_size_ofFnBlocks (m w : Nat) {α : Type} (f : Fin m → α) (g : 
 theorem getElem_toArray_ofFnBlocks (m w : Nat) {α : Type} (f : Fin m → α) (g : α → Fin w → CL K)
     (i : Fin m) (j : Fin w) :
     ((ofFnBlocks (K := K) m w f g).toBuffer.toArray.map OpenCLType.toDevice)[i.val * w + j.val]'(by
-      rw [toArray_size_ofFnBlocks]; exact ArrayType.block_index_lt i j) = g (f i) j :=
+      rw [toArray_size_ofFnBlocks]; exact Nat.mul_add_lt_mul_of_lt_of_lt_right i.2 j.2) = g (f i) j :=
   ArrayType.getElem_toArray_ofFnBlocks_default
     (toArray := fun xs : CLBuffer K => xs.toBuffer.toArray.map OpenCLType.toDevice)
     (ofFn := fun m f => ofFn (K := K) m f) toArray_toBuffer_ofFn m w f g i j
@@ -226,6 +226,9 @@ copy, 0 syncs), `set`/`uset`/`push` write a device scalar in place when the buff
     simp [CLBuffer.toBuffer_swap, Buffer.toArray_swap, CLScalar.map_swap]
   replicate := CLScalar.replicate
   toArray_replicate m x := by simp [Buffer.toArray_replicate]
+  copyRange := CLBuffer.copyRange
+  toArray_copyRange src srcOff dst dstOff len hsrc hdst := by
+    simp [CLBuffer.toBuffer_copyRange, Buffer.toArray_copyRange]
   emptyWithCapacity := CLBuffer.emptyWithCapacity
   toArray_emptyWithCapacity c := by
     simp [CLBuffer.toBuffer_emptyWithCapacity, Buffer.toArray_emptyWithCapacity]

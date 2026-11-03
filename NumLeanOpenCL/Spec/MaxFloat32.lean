@@ -122,9 +122,7 @@ namespace Float32
 
 theorem negInf_toBits : negInf.toBits = 0xff800000 := by decide
 
-theorem unpack_negInf : negInf.toModel.unpack = .infinity .negative := by
-  rw [NumLean.Float32.unpack_eq]
-  rfl
+theorem unpack_negInf : negInf.toModel.unpack = .infinity .negative := rfl
 
 theorem rmax_def (a b : Float32) : ROps.max a b = if b.isNaN then b else if a < b then b else a :=
   rfl
@@ -154,7 +152,7 @@ theorem not_lt_of_isNaN_right (a : Float32) {b : Float32} (h : b.isNaN = true) :
 /-- On non-NaN values, `<` is the order of the extended reals. -/
 theorem lt_iff_extReal {a b : Float32} (ha : a.isNaN = false) (hb : b.isNaN = false) :
     a < b ↔ extReal a.toModel.unpack < extReal b.toModel.unpack :=
-  (lt_iff_unpack a b).trans <| lt_iff_extReal_lt (NumLean.Float32.unpack_isCanonical a) (NumLean.Float32.unpack_isCanonical b)
+  (lt_iff_unpack a b).trans <| lt_iff_extReal_lt (UnpackedFloat.unpack_isCanonical _ _) (UnpackedFloat.unpack_isCanonical _ _)
     ha hb
 
 theorem rmax_of_not_isNaN (a : Float32) {b : Float32} (hb : b.isNaN = false) :
@@ -166,15 +164,15 @@ included. -/
 theorem rmax_assoc (a b c : Float32) :
     ROps.max (ROps.max a b) c = ROps.max a (ROps.max b c) := by
   by_cases hc : c.isNaN = true
-  · simp [rmax_def, hc]
+  · simp [-Float32.isNaN_eq_decide_eq_nan, rmax_def, hc]
   rw [Bool.not_eq_true] at hc
   by_cases hb : b.isNaN = true
-  · simp [rmax_def, hb, hc, not_lt_of_isNaN_left c hb]
+  · simp [-Float32.isNaN_eq_decide_eq_nan, rmax_def, hb, hc, not_lt_of_isNaN_left c hb]
   rw [Bool.not_eq_true] at hb
   have hbc : (if b < c then c else b).isNaN = false := by split <;> assumption
   by_cases ha : a.isNaN = true
-  · simp [rmax_of_not_isNaN _ hb, rmax_of_not_isNaN _ hc, rmax_of_not_isNaN _ hbc,
-      not_lt_of_isNaN_left _ ha]
+  · simp [-Float32.isNaN_eq_decide_eq_nan, rmax_of_not_isNaN _ hb, rmax_of_not_isNaN _ hc,
+      rmax_of_not_isNaN _ hbc, not_lt_of_isNaN_left _ ha]
   rw [Bool.not_eq_true] at ha
   rw [rmax_of_not_isNaN a hb, rmax_of_not_isNaN b hc, rmax_of_not_isNaN _ hc,
     rmax_of_not_isNaN a hbc]
@@ -199,7 +197,7 @@ theorem extReal_eq_bot {x : UnpackedFloat} (hx : x.isNaN = false) (h : extReal x
 theorem rmax_negInf_right (a : Float32) : ROps.max a negInf = a := by
   rw [rmax_of_not_isNaN a negInf_isNaN]
   by_cases ha : a.isNaN = true
-  · simp [not_lt_of_isNaN_left _ ha]
+  · simp [-Float32.isNaN_eq_decide_eq_nan, not_lt_of_isNaN_left _ ha]
   rw [Bool.not_eq_true] at ha
   have : ¬a < negInf := by
     rw [lt_iff_extReal ha negInf_isNaN, unpack_negInf]
@@ -211,7 +209,7 @@ to `-∞`, whose only bit pattern is `0xff800000`. -/
 theorem rmax_negInf_left (a : Float32) : ROps.max negInf a = a := by
   rw [rmax_def]
   by_cases ha : a.isNaN = true
-  · simp [ha]
+  · simp [-Float32.isNaN_eq_decide_eq_nan, ha]
   simp only [ha, Bool.false_eq_true, ↓reduceIte]
   rw [Bool.not_eq_true] at ha
   split
@@ -219,10 +217,9 @@ theorem rmax_negInf_left (a : Float32) : ROps.max negInf a = a := by
   next h =>
     rw [lt_iff_extReal negInf_isNaN ha, unpack_negInf, not_lt] at h
     have hu := extReal_eq_bot ha (le_bot_iff.1 h)
-    apply Float32.toBits_injective
+    apply Float32.toBits_inj.1
     rw [negInf_toBits]
     apply UInt32.toBitVec_inj.1
-    rw [NumLean.Float32.unpack_eq] at hu
     exact (bits_eq_of_unpack_eq_negInfinity _ hu).symm
 
 end Float32
@@ -274,7 +271,8 @@ theorem foldl_entryAt_id (g : R → R → R) (z : R) {n : Nat} (x : Tensor R (Fi
         (fun acc j => g acc (entryAt x (Layout.id h(n)) j)) z =
       Fin.foldl n (fun acc k => g acc x[k]) z :=
   fin_foldl_cast g z (by simp) _ (fun k => x[k]) fun j =>
-    atLayout_id_fromFin x j (Fin.cast (by simp) j) rfl
+    (atLayout_def x _ _).trans ((getElem_nat_congr x (layout_id_fromFin n j) _ (by simpa using j.2)).trans
+      (getElem_fin_eq_getElem_nat x (Fin.cast (by simp) j)).symm)
 
 /-- For a type whose `ROps.max` is associative with a two-sided identity `e`, the order-preserving
 tree of the max kernel over a vector is NumLean's sequential `Tensor.maxEntry`. -/

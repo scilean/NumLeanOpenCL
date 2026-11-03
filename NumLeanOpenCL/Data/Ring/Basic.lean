@@ -2,7 +2,6 @@ module
 
 public import NumLeanOpenCL.Data.Tensor
 public import NumLean.Data.ArrayType.TensorAlgebra
-public import NumLean.Data.Tensor.LoopShape
 
 /-!
 # The ring-kernel layer: `CLRingScalar` and the layout descriptor
@@ -26,6 +25,7 @@ public section
 namespace NumLean
 
 open Tensor Interfaces.Algebra
+open CLBuffer (loopShape loopStrides)
 
 /-- The device scalar `CL K` of `K` has a ring program (`opencl/ring.cl`), selected by `kind`, and
 `toHost` maps its `+`, `*`, `0` and `star` to those of `K` (the logical bodies of the device

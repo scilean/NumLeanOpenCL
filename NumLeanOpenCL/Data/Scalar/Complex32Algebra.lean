@@ -173,7 +173,6 @@ instance : RCOps CLFloat32 CLComplex32 where
   csin := sin
   ccos := cos
   cpow := pow
-  machinePrec := CLFloat32.toDevice 1.1920929e-7
   clog := log
   csqrt := sqrt
   ctan := tan
@@ -182,25 +181,11 @@ instance : RCOps CLFloat32 CLComplex32 where
   ctanh := tanh
   cabs := abs
   carg := arg
-  smul_eq_make := by
-    intros; apply CLComplex32.ext; show (rsmul _ _).toHost = _; simp [smul_real_def]
   re_make := by intros; apply CLFloat32.ext; simp
   make_re_im := by intros; apply CLComplex32.ext; simp
-  algebraMap_eq_make := by intros; apply CLComplex32.ext; simp
-  star_eq_make := by intros; apply CLComplex32.ext; simp [star_def]
-  re_zero := by apply CLFloat32.ext; simp [zero_def]
-  re_add := by intros; apply CLFloat32.ext; simp [add_def]
-  re_sub := by intros; apply CLFloat32.ext; simp [sub_def]
-  re_neg := by intros; apply CLFloat32.ext; simp [neg_def]
-  re_star := by intros; apply CLFloat32.ext; simp [star_def]
-  im_zero := by apply CLFloat32.ext; simp [zero_def]
-  im_add := by intros; apply CLFloat32.ext; simp [add_def]
-  im_sub := by intros; apply CLFloat32.ext; simp [sub_def]
 
 instance : ComplexPairOps CLFloat32 CLComplex32 where
   im_make := by intros; apply CLFloat32.ext; simp [RCOps.im, RCOps.make]
-  im_neg := by intros; apply CLFloat32.ext; simp [RCOps.im, neg_def]
-  im_star := by intros; apply CLFloat32.ext; simp [RCOps.im, star_def]
 
 /-- `a * x + y`: two device operations. -/
 instance : Axpy CLComplex32 CLComplex32 where

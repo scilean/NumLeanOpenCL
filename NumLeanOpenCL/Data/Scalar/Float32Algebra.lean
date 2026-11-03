@@ -160,7 +160,6 @@ instance : RCOps CLFloat32 CLFloat32 where
   csin := CLFloat32.sin
   ccos := CLFloat32.cos
   cpow := CLFloat32.pow
-  machinePrec := toDevice 1.1920929e-7
   clog := CLFloat32.log
   csqrt := CLFloat32.sqrt
   ctan := CLFloat32.tan
@@ -169,14 +168,12 @@ instance : RCOps CLFloat32 CLFloat32 where
   ctanh := CLFloat32.tanh
   cabs := CLFloat32.abs
   carg := CLFloat32.carg
-  im_add := by intros; ext; simp; rfl
-  im_sub := by intros; ext; simp; rfl
 
 /-- `⌊x⌋` as an integer: host data, syncs only for a pending scalar. -/
 def floorInt (x : CLFloat32) : Int := NumLean.Float32.floorInt (toHost x)
 
 /-- The clamped cell index: host data, syncs only for a pending scalar. -/
-def cellIndex (x : CLFloat32) (n : Nat) : Fin (n + 1) := NumLean.Float32.cellIndex (toHost x) n
+def cellIndex (x : CLFloat32) (n : Nat) : Fin (n + 1) := ROps.cellIndex (toHost x) n
 
 /-- Classification: host data, syncs only for a pending scalar. -/
 def isNaN (x : CLFloat32) : Bool := Float32.isNaN (toHost x)
@@ -218,6 +215,7 @@ instance : ROps CLFloat32 where
   isNaN := CLFloat32.isNaN
   isFinite := CLFloat32.isFinite
   isInf := CLFloat32.isInf
+  machinePrec := toDevice 1.1920929e-7
 
 /-- `a * x + y`: two device ops (no fused kernel for scalars). -/
 instance : Axpy CLFloat32 CLFloat32 where

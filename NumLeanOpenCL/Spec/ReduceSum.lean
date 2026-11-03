@@ -135,8 +135,8 @@ sum over the index tuples. -/
 theorem foldl_entries_eq_sum (F : FinHTuple shape → K) :
     (NumLean.entries ((0 : Shape r)...shape)).foldl
         (fun acc a => acc + F (FinHTuple.ofEntry a)) 0 = ∑ i : FinHTuple shape, F i := by
-  rw [foldl_add_eq_sum_map, zero_add, FinHTuple.sum_map_entries_zeroRange]
-  exact sum_fromFin_eq_sum F
+  rw [foldl_add_eq_sum_map, zero_add]
+  exact FinHTuple.sum_map_entries_ofEntry shape F
 
 /-- Over a commutative monoid, `Spec.tensorSum` is the sum over all positions of the shape. -/
 theorem tensorSum_eq_sum {n : Nat} (xs : Tensor K (Fin n)) (xmap : Layout shape h(n)) :
