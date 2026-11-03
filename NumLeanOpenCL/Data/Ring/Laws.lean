@@ -57,7 +57,7 @@ theorem map₂_vector_map {α β : Type} (φ : α → β) {n : Nat} {r : Rank} {
   ext k hk
   simp only [Vector.getElem_map, Layout.getElem_map₂ _ _ _ _ hlayout h]
   split
-  · exact hfg _ _ _
+  · simp [hfg]
   · rfl
 
 end Tensor.Layout
@@ -100,8 +100,8 @@ theorem map_tensorScatterAdd {K K' : Type} [Add K] [Add K'] (φ : K → K')
     (tensorScatterAdd src srcMap dst dstMap).map φ =
       tensorScatterAdd (src.map φ) srcMap (dst.map φ) dstMap := by
   ext k hk
-  have h1 := get_tensorScatterAdd src srcMap dst dstMap ⟨k, hk⟩
-  have h2 := get_tensorScatterAdd (src.map φ) srcMap (dst.map φ) dstMap ⟨k, hk⟩
+  have h1 := getElem_tensorScatterAdd src srcMap dst dstMap ⟨k, hk⟩
+  have h2 := getElem_tensorScatterAdd (src.map φ) srcMap (dst.map φ) dstMap ⟨k, hk⟩
   simp only [Vector.getElem_map]
   change φ (tensorScatterAdd src srcMap dst dstMap)[(⟨k, hk⟩ : Fin m)] = _
   rw [h1, map_tensorScatterAddAt φ hadd]

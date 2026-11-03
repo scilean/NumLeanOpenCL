@@ -289,21 +289,21 @@ theorem entries_zeroRange_map_val {p : HTuple.Profile} (ns : HTuple Nat p) :
   induction ns with
   | unit => rfl
   | leaf n =>
-    show ((foldHTupleEntries (⟨.leaf 0, .leaf n⟩ : Std.Rco (HTuple Nat .leaf))).map Subtype.val) = _
-    rw [foldHTupleEntries.eq_2, List.map_map]
+    show ((HTuple.Range.entries (⟨.leaf 0, .leaf n⟩ : Std.Rco (HTuple Nat .leaf))).map Subtype.val) = _
+    rw [HTuple.Range.entries.eq_2, List.map_map]
     change ((rcoNativeEntries (0...n : Std.Rco Nat)).map (HTuple.leaf ∘ Subtype.val)) = _
-    rw [← List.map_map, rcoNativeEntries_zero_nat_map_val]
+    rw [← List.map_map, rcoNativeEntries_nat_map_val]
     apply List.ext_getElem
     · simp [HTuple.numel]
     · intro k h1 h2
       simp [FinHTuple.equivFin, FinHTuple.leafEquiv]
       rfl
   | @prod p q ns ms hns hms =>
-    show ((foldHTupleEntries (⟨.prod 0 0, .prod ns ms⟩ :
+    show ((HTuple.Range.entries (⟨.prod 0 0, .prod ns ms⟩ :
       Std.Rco (HTuple Nat (.prod p q)))).map Subtype.val) = _
-    rw [foldHTupleEntries.eq_3, List.map_flatMap]
+    rw [HTuple.Range.entries.eq_3, List.map_flatMap]
     simp only [List.map_map, Function.comp_def]
-    have h1 : ∀ a : HTuple Nat p, ((foldHTupleEntries ((0 : HTuple Nat q)...ms)).map
+    have h1 : ∀ a : HTuple Nat p, ((HTuple.Range.entries ((0 : HTuple Nat q)...ms)).map
         fun b => HTuple.prod a b.1) =
         (List.ofFn fun j : Fin ms.numel => ((FinHTuple.equivFin ms).symm j).val).map (HTuple.prod a) := by
       intro a

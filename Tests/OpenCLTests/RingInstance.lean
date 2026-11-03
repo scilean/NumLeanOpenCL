@@ -44,11 +44,11 @@ run_cmd checkSelectedAs (← `(NumLean.TensorRingOps (NumLean.CLBuffer NumLean.C
 run_cmd checkSelectedAs (← `(NumLean.TensorScatterAddOps (NumLean.CLBuffer Float32) NumLean.CLFloat32)) (``NumLean.instTensorScatterAddOpsCLBuffer)
 run_cmd checkSelectedAs (← `(NumLean.TensorScatterAddOps (NumLean.CLBuffer NumLean.Complex32) NumLean.CLComplex32)) (``NumLean.instTensorScatterAddOpsCLBuffer)
 
--- Controls: `Buffer Float32` uses the generic instances (so the head constant tells them apart).
+-- Controls: `Buffer Float32` uses other instances (so the head constant tells them apart).
 run_cmd liftTermElabM do
   let h ← instanceHead (← `(NumLean.TensorRingOps (NumLean.Buffer Float32) Float32))
   if h == ``NumLean.instTensorRingOpsCLBuffer then throwError "the check cannot tell the instances apart"
-  if h != ``NumLean.instTensorRingOpsOfArrayType then throwError "unexpected generic instance {h}"
+  if h != ``NumLean.RealModelOps.toTensorRingOps then throwError "unexpected generic instance {h}"
   let h ← instanceHead (← `(NumLean.TensorScatterAddOps (NumLean.Buffer Float32) Float32))
   if h == ``NumLean.instTensorScatterAddOpsCLBuffer then throwError "the check cannot tell the instances apart"
   if h != ``NumLean.instTensorScatterAddOpsOfArrayType then throwError "unexpected generic instance {h}"

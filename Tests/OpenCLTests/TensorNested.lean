@@ -132,8 +132,8 @@ def nestedBuild (m : Nat) : IO Unit := do
         (Tensor.ofFn fun j => devRow (j.val + z) : ((CL Float32)^[3])^[m])) 0))
       let ((), d) ← OpenCL.withCounters do
         r.modify fun o => o.map fun x => x.set fi row
-      -- in place: one pending component per element of the row, written without allocation
-      check (d.hostSyncs == 0 && d.kernelLaunches == 0 && d.bytesUp == 0)
+      -- in place: one `ArrayType.copyRange` of the row, one launch and no allocation
+      check (d == { kernelLaunches := 1 })
         s!"nested n={m}: set {i} counters {repr d}"
       let some z ← r.get | lost
       let want := hx.set fi (hostRow (i + 1000))

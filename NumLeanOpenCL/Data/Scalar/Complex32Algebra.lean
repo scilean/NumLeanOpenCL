@@ -9,7 +9,7 @@ public import NumLeanOpenCL.Data.Scalar.Complex32Functions
 
 The instances the tensor algebra needs for complex tensors (plan note, "Settled in Phase 2", (b)):
 casts, `AddGroupOps`, `GroupOps`, `FieldOps` (so `RingOps`), `RNorm CLComplex32 CLFloat32`,
-`RCOps CLFloat32 CLComplex32` (so `NormedFieldOps`, `NormedAlgebraOps CLFloat32 CLComplex32`),
+`RCOps CLFloat32 CLComplex32`,
 `ComplexPairOps`, `Axpy` (complex and real) and the mixed `SMul Float32` / `SMul Complex32`. They
 follow NumLean's instances for `Complex32` (`NumLean/Data/Scalars/Complex32/Algebra.lean`) with
 the device operations of the earlier modules. No laws beyond the literal ones that `RCOps` and
@@ -96,11 +96,6 @@ def csmulImpl (a : Complex32) (z : CLComplex32) : CLComplex32 := mul (toDevice a
 @[implemented_by csmulImpl] def csmul (a : Complex32) (z : CLComplex32) : CLComplex32 :=
   toDevice (a * toHost z)
 
--- `Complex32`'s operations on structures, by definition.
-private theorem smul_nat_def (n : Nat) (z : Complex32) : n • z = ⟨n • z.re, n • z.im⟩ := rfl
-private theorem smul_int_def (n : Int) (z : Complex32) : n • z = ⟨n • z.re, n • z.im⟩ := rfl
-private theorem smul_real_def (r : Float32) (z : Complex32) : r • z = ⟨r * z.re, r * z.im⟩ := rfl
-
 @[simp] theorem toHost_nsmul (n : Nat) (z : CLComplex32) : (nsmul n z).toHost = n • z.toHost := by
   simp [nsmul]
 @[simp] theorem toHost_zsmul (n : Int) (z : CLComplex32) : (zsmul n z).toHost = n • z.toHost := by
@@ -151,13 +146,6 @@ instance (x y : Complex32) : Decidable (leHost x y) :=
 instance (x y : Complex32) : Decidable (ltHost x y) :=
   inferInstanceAs (Decidable (x.re < y.re ∧ x.im == y.im))
 
--- `Complex32`'s operations on structures, by definition (the host side of the laws below).
-private theorem add_def (x y : Complex32) : x + y = ⟨x.re + y.re, x.im + y.im⟩ := rfl
-private theorem sub_def (x y : Complex32) : x - y = ⟨x.re - y.re, x.im - y.im⟩ := rfl
-private theorem neg_def (x : Complex32) : -x = ⟨-x.re, -x.im⟩ := rfl
-private theorem star_def (x : Complex32) : Star.star x = ⟨x.re, -x.im⟩ := rfl
-private theorem zero_def : (0 : Complex32) = ⟨0, 0⟩ := rfl
-
 instance : RCOps CLFloat32 CLComplex32 where
   le x y := leHost (toHost x) (toHost y)
   lt x y := ltHost (toHost x) (toHost y)
@@ -173,7 +161,6 @@ instance : RCOps CLFloat32 CLComplex32 where
   csin := sin
   ccos := cos
   cpow := pow
-  machinePrec := CLFloat32.toDevice 1.1920929e-7
   clog := log
   csqrt := sqrt
   ctan := tan
@@ -182,29 +169,14 @@ instance : RCOps CLFloat32 CLComplex32 where
   ctanh := tanh
   cabs := abs
   carg := arg
-  smul_eq_make := by
-    intros; apply CLComplex32.ext; show (rsmul _ _).toHost = _; simp [smul_real_def]
   re_make := by intros; apply CLFloat32.ext; simp
   make_re_im := by intros; apply CLComplex32.ext; simp
-  algebraMap_eq_make := by intros; apply CLComplex32.ext; simp
-  star_eq_make := by intros; apply CLComplex32.ext; simp [star_def]
-  re_zero := by apply CLFloat32.ext; simp [zero_def]
-  re_add := by intros; apply CLFloat32.ext; simp [add_def]
-  re_sub := by intros; apply CLFloat32.ext; simp [sub_def]
-  re_neg := by intros; apply CLFloat32.ext; simp [neg_def]
-  re_star := by intros; apply CLFloat32.ext; simp [star_def]
-  im_zero := by apply CLFloat32.ext; simp [zero_def]
-  im_add := by intros; apply CLFloat32.ext; simp [add_def]
-  im_sub := by intros; apply CLFloat32.ext; simp [sub_def]
 
 instance : ComplexPairOps CLFloat32 CLComplex32 where
   im_make := by intros; apply CLFloat32.ext; simp [RCOps.im, RCOps.make]
-  im_neg := by intros; apply CLFloat32.ext; simp [RCOps.im, neg_def]
-  im_star := by intros; apply CLFloat32.ext; simp [RCOps.im, star_def]
 
 /-- `a * x + y`: two device operations. -/
-instance : Axpy CLComplex32 CLComplex32 where
-  axpy a x y := a * x + y
+instance : Axpy CLComplex32 CLComplex32 := Axpy.ofSMulAdd CLComplex32 CLComplex32
 
 /-- The real `axpy` on the components: `rsmul a x + y`, which is `⟨a * x.re + y.re, a * x.im + y.im⟩`
 (two device operations). -/

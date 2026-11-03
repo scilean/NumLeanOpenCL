@@ -481,16 +481,16 @@ def runType (ty : Ty K) : IO Unit := do
       (disjoint_contiguous1D 0 n (by omega) (by omega) (by omega)) (if n == 0 then 0 else 1)
   -- interleaved ranges: the even and the odd elements of 74
   axpySelfBoth (KCL := KCL) ty "interleaved"
-    ((FinHTupleMap.id h(37)).pair (FinHTupleMap.point h(2) h(0))).linearize
-    ((FinHTupleMap.id h(37)).pair (FinHTupleMap.point h(2) h(1))).linearize
+    ((FinHTupleMap.id h(37)).pair (FinHTupleMap.point h(2) h(0))).linearizeRowMajor
+    ((FinHTupleMap.id h(37)).pair (FinHTupleMap.point h(2) h(1))).linearizeRowMajor
     (injective_linearize_pair (FinHTupleMap.injective_id _) (FinHTupleMap.injective_point _ _))
     (injective_linearize_pair (FinHTupleMap.injective_id _) (FinHTupleMap.injective_point _ _))
     (FinHTupleMap.disjoint_range_linearize
       (FinHTupleMap.disjoint_range_pair_right (FinHTupleMap.disjoint_range_point (by simp)))) 1
   -- two columns of an 8×3 matrix
   axpySelfBoth (KCL := KCL) ty "columns"
-    ((FinHTupleMap.id h(8)).pair (FinHTupleMap.point h(3) h(0))).linearize
-    ((FinHTupleMap.id h(8)).pair (FinHTupleMap.point h(3) h(2))).linearize
+    ((FinHTupleMap.id h(8)).pair (FinHTupleMap.point h(3) h(0))).linearizeRowMajor
+    ((FinHTupleMap.id h(8)).pair (FinHTupleMap.point h(3) h(2))).linearizeRowMajor
     (injective_linearize_pair (FinHTupleMap.injective_id _) (FinHTupleMap.injective_point _ _))
     (injective_linearize_pair (FinHTupleMap.injective_id _) (FinHTupleMap.injective_point _ _))
     (FinHTupleMap.disjoint_range_linearize
@@ -508,7 +508,7 @@ def runType (ty : Ty K) : IO Unit := do
     (disjoint_contiguous1D 0 12 (by omega) (by omega) (by omega)) 1
   -- rows 0 and 3 of a 4×6 matrix
   axpySelfBoth (KCL := KCL) ty "rows"
-    (Layout.row h(4) h(6) h(0)).linearize (Layout.row h(4) h(6) h(3)).linearize
+    ((FinHTupleMap.point h(4) h(0)).pair (FinHTupleMap.id h(6))).linearizeRowMajor ((FinHTupleMap.point h(4) h(3)).pair (FinHTupleMap.id h(6))).linearizeRowMajor
     (injective_linearize_pair (FinHTupleMap.injective_point _ _) (FinHTupleMap.injective_id _))
     (injective_linearize_pair (FinHTupleMap.injective_point _ _) (FinHTupleMap.injective_id _))
     (FinHTupleMap.disjoint_range_linearize

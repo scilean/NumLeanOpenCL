@@ -20,7 +20,7 @@ for
   elements; `scatterAdd` into an injective and into a constant destination) and, for the matrix
   operations, `1×1×1`, `17×33×9`, `256³` (row-major and transposed operands) and `1024³`;
 * **random layouts** from the builders of `OpenCLTests.TensorTypeMatrix` (fixed seed): ranks 1–6, strided
-  axes with offsets, `pair`/`linearize`/`colLinearize` flattenings shifted by `comp`, broadcast
+  axes with offsets, `pair`/`linearizeRowMajor`/`linearizeColMajor` flattenings shifted by `comp`, broadcast
   sources (stride-0 axes: also broadcast scatter destinations, which take the CSR path), empty shapes;
   `axpySelf` on interleaved and block self ranges; `gemv`/`ger`/`gemm` on random row, column and
   inner shapes whose operands are row- or column-major (transposed);

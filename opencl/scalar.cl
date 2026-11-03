@@ -261,14 +261,17 @@ __kernel void scalar_rc2c(int op, __global T* out,
     out[0] = (T)(a * b.x, a * b.y);
 }
 
-// `npowRec z n`: `acc = 1; n times: acc = acc * z`. With `neg != 0` (`zpow` of `negSucc`) the
-// result is the inverse of `npowRec z n`.
+// `npowBinRec n z`, LSB first: `acc = 1; x = z; per bit: if set, acc = acc * x; x = x * x`. With
+// `neg != 0` (`zpow` of `negSucc`) the result is the inverse of `npowBinRec n z`.
 __kernel void scalar_cpow(int op, __global T* out,
                           T a_val, __global const T* a_buf, int a_on_device,
                           ulong n, int neg) {
     T z = a_on_device ? a_buf[0] : a_val;
     T acc = (T)((R)1, (R)0);
-    for (ulong i = 0; i < n; i++) acc = c_mul(acc, z);
+    for (ulong k = n; k != 0; k >>= 1) {
+        if (k & 1) acc = c_mul(acc, z);
+        z = c_mul(z, z);
+    }
     out[0] = neg ? c_inv(acc) : acc;
 }
 

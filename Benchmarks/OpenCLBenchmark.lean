@@ -14,8 +14,8 @@ smoke run). Both sides use NumLean's normal API on the same expression:
 | gemv | `Tensor.matVecMul A x`, threaded on `x` | `A` square `m × m` with `m = 64, 1000, 3162`, i.e. `n = m² ≈ 4096, 10^6, 10^7` matrix elements |
 | gemm | `Tensor.matMul A Z`, threaded on `Z` | `m = 256, 1024, 2048` (`2m³` flops) |
 | maxEntry | `CLTensor.maxEntry x`, resp. `Tensor.maxEntry x` (with `tensorSum` bandwidth at the same size) | `n = 4096, 10^6, 10^7` |
-| logSumExp | `CLTensor.logSumExp x`, resp. `Rounding.logSumExp x` | `n = 4096, 10^6, 10^7` |
-| softmax | `CLTensor.softmax x`, resp. `Rounding.softmax x`, threaded on the output | `n = 4096, 10^6, 10^7` |
+| logSumExp | `CLTensor.logSumExp x`, resp. `Tensor.logSumExp x` | `n = 4096, 10^6, 10^7` |
+| softmax | `CLTensor.softmax x`, resp. `Tensor.softmax x`, threaded on the output | `n = 4096, 10^6, 10^7` |
 
 The matrices are Householder reflections `I − 2vvᵀ`, `v_i = ±1/√m`, so the threaded vector or matrix keeps its norm
 and stays finite. The scalar `a` and the scale of the data are derived from a run-time value (`runtimeOne`, as in
@@ -283,7 +283,7 @@ def benchMax (n : Nat) (p : Plan) (one : Float) : IO Unit := do
 def benchLogSumExp (n : Nat) (p : Plan) (one : Float) : IO Unit := do
   let xH := mkVec (n + 1) one
   let (cpu, cres) ← timeHost p.cpuTrials p.cpuReps (0.0 : Float)
-    (fun t => t * 0.0 + (Rounding.logSumExp xH).toFloat + one)
+    (fun t => t * 0.0 + (Tensor.logSumExp xH).toFloat + one)
   let x : Vec (n + 1) ← pure (Tensor.ofHost xH)
   let s0 : CL Float32 := OpenCLType.toDevice (0 : Float32)
   let (gpu, gres) ← timeGpu "logSumExp" p.gpuTrials p.gpuReps s0 (fun _ => CLTensor.logSumExp x)
@@ -295,7 +295,7 @@ def benchLogSumExp (n : Nat) (p : Plan) (one : Float) : IO Unit := do
 /-- `softmax` threaded on its own output (the entries converge to the uniform distribution; the sum stays 1). -/
 def benchSoftmax (n : Nat) (p : Plan) (one : Float) : IO Unit := do
   let xH := mkVec (n + 1) one
-  let (cpu, cres) ← timeHost p.cpuTrials p.cpuReps xH (fun z => Rounding.softmax z)
+  let (cpu, cres) ← timeHost p.cpuTrials p.cpuReps xH (fun z => Tensor.softmax z)
   let x : Vec (n + 1) ← pure (Tensor.ofHost xH)
   let (gpu, gres) ← timeGpu "softmax" p.gpuTrials p.gpuReps x (fun z => CLTensor.softmax z)
     (fun z => inside (fun (t : Vec (n + 1)) => (Tensor.toHost (X := Float32) t : Float32^[n + 1])) z)

@@ -124,25 +124,19 @@ theorem foldl_add_eq_sum_map {α : Type*} (g : α → K) :
   | a :: l, z => by
     rw [List.foldl_cons, foldl_add_eq_sum_map g l, List.map_cons, List.sum_cons, add_assoc]
 
-/-- The sum over the positions `j : Fin shape.numel` of the row-major order is the sum over the
-index tuples of the shape. -/
-theorem sum_fromFin_eq_sum (F : FinHTuple shape → K) :
-    ∑ j : Fin (HTuple.numel shape), F (IndexType.fromFin j) = ∑ i : FinHTuple shape, F i :=
-  (FinHTuple.equivFin shape).symm.sum_comp F
-
 /-- The sum over the positions of the shape, enumerated by `NumLean.entries (0...shape)`, is the
 sum over the index tuples. -/
 theorem foldl_entries_eq_sum (F : FinHTuple shape → K) :
     (NumLean.entries ((0 : Shape r)...shape)).foldl
         (fun acc a => acc + F (FinHTuple.ofEntry a)) 0 = ∑ i : FinHTuple shape, F i := by
-  rw [foldl_add_eq_sum_map, zero_add, FinHTuple.sum_map_entries_zeroRange]
-  exact sum_fromFin_eq_sum F
+  rw [foldl_add_eq_sum_map, zero_add]
+  exact FinHTuple.sum_map_entries_ofEntry shape F
 
 /-- Over a commutative monoid, `Spec.tensorSum` is the sum over all positions of the shape. -/
 theorem tensorSum_eq_sum {n : Nat} (xs : Tensor K (Fin n)) (xmap : Layout shape h(n)) :
     tensorSum xs xmap = ∑ i : FinHTuple shape, xs.atLayout xmap i := by
   rw [tensorSum, treeSum_eq_sum]
-  exact sum_fromFin_eq_sum _
+  exact FinHTuple.sum_fromFin shape _
 
 /-- Over a commutative monoid, `Spec.tensorDot` is the sum over all positions of the shape of
 `star x * y`. -/
@@ -151,7 +145,7 @@ theorem tensorDot_eq_sum [Mul K] [Star K] {m n : Nat} (xs : Tensor K (Fin n))
     tensorDot xs xmap ys ymap =
       ∑ i : FinHTuple shape, star (xs.atLayout xmap i) * ys.atLayout ymap i := by
   rw [tensorDot, treeSum_eq_sum]
-  exact sum_fromFin_eq_sum (fun i => star (xs.atLayout xmap i) * ys.atLayout ymap i)
+  exact FinHTuple.sum_fromFin shape (fun i => star (xs.atLayout xmap i) * ys.atLayout ymap i)
 
 /-- Over a commutative monoid the tree of the kernels and NumLean's sequential reference sum agree:
 they differ only in the order of the additions. -/

@@ -16,7 +16,7 @@ flat storage of a tensor between the host `Buffer K` and the device `CLBuffer K`
 
 The element type is not determined by the argument alone: `X` comes from the expected type, or is
 given as `Tensor.toHost (X := Float32) x`. The laws are element-wise against `toDevice`/`toHost`:
-`getComp_toHost`, `getComp_ofHost` for every width, and `getElem_toHost`, `getElem_ofHost` for
+`getComp_getElem_toHost`, `getComp_getElem_ofHost` for every width, and `getElem_toHost`, `getElem_ofHost` for
 scalar elements. `OpenCLType (Tensor X I) (Tensor XCL I)` makes `CL (Float32^[n]) = (CL
 Float32)^[n]`, and so on for nested and product elements.
 -/
@@ -67,16 +67,18 @@ syncs). `XCL` is the device element type, taken from the expected type. -/
   simp [toHost, ofHost]
 
 /-- Component `j` of element `i` on the host is the host value of the device component. -/
-theorem getComp_toHost (x : Tensor XCL I) (i : I) (j : Nat) (hj : j < nX) :
-    (toHost (X := X) x).getComp i j hj = OpenCLType.toHost (x.getComp i j hj) := by
-  simp only [Tensor.getComp, data_toHost]
+theorem getComp_getElem_toHost (x : Tensor XCL I) (i : I) (j : Nat) (hj : j < nX) :
+    HasFlatRepr.getComp (Ks := Buffer K) (toHost (X := X) x)[i] j hj =
+      OpenCLType.toHost (HasFlatRepr.getComp (Ks := CLBuffer K) x[i] j hj) := by
+  simp only [getComp_getElem_eq_get, data_toHost]
   rw [CLScalar.arrayGet_eq]
   simp [ArrayType.get]
 
 /-- Component `j` of element `i` on the device is the device value of the host component. -/
-theorem getComp_ofHost (x : Tensor X I) (i : I) (j : Nat) (hj : j < nX) :
-    (ofHost (XCL := XCL) x).getComp i j hj = OpenCLType.toDevice (x.getComp i j hj) := by
-  simp only [Tensor.getComp, data_ofHost]
+theorem getComp_getElem_ofHost (x : Tensor X I) (i : I) (j : Nat) (hj : j < nX) :
+    HasFlatRepr.getComp (Ks := CLBuffer K) (ofHost (XCL := XCL) x)[i] j hj =
+      OpenCLType.toDevice (HasFlatRepr.getComp (Ks := Buffer K) x[i] j hj) := by
+  simp only [getComp_getElem_eq_get, data_ofHost]
   rw [CLScalar.arrayGet_eq]
   simp [ArrayType.get]
 
@@ -91,16 +93,18 @@ variable {I K KCL : Type} {n nI : Nat} [ByteRepr K n] [NeZero n] [OpenCLType K K
 /-- For scalar elements, `x[i]` on the host is the host value of the device scalar `x[i]`. -/
 theorem getElem_toHost (x : Tensor (CL K) I) (i : I) :
     (toHost (X := K) x)[i] = OpenCLType.toHost x[i] := by
-  have e : ∀ (y : Tensor K I), y[i] = y.getComp i 0 (by omega) := fun _ => rfl
-  have e' : x[i] = x.getComp i 0 (by omega) := rfl
-  rw [e, e', getComp_toHost]
+  have e : ∀ y : Tensor K I, y[i] = HasFlatRepr.getComp (Ks := Buffer K) y[i] 0 (by omega) :=
+    fun _ => rfl
+  have e' : x[i] = HasFlatRepr.getComp (Ks := CLBuffer K) x[i] 0 (by omega) := rfl
+  rw [e, e', getComp_getElem_toHost]
 
 /-- For scalar elements, `x[i]` on the device is the device scalar of the host value `x[i]`. -/
 theorem getElem_ofHost (x : Tensor K I) (i : I) :
     (ofHost (XCL := CL K) x)[i] = OpenCLType.toDevice x[i] := by
-  have e : ∀ (y : Tensor (CL K) I), y[i] = y.getComp i 0 (by omega) := fun _ => rfl
-  have e' : x[i] = x.getComp i 0 (by omega) := rfl
-  rw [e, e', getComp_ofHost]
+  have e : ∀ y : Tensor (CL K) I, y[i] = HasFlatRepr.getComp (Ks := CLBuffer K) y[i] 0 (by omega) :=
+    fun _ => rfl
+  have e' : x[i] = HasFlatRepr.getComp (Ks := Buffer K) x[i] 0 (by omega) := rfl
+  rw [e, e', getComp_getElem_ofHost]
 
 end Scalar
 

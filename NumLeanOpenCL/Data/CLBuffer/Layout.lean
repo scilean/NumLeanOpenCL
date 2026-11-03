@@ -1,8 +1,8 @@
 module
 
 public import NumLeanOpenCL.Data.CLBuffer.Basic
+public import NumLeanOpenCL.Runtime
 public import NumLean.Data.Vector.TensorType
-public import NumLean.Data.Tensor.LoopShape
 
 /-!
 # `CLBuffer`: layout copies on the device
@@ -10,8 +10,8 @@ public import NumLean.Data.Tensor.LoopShape
 `copySlice src srcMap dst dstMap` is NumLean's `Vector.copySlice` on device buffers:
 `dst[dstMap i] := src[srcMap i]` for every index `i` of the shape. It runs as the byte-generic
 kernel `copy_layout` of `opencl/layout.cl` (plan rules 7 and 8). The run-time body `copySliceImpl`
-builds the layout descriptor on the host as NumLean's `ArrayType.copySliceImpl` does (extents and
-strides from `loopShape`/`loopStrides`, the offsets as `USize`) and calls the extern
+builds the layout descriptor on the host (extents and strides from `loopShape`/`loopStrides`, the
+offsets as `USize`) and calls the extern
 `copySliceRaw`, which normalises the layouts in C (drops extent-1 axes, merges contiguous axes, and
 loops on the host over the axes beyond the kernel's maximal rank 4) and launches the kernel. Nothing
 is computed per element on the host.
@@ -35,6 +35,7 @@ namespace NumLean
 namespace CLBuffer
 
 open Tensor
+open OpenCL (loopShape loopStrides)
 
 variable {K : Type} {e : Nat} [ByteRepr K e] [NeZero e]
 
@@ -49,7 +50,7 @@ unsafe def copySliceRaw {e : @& Nat} [_inst : @& ByteRepr K e] [NeZero e] (_src 
     (_dstOff : USize) (_dstStrides : @& Array USize) : CLBuffer K :=
   dst
 
-/-- Run-time body of `copySlice`: the layout descriptor as in NumLean's `ArrayType.copySliceImpl`
+/-- Run-time body of `copySlice`: the layout descriptor
 (`loopShape`/`loopStrides`, so a rank-0 shape is one axis of extent 1 and stride 0) and one call of
 the extern `copySliceRaw`. -/
 @[inline] unsafe def copySliceImpl {n m : Nat} {r : Rank} {shape : Shape r} (src : CLBuffer K)
@@ -61,6 +62,28 @@ the extern `copySliceRaw`. -/
   let dstOff := dstMap.offset.toScalar.toUSize
   let dstStrides := loopStrides (dstMap.stride.toVector.map (·.toScalar.toUSize))
   copySliceRaw src dst extents.toArray srcOff srcStrides.toArray dstOff dstStrides.toArray
+
+/-- Run-time body of `copyRange`: `copySliceRaw` on one axis of stride 1. -/
+@[inline] unsafe def copyRangeImpl (src : CLBuffer K) (srcOff : Nat) (dst : CLBuffer K)
+    (dstOff len : Nat) (_hsrc : srcOff + len ≤ src.size) (_hdst : dstOff + len ≤ dst.size) :
+    CLBuffer K :=
+  copySliceRaw src dst #[len.toUSize] srcOff.toUSize #[1] dstOff.toUSize #[1]
+
+/-- `dst[dstOff + k] := src[srcOff + k]` for `k < len`, NumLean's `Buffer.copyRange`: one launch of
+`copy_layout`, no sync. `dst` is consumed and written in place when exclusive; `len = 0` makes no
+OpenCL call. -/
+@[implemented_by copyRangeImpl]
+def copyRange (src : CLBuffer K) (srcOff : Nat) (dst : CLBuffer K) (dstOff len : Nat)
+    (hsrc : srcOff + len ≤ src.size) (hdst : dstOff + len ≤ dst.size) : CLBuffer K :=
+  ofBuffer (src.toBuffer.copyRange srcOff dst.toBuffer dstOff len (by simpa using hsrc)
+    (by simpa using hdst))
+
+@[simp] theorem toBuffer_copyRange (src : CLBuffer K) (srcOff : Nat) (dst : CLBuffer K)
+    (dstOff len : Nat) (hsrc : srcOff + len ≤ src.size) (hdst : dstOff + len ≤ dst.size) :
+    (copyRange src srcOff dst dstOff len hsrc hdst).toBuffer =
+      src.toBuffer.copyRange srcOff dst.toBuffer dstOff len (by simpa using hsrc)
+        (by simpa using hdst) := by
+  simp [copyRange]
 
 theorem size_toArray_toBuffer_of_size {x : CLBuffer K} {m : Nat} (h : x.size = m) :
     x.toBuffer.toArray.size = m := by

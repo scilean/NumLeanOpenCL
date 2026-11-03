@@ -21,13 +21,14 @@ assertion); bytes go up only for `gather` tables.
 | `InjectiveView.set` (shared destination) | 1 | 1 (device copy) | 0 |
 | `InjectiveView.fill` (a scalar) | 2 (`replicate`, `copySlice`) | 1 (the replicated source) | 0 |
 | `Tensor.gather` (flat and nested) | 1 (`copyGather`) | 2 (result, table) | `m * 8` |
-| `View.extract` of `k` elements | 0 | `1 + k` | 0 |
+| `View.extract` of a contiguous layout | 2 (`replicate`, `copyRange`) | 2 (first element, result) | 0 |
+| `View.extract` of `k` elements, otherwise | 0 | `1 + k` | 0 |
 
 `View.extract` is the exception: it does not go through `TensorType`. NumLean's fixed
-`implemented_by` body is `ArrayType.layoutGatherImpl`, an `ofFnBlocks` on `CLBuffer`, which is
-`CLScalar.ofFnBlocks`: one `emptyWithCapacity` (1 allocation) and, per element, one `ofElem` (a
-device scalar, 1 allocation) and one `pushElem` of that pending scalar (a device copy, no
-allocation). No host traffic, but `k` device copies and `1 + k` allocations (plan note, Settled (f)).
+`implemented_by` body is `ArrayType.layoutGatherImpl`. A contiguous layout is one `copyRange` into
+`replicate` of its first element. Any other is one `emptyWithCapacity` (1 allocation) and, per
+element, one `ofElem` (a device scalar, 1 allocation) and one `pushElem` of that pending scalar (a
+device copy, no allocation). No host traffic.
 -/
 
 open NumLean Tensor
@@ -61,32 +62,39 @@ def same {I : Type} {nI : Nat} [IndexType I nI] (d : (CL Float32)^[I]) (h : Floa
   sameElems d.data.toBuffer h.data
 
 /-- A slice: building the view counts nothing; `View.extract` of it equals the host's bitwise and costs
-`1 + k` allocations (`k` the number of elements) and nothing else. -/
-def sliceCase {I J : Type} {nI nJ : Nat} [IndexType I nI] [IndexType J nJ] (label : String) (k : Nat)
+`extractCost`. -/
+def sliceCase {I J : Type} {nI nJ : Nat} [IndexType I nI] [IndexType J nJ] (label : String)
+    (extractCost : OpenCL.Counters)
     {V W : Type} (hx : Float32^[I]) (mkDev : (CL Float32)^[I] → V) (extDev : V → (CL Float32)^[J])
     (mkHost : Float32^[I] → W) (extHost : W → Float32^[J]) : IO Unit := do
   let dx : (CL Float32)^[I] ← inside toDev hx
   let (v, d) ← OpenCL.withCounters (inside mkDev dx)
   expect s!"{label}: building the slice" d {}
   let (e, d) ← OpenCL.withCounters (inside extDev v)
-  expect s!"{label}: View.extract" d { allocations := 1 + k }
+  expect s!"{label}: View.extract" d extractCost
   check (same e (extHost (mkHost hx))) s!"{label}: View.extract differs from the host"
+
+/-- `View.extract` of a contiguous layout: `replicate` of its first element, then one `copyRange`. -/
+def contiguousCost : OpenCL.Counters := { kernelLaunches := 2, allocations := 2 }
+
+/-- `View.extract` of `k` elements of any other layout: the result, and one device scalar per element. -/
+def elementwiseCost (k : Nat) : OpenCL.Counters := { allocations := 1 + k }
 
 def slices : IO Unit := do
   let v := hostVec 10 0
   let a := hostMat 6 8 500
-  sliceCase "vector x[2:7]" 5 v (fun x => x[2:7]&) (fun w => w.toView.extract)
+  sliceCase "vector x[2:7]" contiguousCost v (fun x => x[2:7]&) (fun w => w.toView.extract)
     (fun x => x[2:7]&) (fun w => w.toView.extract)
-  sliceCase "vector x[:]" 10 v (fun x => x[:]&) (fun w => w.toView.extract)
+  sliceCase "vector x[:]" contiguousCost v (fun x => x[:]&) (fun w => w.toView.extract)
     (fun x => x[:]&) (fun w => w.toView.extract)
-  sliceCase "matrix A[1:5, 2:7]" 20 a (fun x => x[1:5, 2:7]&) (fun w => w.toView.extract)
+  sliceCase "matrix A[1:5, 2:7]" (elementwiseCost 20) a (fun x => x[1:5, 2:7]&) (fun w => w.toView.extract)
     (fun x => x[1:5, 2:7]&) (fun w => w.toView.extract)
-  sliceCase "matrix column A[:, 3]" 6 a (fun x => x[:, 3]&) (fun w => w.toView.extract)
+  sliceCase "matrix column A[:, 3]" (elementwiseCost 6) a (fun x => x[:, 3]&) (fun w => w.toView.extract)
     (fun x => x[:, 3]&) (fun w => w.toView.extract)
-  sliceCase "matrix row A[2, :]" 8 a (fun x => x[2, :]&) (fun w => w.toView.extract)
+  sliceCase "matrix row A[2, :]" contiguousCost a (fun x => x[2, :]&) (fun w => w.toView.extract)
     (fun x => x[2, :]&) (fun w => w.toView.extract)
   -- the transposed view, built with `mkView`
-  sliceCase "matrix transpose" 48 a
+  sliceCase "matrix transpose" (elementwiseCost 48) a
     (fun x => (x.mkView ((FinHTupleMap.sndMap h(8) h(6)).prod (FinHTupleMap.fstMap h(8) h(6))) :
       View (CL Float32) (Fin 8 × Fin 6) (Fin 6 × Fin 8)))
     (fun w => w.extract)
