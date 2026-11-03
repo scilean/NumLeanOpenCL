@@ -17,7 +17,7 @@ Contents: [Setup](#setup) · [Design rules](#design-rules-in-short) · [API](#ap
 - **OpenCL.** An OpenCL ICD with a device (`libOpenCL.so`) and the OpenCL headers (`CL/cl.h`). The native library
   `libNumLeanOpenCLNative` (`c/*.c`, built with `-O2 -ffp-contract=off`, linked with `-lOpenCL`) contains the runtime and
   the kernel sources, which are embedded at build time from `opencl/*.cl` (nothing is read from a path at run time).
-- **NumLean** is a git dependency pinned to the tag `v4.34.1` of `github.com/scilean/NumLean` (private; SSH access needed for
+- **NumLean** is a git dependency pinned to the tag `v4.35.0` of `github.com/scilean/NumLean` (private; SSH access needed for
   `lake update`). Lake builds it in `.lake/packages/NumLean`, including its native library `libNumLeanNative`. Bumping the pin is a
   deliberate, separate change. Lean code here is compiled with `-mfma -ffp-contract=off`, as NumLean requires of downstream
   packages.
