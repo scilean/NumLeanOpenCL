@@ -17,11 +17,11 @@ The shift `m` is a scalar argument of the kernel (plan rule 2): a host scalar is
 one (the result of `CLTensor.maxEntry`) is read by the kernel from its buffer. No sync, no upload.
 
 `CLTensor.logSumExp x = m + log (sumExpSub x m)` with `m = CLTensor.maxEntry x`: the shape of NumLean's
-`Rounding.logSumExp` with the tree sum. It is 6 launches before the readback: 2 for the max, 2 for the sum
+`Tensor.logSumExp` with the tree sum. It is 6 launches before the readback: 2 for the max, 2 for the sum
 and one each for the device-scalar `log` and `+` (pending in, pending out, no sync).
 
 `CLTensor.softmax x` is `exp (x[i] - m) / s` with `m = CLTensor.maxEntry x` and `s = CLTensor.sumExpSub x m`: NumLean's
-`Rounding.softmax` with the tree sum. The fused kernel `rsoftmax` computes `d = x[i] - m; e = exp d; q = e / s` per
+`Tensor.softmax` with the tree sum. The fused kernel `rsoftmax` computes `d = x[i] - m; e = exp d; q = e / s` per
 element with `m` and `s` as scalar arguments (host by value, pending read on the device). Its run-time body calls
 `maxEntry`, `sumExpSub` and `softmaxBuf` (the launcher) with `x` owned only in the last call, so that an exclusive `x`
 is overwritten in place (the reductions that read it were enqueued earlier on the in-order queue): 5 launches and
@@ -30,11 +30,11 @@ correctly rounded only on devices that guarantee it, so each element may differ 
 and one more ulp.
 
 **What is exact and what is not.** `CLTensor.maxEntry` is NumLean's `Tensor.maxEntry`, bit for bit. The sum is
-the tree sum, not NumLean's sequential `Rounding.sumExpSub`; over a commutative monoid the two are the same
+the tree sum, not NumLean's sequential `Tensor.sumExpSub`; over a commutative monoid the two are the same
 sum (`OpenCL.Spec.sumExpSubWith_id_eq_foldl`), on floating point they differ in the rounding of the additions,
 and the device `exp` differs from the host's by a few ulps (plan rule 5). Documented bounds, with `W = Σ exp
 (xᵢ - m)` (all terms are nonnegative, `W ≥ 1` when the maximum is finite) and `N = n + 1` terms:
-* between the tree and NumLean's sequential `Rounding.sumExpSub` on the host, the summation bound of the dot
+* between the tree and NumLean's sequential `Tensor.sumExpSub` on the host, the summation bound of the dot
   (any summation tree, each sum within `γ(N+2)·W` of the exact sum of its terms):
   `|tree − seq| ≤ 2·γ(N+2)·W + (N+2)·2^-126`, plus the difference of the terms, the `exp` of the device
   against that of the host, a few ulps each (the tests use `8` ulp `= 2^-20` relative, so `2^-20·W` in all);
@@ -97,7 +97,7 @@ def sumExpSub {n : Nat} (x : (CL Float32)^[n + 1]) (m : CL Float32) : CL Float32
   OpenCL.Spec.sumExpSub x (Layout.id h(n + 1)) m
 
 /-- Max-shifted `logsumexp` on the device: `m + log (Σ exp (x[i] - m))` with `m = CLTensor.maxEntry x`, the
-shape of NumLean's `Rounding.logSumExp` with the tree sum. 6 kernel launches (the `log` and `+` are
+shape of NumLean's `Tensor.logSumExp` with the tree sum. 6 kernel launches (the `log` and `+` are
 device-scalar kernels) and a pending device scalar, no sync. -/
 @[expose] def logSumExp {n : Nat} (x : (CL Float32)^[n + 1]) : CL Float32 :=
   let m := maxEntry x
@@ -131,7 +131,7 @@ unsafe def softmaxImpl {n : Nat} (x : (CL Float32)^[n + 1]) : (CL Float32)^[n + 
   CLScalar.tensorOfBuffer (softmaxBuf x m s) (size_softmaxBuf x m s)
 
 /-- Max-shifted `softmax` on the device: `exp (x[i] - m) / s` with `m = CLTensor.maxEntry x` and `s =
-CLTensor.sumExpSub x m`, the body of NumLean's `Rounding.softmax` with the tree sum. 5 kernel launches (the max 2,
+CLTensor.sumExpSub x m`, the body of NumLean's `Tensor.softmax` with the tree sum. 5 kernel launches (the max 2,
 the sum 2 and the fused `rsoftmax`) and a device tensor whose elements are pending (no sync); `x` is overwritten in
 place when it is exclusive. -/
 @[expose, implemented_by softmaxImpl]
@@ -201,7 +201,7 @@ theorem toHost_logSumExp {n : Nat} (x : (CL Float32)^[n + 1]) :
   rfl
 
 /-- The host image of `softmax`: `exp (x[i] - m') / s'` on the host data, with `m'` NumLean's `Tensor.maxEntry`
-of the host data and `s'` the tree sum `Spec.sumExpSub` of the host data. It is NumLean's `Rounding.softmax`
+of the host data and `s'` the tree sum `Spec.sumExpSub` of the host data. It is NumLean's `Tensor.softmax`
 of `Tensor.toHost x` except that `s'` is the tree sum, not the sequential one. -/
 theorem toHost_softmax {n : Nat} (x : (CL Float32)^[n + 1]) :
     Tensor.toHost (X := Float32) (softmax x) =
@@ -242,7 +242,7 @@ variable {R Rs : Type} [ArrayType Rs R] [HasDefaultFlatRepr R Rs]
 
 /-- **The tree and NumLean's sequential `sumExpSub` differ only in the order of the additions**: over a
 commutative monoid the tree sum at the identity layout is the left fold `Fin.foldl (n + 1) (fun s i => s +
-ex (x[i] - m)) 0` of NumLean's `Rounding.sumExpSub` (with `ex = ROps.exp`). -/
+ex (x[i] - m)) 0` of NumLean's `Tensor.sumExpSub` (with `ex = ROps.exp`). -/
 theorem sumExpSubWith_id_eq_foldl [AddCommMonoid R] [Sub R] (ex : R → R) {n : Nat}
     (x : Tensor R (Fin (n + 1))) (m : R) :
     sumExpSubWith ex x (Layout.id h(n + 1)) m =

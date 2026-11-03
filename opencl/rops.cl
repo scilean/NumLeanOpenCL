@@ -197,7 +197,7 @@ __kernel void rsumexp_stage1(__global const T* x, ulong xoff, ulong total, uint 
 }
 
 // Softmax: `y[yoff + Σ idx·ystr] := exp (x[xoff + Σ idx·xstr] - m) / s` (the body of NumLean's
-// `Rounding.softmax` with the shift `m` and the sum `s` as scalar triples). Layouts as in `ring.cl`.
+// `Tensor.softmax` with the shift `m` and the sum `s` as scalar triples). Layouts as in `ring.cl`.
 __kernel void rsoftmax(__global const T* x, ulong xoff, __global T* y, ulong yoff, ulong total, uint rank,
                        ulong4 ext, ulong4 xstr, ulong4 ystr, T m_val, __global const T* m_buf,
                        int m_on_device, T s_val, __global const T* s_buf, int s_on_device) {

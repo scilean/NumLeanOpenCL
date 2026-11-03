@@ -32,22 +32,19 @@ decoding), with the same logical definition through the representing bytes as `p
 the `CLBuffer.extract` body becomes `ofBuffer (xs.toBuffer.extract start stop)` and the law is
 `Buffer.toArray_extract`.
 
-## `ToString`, `Repr` and `Inhabited` for `Complex32`
+## `ToString` and `Repr` for `Complex32`
 
 **Missing.** NumLean's `Complex32` (`NumLean/Data/Scalars/Complex32/`) has `BEq`, `Zero`, `One`,
-`NatCast` and `OfScientific`, but no `ToString`, `Repr` or `Inhabited` instance, and no `OfNat
+`Inhabited`, `NatCast` and `OfScientific`, but no `ToString` or `Repr` instance, and no `OfNat
 Complex32 n` for `n ≥ 2` (only through `NatCast`, when Mathlib's `instOfNat` applies).
 
 **Local workaround.** `CLComplex32` (`NumLeanOpenCL/Data/Scalar/Basic.lean`) defines its own
 `ToString` (`"(re, im)"`) and `Repr` (`⟨re, im⟩`) by formatting the two parts of `toHost`, and
-`OfNat CLComplex32 n` as `toDevice (Nat.cast n)`. `Inhabited CLComplex32` is the host scalar `0`.
-The tests write `getD` instead of `[i]!` on `Array Complex32`, or declare a test-local
-`Inhabited Complex32`.
+`OfNat CLComplex32 n` as `toDevice (Nat.cast n)`.
 
 **Suggested API.**
 
 ```lean
-instance : Inhabited Complex32 := ⟨⟨0, 0⟩⟩
 instance : ToString Complex32 := ⟨fun z => s!"({z.re}, {z.im})"⟩
 instance : Repr Complex32 where
   reprPrec z _ := "⟨" ++ repr z.re ++ ", " ++ repr z.im ++ "⟩"
@@ -78,7 +75,7 @@ need no local declaration.
 
 ## A device-resident `LookupMap` table
 
-**Awkward.** `Tensor.LookupMap m n` is its host `table : USizeArray` with no identity a device backend can
+**Awkward.** `Tensor.LookupMap m n` is its host `table : Buffer UInt64` with no identity a device backend can
 key on, so `CLBuffer.copyGather` uploads the table on every call (1 allocation, `m * 8` bytes up, no sync;
 about a quarter to a half of the call on the measured sizes, `ai/notes/opencl_backend_plan.md`, Settled
 in Phase 4 (c)). Repeated gathers with one map (a permutation applied to many tensors, `Bucketed` source
@@ -90,12 +87,12 @@ on the array's address would need invalidation rules the backend cannot enforce.
 
 **Suggested API.** A way for `LookupMap` to carry an optional backend-specific payload that the backend
 fills on first use, for example a `LookupMap` field `cache : Option Dynamic` or a class
-`TableCache Ks` with `prepare : USizeArray → TablePrep` used by `TensorType.copyGather`.
+`TableCache Ks` with `prepare : Buffer UInt64 → TablePrep` used by `TensorType.copyGather`.
 
 ## `View.extract` bypasses `TensorType`
 
 **Awkward.** `Tensor.View.extract` is `implemented_by` `extractImpl`, which calls
-`ArrayType.layoutGatherImpl` (`NumLean/Data/ArrayType/Impl/TensorType.lean`): an `ofFnBlocks` of
+`ArrayType.layoutGatherImpl` (`NumLean/Data/ArrayType/StridedTensorType.lean`): an `ofFnBlocks` of
 `ArrayType.uget` reads. That is the right thing for a host `Buffer` (a `USize`-stride loop), but it never
 reaches `TensorType`, so a backend with a faster `copySlice` cannot improve it. On `CLBuffer K` it is
 `CLScalar.ofFnBlocks`: one allocation for the result and, per element, one `ofElem` (a pending device
@@ -125,7 +122,7 @@ class TensorType (Ks : Type) ... where
 `extract` as `copySlice` of the view into a fresh uninitialised destination of `nJ * nX` elements with
 the identity layout, so that every backend's `copySlice` is used.
 
-## `TensorRingOps` has no lawful instance for floating point
+## `TensorRingOps` has no exact lawful instance for floating point
 
 **Awkward.** `LawfulTensorRingOps` states exact-arithmetic laws (sums equal the `Finset` sum, `tensorDot` is
 sesquilinear, ...). On `Float32`/`Complex32` they are false, and a kernel reduction must use a fixed tree that is
@@ -136,9 +133,10 @@ cannot be used on `CLBuffer`.
 **Local workaround.** The wrappers carry host-image laws (`CLScalar.toHost_tensorSum`, ...) and the tree is
 proved equal to the sum over an `AddCommMonoid` (`treeReduce_eq_sum`).
 
-**Suggested API.** A reduction-order parameter in the spec, e.g. a class `ReductionOrder Ks` with a fold-like
-`reduce : (Fin n → K) → K` that `tensorSum`/`tensorDot`/`tensorGemv` are specified by, and `Lawful…` stated
-for an exact `K` only through `reduce = ∑`.
+**NumLean side.** `LawfulRoundingTensorRingOps` and `LawfulRoundingComplexTensorRingOps`
+(`NumLean/Interfaces/Rounding/`) state a-priori bounds valid for every summation order, which the tree meets. That
+closes the gap for code stated with rounding bounds. This backend has no such instance yet; that is work here, not
+in NumLean.
 
 ## The class methods do not elaborate at a concrete storage without binders
 
@@ -179,8 +177,8 @@ probe on 2026-10-23, not kept in the repository; no sync, no host traffic, but t
 | NumLean definition | launches | allocations |
 |---|---|---|
 | `Tensor.maxEntry x` (`NumLean/Data/Tensor/MaxEntry.lean`, a `Fin.foldl` of `ROps.max`) | 999 | 1000 |
-| `Rounding.logSumExp x` (`NumLean/Rounding/LogSumExp.lean`: `maxEntry`, then `sumExpSub` = `Fin.foldl` of `s + exp (x[i] - m)`) | 4001 | 2000 |
-| `Rounding.softmax x` (`maxEntry`, `sumExpSub`, then `Tensor.ofFn fun i => exp (x[i] - m) / s`) | 6999 | 3001 |
+| `Tensor.logSumExp x` (`NumLean/Algorithms/LogSumExp.lean`: `maxEntry`, then `sumExpSub` = `Fin.foldl` of `s + exp (x[i] - m)`) | 4001 | 2000 |
+| `Tensor.softmax x` (`maxEntry`, `sumExpSub`, then `Tensor.ofFn fun i => exp (x[i] - m) / s`) | 6999 | 3001 |
 
 Each is `O(n)` launches where one or two kernels would do. The same holds for every user function of the form
 `Tensor.ofFn fun i => f x[i]`. The README lists `ofFn` as a per-element path to avoid, but NumLean offers no
@@ -189,7 +187,7 @@ vectorized alternative, so `exp`, `abs`, `max`, `sqrt` over a tensor have none.
 **Local workaround.** The logical bodies stay NumLean's. The backend ships the three measured above as kernels:
 `CLTensor.maxEntry` (2 launches, equal to `Tensor.maxEntry` bit for bit), `CLTensor.logSumExp` (6 launches) and
 `CLTensor.softmax` (5 launches), on `(CL Float32)^[n + 1]` (`NumLeanOpenCL/Data/CLTensor/`). GPU code calls these. The hook
-below is still needed for NumLean's own `Tensor.maxEntry`, `Rounding.logSumExp` and `Rounding.softmax` to route to them, and
+below is still needed for NumLean's own `Tensor.maxEntry`, `Tensor.logSumExp` and `Tensor.softmax` to route to them, and
 for every other `Tensor.ofFn fun i => f x[i]`, which has no kernel. Otherwise applications build the host tensor and upload
 it, or use the operations that are kernels (`+`, `•`, `Axpy.axpy`, `inner`, GEMV/GEMM, `mul`).
 
@@ -241,7 +239,7 @@ read on the path of ordinary tensor code:
 
 * **`ROps.cellIndex : R → (n : Nat) → Fin (n + 1)`** and **`ROps.floorInt : R → Int`**
   (`NumLean/Interfaces/Algebra/RCLike/Basic.lean`) return a `Nat`/`Int`, so a pending argument syncs.
-  `Rounding.linearInterp f s` (`NumLean/Rounding/LinearInterp.lean`) is `let k := ROps.cellIndex s n; f[k] +
+  `Tensor.linearInterp f s` (`NumLean/Algorithms/LinearInterp.lean`) is `let k := ROps.cellIndex s n; f[k] +
   (s - floor s) * (f[clamp (k + 1)] - f[k])`: on `(CL Float32)^[100]` it is 3 launches and no sync when `s` is a host
   scalar, and 5 launches, 3 allocations, **1 sync, 1 scalar transfer** when `s` is pending (the result of a
   reduction, say), because the index must reach the host before `f[k]` can be addressed.
@@ -250,7 +248,7 @@ read on the path of ordinary tensor code:
   … else …`, `decide (a ≤ b)` or `a == b` on pending scalars is one sync per evaluation (measured:
   `if p < 1 then …` with a pending `p` is 1 sync, 1 scalar transfer, 4 bytes down, 0 launches). Generic numerical
   code is full of them (clamping, sign tests, convergence tests), and each costs a round trip.
-* **`Tensor.maxEntry`, `Rounding.sumExpSub`, `logSumExp`, `softmax`.** These do *not* sync (the shift `m` stays a
+* **`Tensor.maxEntry`, `Tensor.sumExpSub`, `logSumExp`, `softmax`.** These do *not* sync (the shift `m` stays a
   pending scalar and is passed on as an argument), but they are written as per-element loops, see the entry above;
   the shift is the one data-dependent scalar and it is handled well by `ROps.max`, which is a device operation.
 * **Index and `Nat`/`Float` parameters.** `x[i]`, `Tensor.get` and `Tensor.ofFn` take a `Fin n` (or a function on
@@ -283,7 +281,7 @@ class ROps (R : Type u) ... where
 def Tensor.getAtScalar (f : Tensor R (Fin (n + 1))) (k : R) : R
 ```
 
-with `Rounding.linearInterp` rewritten on `cellScalar`, `getAtScalar` and `selectLT`, which has no sync on any
+with `Tensor.linearInterp` rewritten on `cellScalar`, `getAtScalar` and `selectLT`, which has no sync on any
 backend (its law `toReal (cellScalar s n) = max 0 (min ⌊toReal s⌋ n)` is `cellIndex_exact`). Alternatively (or
 besides) binders that take the scalar in either form, `class ScalarArg (R) (A : Type)` with the host and the
 pending case, so that a definition can state which of its parameters it reads on the host.

@@ -17,9 +17,10 @@ Contents: [Setup](#setup) · [Design rules](#design-rules-in-short) · [API](#ap
 - **OpenCL.** An OpenCL ICD with a device (`libOpenCL.so`) and the OpenCL headers (`CL/cl.h`). The native library
   `libNumLeanOpenCLNative` (`c/*.c`, built with `-O2 -ffp-contract=off`, linked with `-lOpenCL`) contains the runtime and
   the kernel sources, which are embedded at build time from `opencl/*.cl` (nothing is read from a path at run time).
-- **NumLean** is a git dependency pinned to a commit of `github.com/scilean/NumLean` (private; SSH access needed for
+- **NumLean** is a git dependency pinned to the tag `v4.34.1` of `github.com/scilean/NumLean` (private; SSH access needed for
   `lake update`). Lake builds it in `.lake/packages/NumLean`, including its native library `libNumLeanNative`. Bumping the pin is a
-  deliberate, separate change.
+  deliberate, separate change. Lean code here is compiled with `-mfma -ffp-contract=off`, as NumLean requires of downstream
+  packages.
 - **Device selection.** The context, device and in-order queue are created on first use. The environment variable
   `NUMLEAN_OPENCL_DEVICE` chooses the device: unset or empty selects the first GPU, else the first CPU; only decimal
   digits is an index into `OpenCL.deviceNames` (strings `"platform / device"`); anything else is a case-insensitive
@@ -107,7 +108,7 @@ All names are in namespace `NumLean` (the runtime in `NumLean.OpenCL`).
     `exp`/`log`/`/`, so they agree with NumLean's `Rounding.*` only within the documented bounds (host-image theorems
     `toHost_sumExpSub`, `toHost_logSumExp`, `toHost_softmax`; tolerance tests).
   - **Routing.** Until NumLean has the `tensorMax` / op-code `map` hook (`NUMLEAN_GAPS.md`, "A vectorized element-wise `map`
-    hook"), NumLean's generic `Tensor.maxEntry`, `Rounding.logSumExp` and `Rounding.softmax` stay per-element paths on the
+    hook"), NumLean's generic `Tensor.maxEntry`, `Tensor.logSumExp` and `Tensor.softmax` stay per-element paths on the
     device. GPU code calls the `CLTensor.*` versions.
 
 ```lean
@@ -174,7 +175,7 @@ command and often one allocation per element:
 | `Tensor.ofFn`, `ofFn` | 1 allocation plus one staged write (host scalar) or device copy (pending scalar) per element | build the host tensor, `Tensor.ofHost` it |
 | `View.extract` of `k` elements (NumLean's own path, not `TensorType`) | 0 launches, `1 + k` allocations | `InjectiveView.set`/`fill`, `copySlice` |
 | `x[i]` / `x.set i v` in a loop, and nested `x[i]` (4 allocations per row, 2 per pair) | 1 allocation (`set` on an exclusive tensor: 0) and one command per access | slices and the kernels above |
-| `Fin.foldl`/`ofFn` over `x[i]`: `Tensor.maxEntry`, `Rounding.logSumExp`, `softmax` | `O(n)` launches (999, 4001, 6999 launches on 1000 elements) | `CLTensor.maxEntry`, `CLTensor.logSumExp`, `CLTensor.softmax` (2, 6, 5 launches); NumLean's generic ones cannot route to them until the hook of `NUMLEAN_GAPS.md`, "A vectorized element-wise `map` hook", exists |
+| `Fin.foldl`/`ofFn` over `x[i]`: `Tensor.maxEntry`, `Tensor.logSumExp`, `softmax` | `O(n)` launches (999, 4001, 6999 launches on 1000 elements) | `CLTensor.maxEntry`, `CLTensor.logSumExp`, `CLTensor.softmax` (2, 6, 5 launches); NumLean's generic ones cannot route to them until the hook of `NUMLEAN_GAPS.md`, "A vectorized element-wise `map` hook", exists |
 | `OpenCLType.toHost x[i]` per element | 1 allocation and **1 sync** each | one `Tensor.toHost` |
 | `toArray` | one bulk download, 1 sync | only at the end of a computation |
 
