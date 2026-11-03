@@ -92,16 +92,14 @@ fills on first use, for example a `LookupMap` field `cache : Option Dynamic` or 
 ## `View.extract` bypasses `TensorType`
 
 **Awkward.** `Tensor.View.extract` is `implemented_by` `extractImpl`, which calls
-`ArrayType.layoutGatherImpl` (`NumLean/Data/ArrayType/StridedTensorType.lean`): an `ofFnBlocks` of
-`ArrayType.uget` reads. That is the right thing for a host `Buffer` (a `USize`-stride loop), but it never
-reaches `TensorType`, so a backend with a faster `copySlice` cannot improve it. On `CLBuffer K` it is
-`CLScalar.ofFnBlocks`: one allocation for the result and, per element, one `ofElem` (a pending device
-scalar: 1 allocation) and one `pushElem` (a device copy). Extracting a view of `k` elements costs `1 + k`
-allocations and `k` enqueued copies, with no sync and no host traffic
-(`ai/notes/opencl_backend_plan.md`, Settled in Phase 4 (f); asserted in
-`Tests/OpenCLTests/TensorTypeCounts.lean`). One `copySlice` would be one launch and one allocation. It
-shows up as soon as a slice feeds the algebra: `inner (CL Float32) (A[2, :]&).toView.extract y` on an
-8-element row is 2 launches and 11 allocations (Phase 6 (b)).
+`ArrayType.layoutGatherImpl` (`NumLean/Data/ArrayType/StridedTensorType.lean`), so it never reaches `TensorType` and a
+backend with a faster `copySlice` cannot improve it. A contiguous layout is one `ArrayType.copyRange` into `replicate`
+of its first element: on `CLBuffer K` 2 launches and 2 allocations where one `copySlice` would be 1 launch and 1
+allocation. Any other layout is `gatherStrided`: `emptyWithCapacity` and, per element, one `uget` (`ofElem`, a pending
+device scalar: 1 allocation) and one `push` (a device copy). Extracting a view of `k` elements costs `1 + k` allocations
+and `k` enqueued copies, with no sync and no host traffic (asserted in `Tests/OpenCLTests/TensorTypeCounts.lean`). It
+shows up as soon as a slice feeds the algebra: `inner (CL Float32) (A[2, :]&).toView.extract y` on an 8-element row is
+4 launches and 4 allocations (`Tests/OpenCLTests/EndToEndMatrix.lean`).
 
 **Local workaround.** None: the body is a fixed `implemented_by` in NumLean. Code that needs a slice
 on the device uses `InjectiveView.set`/`fill` (which go through `TensorType.copySlice`) or `copySlice`

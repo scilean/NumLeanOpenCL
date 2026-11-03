@@ -173,7 +173,7 @@ command and often one allocation per element:
 | expression | cost on `(CL K)^[n]` | instead |
 |---|---|---|
 | `Tensor.ofFn`, `ofFn` | 1 allocation plus one staged write (host scalar) or device copy (pending scalar) per element | build the host tensor, `Tensor.ofHost` it |
-| `View.extract` of `k` elements (NumLean's own path, not `TensorType`) | 0 launches, `1 + k` allocations | `InjectiveView.set`/`fill`, `copySlice` |
+| `View.extract` (NumLean's own path, not `TensorType`) | contiguous: 2 launches, 2 allocations; `k` elements otherwise: 0 launches, `1 + k` allocations | `InjectiveView.set`/`fill`, `copySlice` |
 | `x[i]` / `x.set i v` in a loop, and nested `x[i]` (4 allocations per row, 2 per pair) | 1 allocation (`set` on an exclusive tensor: 0) and one command per access | slices and the kernels above |
 | `Fin.foldl`/`ofFn` over `x[i]`: `Tensor.maxEntry`, `Tensor.logSumExp`, `softmax` | `O(n)` launches (999, 4001, 6999 launches on 1000 elements) | `CLTensor.maxEntry`, `CLTensor.logSumExp`, `CLTensor.softmax` (2, 6, 5 launches); NumLean's generic ones cannot route to them until the hook of `NUMLEAN_GAPS.md`, "A vectorized element-wise `map` hook", exists |
 | `OpenCLType.toHost x[i]` per element | 1 allocation and **1 sync** each | one `Tensor.toHost` |

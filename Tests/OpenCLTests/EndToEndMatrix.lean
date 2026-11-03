@@ -252,12 +252,14 @@ def runScalar {α : Type} (label : String) (mk : IO α) (f : α → CL Float32) 
   IO.println s!"EndToEndMatrix: {label}: {pretty d}; readback syncs={d1.hostSyncs} down={d1.bytesDown}"
   return v
 
-/-- Building a slice counts nothing; `View.extract` of `k` elements is 0 launches and `1 + k` allocations
-(NumLean's per-element path, Phase 4 (f)); the result equals the host's bitwise. -/
-def sliceCase {I J : Type} {nI nJ : Nat} [IndexType I nI] [IndexType J nJ] (label : String) (k : Nat)
+/-- Building a slice counts nothing; `View.extract` costs `extractCost`: 2 launches and 2 allocations for a
+contiguous layout, 0 launches and `1 + k` allocations for `k` elements of any other (NumLean's
+per-element path); the result equals the host's bitwise. -/
+def sliceCase {I J : Type} {nI nJ : Nat} [IndexType I nI] [IndexType J nJ] (label : String)
+    (extractCost : OpenCL.Counters)
     (hx : Float32^[I]) (dev : (CL Float32)^[I] → (CL Float32)^[J]) (host : Float32^[I] → Float32^[J]) :
     IO Unit := do
-  let got ← runTensor label (up hx) dev (cnt 0 (1 + k))
+  let got ← runTensor label (up hx) dev extractCost
   exactEq label got (host hx).data.toArray
 
 /-- `InjectiveView.set`: one `copySlice` launch into an exclusive destination. -/
@@ -271,11 +273,11 @@ def setCase {I : Type} {nI : Nat} [IndexType I nI] (label : String) (hdst hsrc :
 def slices : IO Unit := do
   let v := hostVec 10 0
   let a := hostMat 6 8 500
-  sliceCase "slice x[2:7]& extract" 5 v (fun x => (x[2:7]&).toView.extract) (fun x => (x[2:7]&).toView.extract)
-  sliceCase "slice A[1:5, 2:7]& extract" 20 a (fun x => (x[1:5, 2:7]&).toView.extract)
+  sliceCase "slice x[2:7]& extract" (cnt 2 2) v (fun x => (x[2:7]&).toView.extract) (fun x => (x[2:7]&).toView.extract)
+  sliceCase "slice A[1:5, 2:7]& extract" (cnt 0 21) a (fun x => (x[1:5, 2:7]&).toView.extract)
     (fun x => (x[1:5, 2:7]&).toView.extract)
-  sliceCase "slice A[:, 3]& extract" 6 a (fun x => (x[:, 3]&).toView.extract) (fun x => (x[:, 3]&).toView.extract)
-  sliceCase "slice A[2, :]& extract" 8 a (fun x => (x[2, :]&).toView.extract) (fun x => (x[2, :]&).toView.extract)
+  sliceCase "slice A[:, 3]& extract" (cnt 0 7) a (fun x => (x[:, 3]&).toView.extract) (fun x => (x[:, 3]&).toView.extract)
+  sliceCase "slice A[2, :]& extract" (cnt 2 2) a (fun x => (x[2, :]&).toView.extract) (fun x => (x[2, :]&).toView.extract)
   -- set between slices (exclusive destination: in place)
   let b := hostMat 6 8 900
   setCase "InjectiveView.set dst[1:6]& := src[2:7]&" (hostVec 10 100) v
@@ -330,11 +332,11 @@ def algebra : IO Unit := do
   gemvBound "View.matVecMul A[2:34, 10:280]& x[5:275]&" 270
     (rowW subA.data.toArray subx.data.toArray 32 270) got
     (View.matVecMul (A3[2:34, 10:280]&).toView (x3[5:275]&).toView).data.toArray
-  -- a row extracted from a matrix (`1 + 8` allocations), then `inner` with a vector (2 launches, 2 allocations)
+  -- a row extracted from a matrix (2 launches, 2 allocations), then `inner` with a vector (the same)
   let rowH := (A2[2, :]&).toView.extract
   let yH := hostVec 8 21
   let v ← runScalar "inner (A[2, :]&).extract y" (do return (← up A2, ← up yH))
-    (fun (p : Mat 6 8 × Vec 8) => inner (CL Float32) (p.1[2, :]&).toView.extract p.2) (cnt 2 11)
+    (fun (p : Mat 6 8 × Vec 8) => inner (CL Float32) (p.1[2, :]&).toView.extract p.2) (cnt 4 4)
   let seq : Float32 := inner Float32 rowH yH
   let W := (rowH.data.toArray.zip yH.data.toArray).foldl (fun acc (a, b) => acc + a.toFloat.abs * b.toFloat.abs) 0
   check ((v.toFloat - seq.toFloat).abs ≤ seqBound 8 W) s!"inner of an extracted row: {v} vs {seq}"
