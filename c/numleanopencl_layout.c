@@ -291,7 +291,7 @@ LEAN_EXPORT lean_obj_res numleanopencl_buffer_swap_slice_self(b_lean_obj_arg n, 
 
 // `CLBuffer.copyGather {m n' width} (src : @& CLBuffer K) (srcMap : @& LookupMap m n') : CLBuffer K`
 // (the extern receives `n`, `inst`, `m`, `n'`, `width`, `src`, `table`, all borrowed: a `LookupMap` is
-// its `table : USizeArray` at run time, the proofs are erased). The result has `m * width` elements,
+// its `table : Buffer UInt64`, a `ByteArray`, at run time, the proofs are erased). The result has `m * width` elements,
 // block `b` being block `table[b]` of `src`.
 // * `m * width = 0`: the empty buffer object, no OpenCL call (also no init).
 // * Otherwise the program is built first, then: the result is 1 allocation of `m * width` elements;
@@ -299,16 +299,11 @@ LEAN_EXPORT lean_obj_res numleanopencl_buffer_swap_slice_self(b_lean_obj_arg n, 
 //   write command, no sync) and released after the launch (safe with pending commands); then one
 //   launch of `gather_blocks`. A host-view `src` gets a temporary upload (1 allocation, its bytes up),
 //   released after the launch.
-// * A `USizeArray` is a packed scalar array of `size_t` or a boxed `Array USize` (see NumLean's
-//   `c/scalar_arrays.c`): a packed table of 8-byte entries is uploaded straight from its memory, any
-//   other is first packed into a temporary host array of `ulong`.
+// * The table is a `Buffer UInt64`, at run time a `ByteArray` of little-endian entries: it is uploaded
+//   straight from its memory.
 // * The table entries are trusted to be below `n'` (`LookupMap.table_bound`); `m` and `n' * width` are
 //   checked against the table size and the source size (an internal panic if they differ).
 // On failure it panics and returns the empty buffer object.
-static size_t usize_table_size(b_lean_obj_arg t) {
-    return lean_is_sarray(t) ? lean_sarray_size(t) / sizeof(size_t) : lean_array_size(t);
-}
-
 LEAN_EXPORT lean_obj_res numleanopencl_buffer_copy_gather(b_lean_obj_arg n, b_lean_obj_arg inst, b_lean_obj_arg m_arg,
                                                           b_lean_obj_arg np_arg, b_lean_obj_arg width_arg,
                                                           b_lean_obj_arg src, b_lean_obj_arg table) {
@@ -317,7 +312,7 @@ LEAN_EXPORT lean_obj_res numleanopencl_buffer_copy_gather(b_lean_obj_arg n, b_le
     numleanopencl_view_of(n, src, &vs);
     size_t eb = vs.elem_bytes;
 #define GATHER_EMPTY() numleanopencl_buffer_box(NULL, eb, 0, 0)
-    size_t m = usize_table_size(table);
+    size_t m = lean_sarray_size(table) / sizeof(cl_ulong);
     if (!lean_is_scalar(m_arg) || lean_unbox(m_arg) != m) lean_internal_panic("NumLeanOpenCL: copyGather: table size differs from m");
     if (m == 0) return GATHER_EMPTY();
     // `m > 0`: the width and `n' * width` must be scalars.
@@ -337,24 +332,8 @@ LEAN_EXPORT lean_obj_res numleanopencl_buffer_copy_gather(b_lean_obj_arg n, b_le
     e = numleanopencl_view_device_mem(&vs, &smem);
     if (e != CL_SUCCESS) return numleanopencl_panic_cl(GATHER_EMPTY(), "clCreateBuffer", e);
     // The table as `ulong`s on the device.
-    cl_ulong* packed = NULL;
-    const void* host_table;
-    if (lean_is_sarray(table) && sizeof(size_t) == sizeof(cl_ulong)) {
-        host_table = lean_sarray_cptr(table);
-    } else {
-        packed = (cl_ulong*)malloc(m * sizeof(cl_ulong));
-        if (!packed) {
-            numleanopencl_view_release(&vs);
-            lean_internal_panic_out_of_memory();
-        }
-        for (size_t i = 0; i < m; i++)
-            packed[i] = lean_is_sarray(table) ? (cl_ulong)((const size_t*)lean_sarray_cptr(table))[i]
-                                              : (cl_ulong)usize_at(table, i);
-        host_table = packed;
-    }
     size_t table_bytes = m * sizeof(cl_ulong);
-    cl_mem tmem = numleanopencl_alloc(table_bytes, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, (void*)host_table, &e);
-    free(packed);
+    cl_mem tmem = numleanopencl_alloc(table_bytes, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, lean_sarray_cptr(table), &e);
     if (!tmem) {
         numleanopencl_view_release(&vs);
         return numleanopencl_panic_cl(GATHER_EMPTY(), "clCreateBuffer", e);

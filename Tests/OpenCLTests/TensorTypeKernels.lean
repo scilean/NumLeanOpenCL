@@ -7,7 +7,7 @@ import OpenCLTests.CLBuffer
 
 `CLBuffer.copySlice` (the layout copy kernel `opencl/layout.cl`) on `Float32` and `UInt8`, with
 layouts built from NumLean's combinators: contiguous, strided, a rank-2 transposed source, a strided
-submatrix (`pair`, `linearize`), broadcast sources along either axis (`sndMap`/`fstMap`), a rank-0
+submatrix (`pair`, `linearizeRowMajor`), broadcast sources along either axis (`sndMap`/`fstMap`), a rank-0
 layout, empty shapes, and rank-5 and rank-6 layouts, merging (row-major on both sides: one launch)
 and not merging (a row-major source against a column-major destination: the host loops over the
 axes beyond rank 4, one launch per outer index).
@@ -34,8 +34,7 @@ unchanged; host-view `data`: plus 1 allocation and `m * n` bytes up; an empty sh
 
 `copyGather` (the kernel `gather_blocks`, the table uploaded per call) on `Float32` and `UInt8`:
 `m = 0`, `width = 0`, widths 1, 3 and 16, permutations, repeated and out-of-order indices, tables from
-`LookupMap.mk?` of a `push`-built, an `iota` and a `replicate` `USizeArray` and of a boxed `Array USize`
-(cast to a `USizeArray`: the extern must also read that representation), and a host-view source.
+`LookupMap.mk?` of a `push`-built, an `ofFn` and a `replicate` `Buffer UInt64`, and a host-view source.
 Bit for bit against the host `TensorType.copyGather` on `Buffer K`. Counters: 1 launch, 2 allocations
 (result and table), `m * 8` bytes up, 0 syncs (a host-view source adds 1 allocation and its bytes up);
 an empty result: all zeros. `measureGather` prints (does not check) what the per-call table upload costs.
@@ -169,11 +168,11 @@ def runAll {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] [HasDefaultFlatRepr K 
   -- rank-2 transposed source: a column-major 5×7 block read into a row-major one
   runLayouts (t "transposed") gen (colMajorAt h(5, 7) 40 3 (by decide))
     (rowMajorAt h(5, 7) 39 4 (by decide)) (injective_rowMajorAt _ _ _ _) 1
-  -- strided submatrix (`pair`, `linearize`): rows 1, 3, 5, 7 and columns 3..7 of a 10×9 matrix,
+  -- strided submatrix (`pair`, `linearizeRowMajor`): rows 1, 3, 5, 7 and columns 3..7 of a 10×9 matrix,
   -- into a column-major block
   runLayouts (t "submatrix") gen
     ((FinHTupleMap.strided1D (len := 4) (n := 10) 1 2 (by omega)).pair
-      (Layout.contiguous1D (len := 5) (n := 9) 3 (by omega))).linearize
+      (Layout.contiguous1D (len := 5) (n := 9) 3 (by omega))).linearizeRowMajor
     (colMajorAt h(4, 5) 25 2 (by decide)) (injective_colMajorAt _ _ _ _) 1
   -- broadcast sources: a row of 6 repeated over 4 rows (`sndMap`), a column of 4 over 6 columns
   -- (`fstMap`, strided)
@@ -277,10 +276,10 @@ def runSelfBoth {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] [HasDefaultFlatRe
     (fun b => if hb : b.size = m then hostCopySliceSelf (n := n) b map' map hmap h.symm hb else b)
 
 
-/-- `(f.pair g).linearize` is injective when `f` and `g` are. -/
+/-- `(f.pair g).linearizeRowMajor` is injective when `f` and `g` are. -/
 theorem injective_linearize_pair {p q p' q' : Rank} {src : Shape p} {dst : Shape q} {src' : Shape p'}
     {dst' : Shape q'} {f : FinHTupleMap src dst} {g : FinHTupleMap src' dst'} (hf : f.Injective)
-    (hg : g.Injective) : (f.pair g).linearize.Injective :=
+    (hg : g.Injective) : (f.pair g).linearizeRowMajor.Injective :=
   FinHTupleMap.injective_comp _ _ (FinHTupleMap.injective_rowMajorMap _)
     (FinHTupleMap.injective_of_pair hf hg)
 
@@ -316,18 +315,18 @@ theorem disjoint_broadcast :
 def runSelfAll {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] [HasDefaultFlatRepr K (Buffer K)]
     (label : String) (gen : Nat → K) : IO Unit := do
   let t := fun (s : String) => s!"{label} {s}"
-  -- interleaved ranges: the even and the odd elements of 74 (`pair`, `point`, `linearize`)
+  -- interleaved ranges: the even and the odd elements of 74 (`pair`, `point`, `linearizeRowMajor`)
   runSelfBoth (n := n) (t "interleaved") gen
-    ((FinHTupleMap.id h(37)).pair (FinHTupleMap.point h(2) h(0))).linearize
-    ((FinHTupleMap.id h(37)).pair (FinHTupleMap.point h(2) h(1))).linearize
+    ((FinHTupleMap.id h(37)).pair (FinHTupleMap.point h(2) h(0))).linearizeRowMajor
+    ((FinHTupleMap.id h(37)).pair (FinHTupleMap.point h(2) h(1))).linearizeRowMajor
     (injective_linearize_pair (FinHTupleMap.injective_id _) (FinHTupleMap.injective_point _ _))
     (injective_linearize_pair (FinHTupleMap.injective_id _) (FinHTupleMap.injective_point _ _))
     (FinHTupleMap.disjoint_range_linearize
       (FinHTupleMap.disjoint_range_pair_right (FinHTupleMap.disjoint_range_point (by simp)))) 1
   -- the same with a column of an 8×3 matrix against another one (strides 3)
   runSelfBoth (n := n) (t "columns") gen
-    ((FinHTupleMap.id h(8)).pair (FinHTupleMap.point h(3) h(0))).linearize
-    ((FinHTupleMap.id h(8)).pair (FinHTupleMap.point h(3) h(2))).linearize
+    ((FinHTupleMap.id h(8)).pair (FinHTupleMap.point h(3) h(0))).linearizeRowMajor
+    ((FinHTupleMap.id h(8)).pair (FinHTupleMap.point h(3) h(2))).linearizeRowMajor
     (injective_linearize_pair (FinHTupleMap.injective_id _) (FinHTupleMap.injective_point _ _))
     (injective_linearize_pair (FinHTupleMap.injective_id _) (FinHTupleMap.injective_point _ _))
     (FinHTupleMap.disjoint_range_linearize
@@ -344,9 +343,9 @@ def runSelfAll {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] [HasDefaultFlatRep
     (Layout.contiguous1D (len := 12) (n := 24) 12 (by omega))
     (FinHTupleMap.injective_contiguous1D _ _) (FinHTupleMap.injective_contiguous1D _ _)
     (disjoint_contiguous1D 0 12 (by omega) (by omega) (by omega)) 1
-  -- rank 2: rows 0 and 3 of a 4×6 matrix (`Layout.row`)
+  -- rank 2: rows 0 and 3 of a 4×6 matrix (`pair`, `point`)
   runSelfBoth (n := n) (t "rows") gen
-    (Layout.row h(4) h(6) h(0)).linearize (Layout.row h(4) h(6) h(3)).linearize
+    ((FinHTupleMap.point h(4) h(0)).pair (FinHTupleMap.id h(6))).linearizeRowMajor ((FinHTupleMap.point h(4) h(3)).pair (FinHTupleMap.id h(6))).linearizeRowMajor
     (injective_linearize_pair (FinHTupleMap.injective_point _ _) (FinHTupleMap.injective_id _))
     (injective_linearize_pair (FinHTupleMap.injective_point _ _) (FinHTupleMap.injective_id _))
     (FinHTupleMap.disjoint_range_linearize
@@ -388,15 +387,8 @@ def hostCopyGather {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] [HasDefaultFla
     (⟨src, by rw [Nat.mul_one]; exact hs⟩ : Tensor K (Fin (n' * width))) map).data
 
 /-- A packed table (`push` on an empty scalar array). -/
-def pushTable (xs : List Nat) : USizeArray :=
-  xs.foldl (fun t x => t.push x.toUSize) (USizeArray.emptyWithCapacity xs.length)
-
-/-- A boxed table: the elements as an `Array USize`, cast to a `USizeArray` without packing (the
-runtime's representation of a table that was not built by the scalar-array primitives). -/
-unsafe def boxedTableUnsafe (xs : List Nat) : USizeArray :=
-  unsafeCast (xs.toArray.map (·.toUSize))
-
-@[implemented_by boxedTableUnsafe] opaque boxedTable (xs : List Nat) : USizeArray
+def pushTable (xs : List Nat) : Buffer UInt64 :=
+  xs.foldl (fun t x => t.push x.toUInt64) (Buffer.emptyWithCapacity xs.length)
 
 /-- One gather, with a device source and a host-view source, against the host. -/
 def runGather {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] [HasDefaultFlatRepr K (Buffer K)]
@@ -434,7 +426,7 @@ def runGather {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] [HasDefaultFlatRepr
 
 /-- `runGather` for a table that must be a valid `LookupMap m n'`. -/
 def runGatherTable {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] [HasDefaultFlatRepr K (Buffer K)]
-    (tag : String) (gen : Nat → K) (m n' width : Nat) (table : USizeArray) : IO Unit :=
+    (tag : String) (gen : Nat → K) (m n' width : Nat) (table : Buffer UInt64) : IO Unit :=
   match LookupMap.mk? m n' table with
   | some map => runGather (n := n) tag gen m n' width map
   | none => check false s!"{tag}: invalid table"
@@ -458,22 +450,17 @@ def runGatherAll {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] [HasDefaultFlatR
   -- a pseudo-random table, 5000 blocks of 3
   go (t "random w=3") gen 5000 301 3 (pushTable ((List.range 5000).map fun i => (i * 7919 + 13) % 301))
   go (t "random w=16") gen 300 41 16 (pushTable ((List.range 300).map fun i => (i * 31 + 5) % 41))
-  -- `iota` and `replicate`
-  go (t "iota w=3") gen 100 100 3 (USizeArray.iota 100 (by have := USize.le_size; unfold USizeArray.FitsByteCapacity; omega))
-  go (t "replicate w=16") gen 50 9 16 (USizeArray.replicate 50 4)
-  -- a boxed `Array USize` table
-  go (t "boxed w=1") gen 5 6 1 (boxedTable [5, 0, 0, 3, 2])
-  go (t "boxed w=3") gen 7 6 3 (boxedTable [5, 5, 0, 3, 3, 1, 0])
+  -- `ofFn` and `replicate`
+  go (t "ofFn w=3") gen 100 100 3 (Buffer.ofFn 100 fun i => i.1.toUInt64)
+  go (t "replicate w=16") gen 50 9 16 (Buffer.replicate 50 4)
 
 /-- Prints (does not check) the cost of the per-call table upload: a gather of `m` blocks of `width`
 elements against an upload of the same table bytes (`ofBuffer` of a `UInt64` buffer of `m` entries),
 each ended by a sync that reads one element back. Median of five runs, in milliseconds. -/
 def measureGather (m n' width : Nat) : IO Unit := do
   let srcB := mkBuffer genFloat32 (n' * width) 0
-  -- `USizeArray.mk` packs an `Array` (a `push` loop would copy the table on every push)
-  let table : USizeArray := ⟨Array.ofFn fun (i : Fin m) => ((i.val * 7919 + 13) % n').toUSize⟩
   let tableB : Buffer UInt64 := mkBuffer (fun i => (i * 7919 + 13) % n' |>.toUInt64) m 0
-  let some map := LookupMap.mk? m n' table | check false "measureGather: invalid table"
+  let some map := LookupMap.mk? m n' tableB | check false "measureGather: invalid table"
   let src ← inside CLBuffer.ofBuffer srcB
   if hs : src.size = n' * width then
     let sync (x : CLBuffer Float32) : IO Unit := do

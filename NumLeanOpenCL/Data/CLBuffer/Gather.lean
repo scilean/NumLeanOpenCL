@@ -11,7 +11,7 @@ public import NumLean.Data.Tensor.Lookup
 consecutive elements, block `b` being block `srcMap.table[b]` of `src`. It runs as the byte-generic
 kernel `gather_blocks` of `opencl/layout.cl` (plan rules 7 and 8): one work item per result element.
 
-At run time a `LookupMap` is its `table : USizeArray` (a structure with one relevant field; the
+At run time a `LookupMap` is its `table : Buffer UInt64`, a `ByteArray` (a structure with one relevant field; the
 proofs are erased), so `copyGather` is a direct `@[extern]` and the table is passed as it is. The table
 lives on the host: each call uploads it to a temporary device buffer (1 allocation, `m * 8` bytes up,
 no write command, no sync), which is released after the launch. The result is 1 allocation of

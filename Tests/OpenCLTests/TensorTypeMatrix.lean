@@ -15,7 +15,7 @@ The four `CLBuffer` data-movement operations (`copySlice`, `copySliceSelf`, `swa
 **Layouts.** A fixed-seed generator picks the axes of a shape: extent `e` and the size `N = 1 + 2e +
 pad` of the matching axis of a strided space. Each layout picks per axis an offset `o ≤ 1` and a
 stride `1 ≤ inc ≤ 2` (`strided1D o inc` into `h(N)`), combines the axes with `pair`, and is flattened
-row-major (`linearize`) or column-major (`colLinearize`, the transposed axis order), then shifted by
+row-major (`linearizeRowMajor`) or column-major (`linearizeColMajor`, the transposed axis order), then shifted by
 a random offset into a larger buffer (`comp` with `contiguous1D`). A source may also broadcast: an
 axis ignored by `const … |>.prod (rest.comp sndMap)`, or all later axes ignored by
 `(axis.comp fstMap).prod (const …)`. The injectivity proofs are `injective_strided1D`,
@@ -24,7 +24,7 @@ axis ignored by `const … |>.prod (rest.comp sndMap)`, or all later axes ignore
 
 Self ranges are interleaved (`(A.pair (point h(2) h(0)))` against `(B.pair (point h(2) h(1)))`) or
 blocks (`((point h(2) h(0)).pair A)` against `((point h(2) h(1)).pair B)`), flattened by the same
-`linearize`/`colLinearize`; disjointness by `disjoint_range_point`, `disjoint_range_pair_right`/
+`linearizeRowMajor`/`linearizeColMajor`; disjointness by `disjoint_range_point`, `disjoint_range_pair_right`/
 `_left`, `disjoint_range_linearize` and `disjoint_range_comp_of_injective`.
 
 **Launch counts.** With `N ≥ 1 + 2e` and strides at most 2, no two axes of extent ≥ 2 ever merge
@@ -148,11 +148,11 @@ def anyMap (cs : List Ch) (d : Nat) (a : Ax) : (as : List Ax) → Option (Layout
 
 /-! ### Flattening into a buffer -/
 
-/-- `f` flattened row-major (`linearize`) or column-major (`colLinearize`) and shifted by `off` into a
+/-- `f` flattened row-major (`linearizeRowMajor`) or column-major (`linearizeColMajor`) and shifted by `off` into a
 buffer of `n` elements. -/
 def flatten {r q : Rank} {S : Shape r} {D : Shape q} (col : Bool) (off n : Nat)
     (h : off + D.numel ≤ n) (f : Layout S D) : Layout S h(n) :=
-  (Layout.contiguous1D off h).comp (if col then f.colLinearize else f.linearize)
+  (Layout.contiguous1D off h).comp (if col then f.linearizeColMajor else f.linearizeRowMajor)
 
 theorem injective_flatten {r q : Rank} {S : Shape r} {D : Shape q} (col : Bool) (off n : Nat)
     (h : off + D.numel ≤ n) {f : Layout S D} (hf : f.Injective) :
@@ -358,10 +358,9 @@ def selfCase (g : Rng) (tag : String) (gen : Nat → K) (rank eMin eMax : Nat) (
 
 /-- A random gather: `m` blocks of `width` from `n'` source blocks, random entries. -/
 def gatherCase (g : Rng) (tag : String) (gen : Nat → K) (m n' width : Nat) : IO Unit := do
-  let mut table : Array USize := #[]
+  let mut t : Buffer UInt64 := Buffer.emptyWithCapacity m
   for _ in [0:m] do
-    table := table.push (← g.below n').toUSize
-  let t : USizeArray := ⟨table⟩
+    t := t.push (← g.below n').toUInt64
   runGatherTable (n := n) s!"{tag} m={m} n'={n'} w={width}" gen m n' width t
   match LookupMap.mk? m n' t with
   | some map =>
