@@ -24,8 +24,7 @@ example : RingOps (CL Float32) := inferInstance
 example : FieldOps (CL Float32) := inferInstance
 example : Star (CL Float32) := inferInstance
 example : RNorm (CL Float32) (CL Float32) := inferInstance
-example : NormedFieldOps (CL Float32) (CL Float32) := inferInstance
-example : NormedAlgebraOps (CL Float32) (CL Float32) := inferInstance
+example : AlgebraOps (CL Float32) (CL Float32) := inferInstance
 example : RCOps (CL Float32) (CL Float32) := inferInstance
 example : ROps (CL Float32) := inferInstance
 example : Axpy (CL Float32) (CL Float32) := inferInstance
@@ -40,8 +39,8 @@ example (a b : CL Float32) : (@LE.le (CL Float32) ROps.instLE a b) ↔ (a ≤ b)
 -- the literal laws of `RCOps`/`ROps`, found through `CL Float32`
 example (x y : CL Float32) : RCOps.make x y = x := ROps.make_eq x y
 example (x : CL Float32) : RCOps.im x = 0 := ROps.im_eq_zero x
-example (x : CL Float32) : RCOps.cabs x = ROps.abs x := ROps.cabs_eq_abs x
-example (x : CL Float32) : RCOps.cexp x = ROps.exp x := ROps.cexp_eq_exp x
+example (x : CL Float32) : RCOps.cabs x = ROps.abs x := rfl
+example (x : CL Float32) : RCOps.cexp x = ROps.exp x := rfl
 example (x : CL Float32) : RCOps.re (RCOps.make (R := CL Float32) (K := CL Float32) x 0) = x :=
   RCOps.re_make _ _
 
@@ -50,8 +49,7 @@ example : FieldOps (CL Complex32) := inferInstance
 example : RingOps (CL Complex32) := inferInstance
 example : Star (CL Complex32) := inferInstance
 example : RNorm (CL Complex32) (CL Float32) := inferInstance
-example : NormedFieldOps (CL Float32) (CL Complex32) := inferInstance
-example : NormedAlgebraOps (CL Float32) (CL Complex32) := inferInstance
+example : AlgebraOps (CL Float32) (CL Complex32) := inferInstance
 example : RCOps (CL Float32) (CL Complex32) := inferInstance
 example : ComplexPairOps (CL Float32) (CL Complex32) := inferInstance
 example : Axpy (CL Complex32) (CL Complex32) := inferInstance
@@ -121,7 +119,7 @@ def castTests : IO Unit := do
     ((FieldOps.toOfScientific : OfScientific CLFloat32).ofScientific m true 3).toHost) 12345)
   check (d == {} && v.toBits == (12.345 : Float32).toBits) s!"FieldOps.ofScientific: {v}, {repr d}"
   let (v, d) ← OpenCL.withCounters (inside (fun (_ : Unit) =>
-    ((ROps.pi : CLFloat32).toHost, (RCOps.machinePrec (K := CLFloat32)).toHost,
+    ((ROps.pi : CLFloat32).toHost, (ROps.machinePrec : CLFloat32).toHost,
       (ROps.minSubnormal : CLFloat32).toHost)) ())
   check (d == {} && v.1.toBits == (3.1415927 : Float32).toBits && v.2.1.toBits == (1.1920929e-7 : Float32).toBits &&
     v.2.2.toBits == 1) s!"pi, machinePrec, minSubnormal: {v.1} {v.2.1} {v.2.2}, {repr d}"
@@ -180,7 +178,7 @@ def hostDataTests : IO Unit := do
       let (i, d) ← OpenCL.withCounters (inside (fun a : CLFloat32 => ROps.floorInt a) a)
       check (i == NumLean.Float32.floorInt x && d == expected) s!"floorInt {tag}: {i}, {repr d}"
       let (c, d) ← OpenCL.withCounters (inside (fun a : CLFloat32 => (ROps.cellIndex a 10 : Fin 11).val) a)
-      check (c == (NumLean.Float32.cellIndex x 10).val && d == expected) s!"cellIndex {tag}: {c}, {repr d}"
+      check (c == (ROps.cellIndex x 10 : Fin 11).val && d == expected) s!"cellIndex {tag}: {c}, {repr d}"
 
 /-- `re`, `im` and `make` of a pending scalar launch nothing; the real functions through the
 classes are the device ops. -/
@@ -262,9 +260,8 @@ def complexCastTests : IO Unit := do
   check (d == {} && same v ⟨12.345, 0⟩) s!"complex ofScientific: {repr d}"
   let (v, d) ← OpenCL.withCounters (inside (fun (_ : Unit) =>
     ((RCOps.I (R := CLFloat32) (K := CLComplex32)).toHost,
-      (RCOps.machinePrec (K := CLComplex32)).toHost, (0 : CLComplex32).toHost, (1 : CLComplex32).toHost)) ())
-  check (d == {} && same v.1 ⟨0, 1⟩ && v.2.1.toBits == (1.1920929e-7 : Float32).toBits && same v.2.2.1 ⟨0, 0⟩ &&
-    same v.2.2.2 ⟨1, 0⟩) s!"I, machinePrec, 0, 1: {repr d}"
+      (0 : CLComplex32).toHost, (1 : CLComplex32).toHost)) ())
+  check (d == {} && same v.1 ⟨0, 1⟩ && same v.2.1 ⟨0, 0⟩ && same v.2.2 ⟨1, 0⟩) s!"I, 0, 1: {repr d}"
 
 def complexFactorTests : IO Unit := do
   let acc := OpenCLTests.ScalarComplex.accC
@@ -283,10 +280,10 @@ def complexFactorTests : IO Unit := do
       cCase s!"csmul ({a.re}, {a.im})" (acc 1) (fun y => a • y) (fun y => a * y) z
   for z in OpenCLTests.ScalarComplex.pvals do
     for n in [0, 1, 2, 7] do
-      cCase s!"npow {n}" (acc 1) (fun a => a ^ n) (fun a => npowRec a n) z
+      cCase s!"npow {n}" (acc 1) (fun a => a ^ n) (fun a => a ^ n) z
     for n in [(-2 : Int), 0, 3] do
       cCase s!"zpow {n}" (if n < 0 then OpenCLTests.ScalarComplex.accNorm else acc 1)
-        (fun a => a ^ n) (fun a => zpowRec a n) z
+        (fun a => a ^ n) (fun a => a ^ n) z
 
 /-- `Axpy` on complex scalars: `a * x + y` (two operations) and the real one `rsmul a x + y`. -/
 def complexAxpyTests : IO Unit := do

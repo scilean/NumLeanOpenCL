@@ -356,8 +356,8 @@ static lean_obj_res cpow_apply(lean_obj_arg z, cl_ulong count, cl_int negative) 
     return numleanopencl_scalar_apply(C32_OPTIONS, "scalar_cpow", C8, 0, z, C8, NULL, 0, extra, 2);
 }
 
-// `CLComplex32.devNpow (n : @& Nat) (z : CLComplex32) : CLComplex32`: `npowRec z n` by a loop of
-// `n` products in the kernel. A count that is not a scalar `Nat` panics (returning a host zero).
+// `CLComplex32.devNpow (n : @& Nat) (z : CLComplex32) : CLComplex32`: `npowBinRec n z` by repeated
+// squaring in the kernel. A count that is not a scalar `Nat` panics (returning a host zero).
 LEAN_EXPORT lean_obj_res numleanopencl_c32_npow(b_lean_obj_arg n, lean_obj_arg z) {
     if (!lean_is_scalar(n)) {
         lean_dec(z);
@@ -366,8 +366,8 @@ LEAN_EXPORT lean_obj_res numleanopencl_c32_npow(b_lean_obj_arg n, lean_obj_arg z
     return cpow_apply(z, (cl_ulong)lean_unbox(n), 0);
 }
 
-// `CLComplex32.devZpow (n : @& Int) (z : CLComplex32) : CLComplex32`: `zpowRec z n`: `npowRec z n`
-// for `n ≥ 0`, else the inverse of `npowRec z |n|`. A big `Int` panics.
+// `CLComplex32.devZpow (n : @& Int) (z : CLComplex32) : CLComplex32`: `zpowRec npowBinRec n z`:
+// `npowBinRec n z` for `n ≥ 0`, else the inverse of `npowBinRec |n| z`. A big `Int` panics.
 LEAN_EXPORT lean_obj_res numleanopencl_c32_zpow(b_lean_obj_arg n, lean_obj_arg z) {
     if (!lean_is_scalar(n)) {
         lean_dec(z);
