@@ -96,11 +96,6 @@ def csmulImpl (a : Complex32) (z : CLComplex32) : CLComplex32 := mul (toDevice a
 @[implemented_by csmulImpl] def csmul (a : Complex32) (z : CLComplex32) : CLComplex32 :=
   toDevice (a * toHost z)
 
--- `Complex32`'s operations on structures, by definition.
-private theorem smul_nat_def (n : Nat) (z : Complex32) : n • z = ⟨n • z.re, n • z.im⟩ := rfl
-private theorem smul_int_def (n : Int) (z : Complex32) : n • z = ⟨n • z.re, n • z.im⟩ := rfl
-private theorem smul_real_def (r : Float32) (z : Complex32) : r • z = ⟨r * z.re, r * z.im⟩ := rfl
-
 @[simp] theorem toHost_nsmul (n : Nat) (z : CLComplex32) : (nsmul n z).toHost = n • z.toHost := by
   simp [nsmul]
 @[simp] theorem toHost_zsmul (n : Int) (z : CLComplex32) : (zsmul n z).toHost = n • z.toHost := by
@@ -150,13 +145,6 @@ instance (x y : Complex32) : Decidable (leHost x y) :=
 
 instance (x y : Complex32) : Decidable (ltHost x y) :=
   inferInstanceAs (Decidable (x.re < y.re ∧ x.im == y.im))
-
--- `Complex32`'s operations on structures, by definition (the host side of the laws below).
-private theorem add_def (x y : Complex32) : x + y = ⟨x.re + y.re, x.im + y.im⟩ := rfl
-private theorem sub_def (x y : Complex32) : x - y = ⟨x.re - y.re, x.im - y.im⟩ := rfl
-private theorem neg_def (x : Complex32) : -x = ⟨-x.re, -x.im⟩ := rfl
-private theorem star_def (x : Complex32) : Star.star x = ⟨x.re, -x.im⟩ := rfl
-private theorem zero_def : (0 : Complex32) = ⟨0, 0⟩ := rfl
 
 instance : RCOps CLFloat32 CLComplex32 where
   le x y := leHost (toHost x) (toHost y)

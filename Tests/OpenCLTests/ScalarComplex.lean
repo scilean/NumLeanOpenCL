@@ -23,7 +23,7 @@ products and two sums as the host); `inv`: 5 (one division per component, as the
 host component (the errors of the inverse's divisions are amplified by the product); `npow` and
 `zpow` with a nonnegative exponent: 1.
 
-`npow` (n = 0, 1, 2, 7) and `zpow` (−3 … 3) are compared with NumLean's `^` on `Complex32` (`npowBinRec`, `zpowRec npowBinRec`).
+`npow` (n = 0, 1, 2, 7, 13) and `zpow` (−3 … 3) are compared with NumLean's `^` on `Complex32` (`npowBinRec`, `zpowRec npowBinRec`).
 
 **Elementary functions** (`abs arg log exp sqrt sin cos tan sinh cosh tanh` in both states on
 `fvals`, `pow` in all four combinations on `powBases × powExps`; the inputs reach every branch of
@@ -203,13 +203,13 @@ def algebraMapTests (rs : ROperands) : IO Unit := do
       stats ← complexResult tag pa (accC 0) stats d r ⟨rs.vals[i]!, 0⟩
   stats.report "complex algebraMap"
 
-/-- `npow` (n = 0, 1, 2, 7) and `zpow` (−3 … 3) against NumLean's `^` on `Complex32`. -/
+/-- `npow` (n = 0, 1, 2, 7, 13) and `zpow` (−3 … 3) against NumLean's `^` on `Complex32`. -/
 def powTests (ps : Operands) : IO Unit := do
   let mut stats : Stats := {}
   for i in [0:ps.vals.size] do
     for pa in [false, true] do
       let a := if pa then ps.pends[i]! else ps.hosts[i]!
-      for n in [0, 1, 2, 7] do
+      for n in [0, 1, 2, 7, 13] do
         let tag := s!"npow {i} {n} pending={pa}"
         let (r, d) ← OpenCL.withCounters (inside (fun p : CLComplex32 × Nat => CLComplex32.npow p.2 p.1) (a, n))
         stats ← complexResult tag pa (accC 1) stats d r (ps.vals[i]! ^ n)
