@@ -16,7 +16,7 @@ kernels (`rsumexp_stage1` and `reduce_stage2`) against:
   `exp` of the device (the OpenCL built-in) against the host's. The bits are reported (number of mismatches,
   distance in ulps) and **do not fail**; the failing tolerance is `2^-20·W` (8 ulp per term) plus `(N+2)·2^-126`,
   with `W = Σ exp(dᵢ)`, `dᵢ = fl(xᵢ - m)` (the same `dᵢ` on both sides);
-* **NumLean's sequential definitions** `Rounding.sumExpSub` and `Rounding.logSumExp` on `Float32^[N]` (left
+* **NumLean's sequential definitions** `Tensor.sumExpSub` and `Tensor.logSumExp` on `Float32^[N]` (left
   folds on the host): within `2·γ(N+2)·W + (N+2)·2^-126 + 2^-20·W` for the sum (the summation bound of the dot
   plus the `exp` ulps). For `logSumExp` the relative error of the sum passes to the `log`: `|dev − seq| ≤
   ρ + 2^-20·|log s| + 2^-22·|result| + 2^-126`, `ρ` the sum's bound divided by `W` (`s ≥ 1`), the last terms
@@ -27,7 +27,7 @@ kernels (`rsumexp_stage1` and `reduce_stage2`) against:
 spec on the host (`CLTensor.toHost_softmax`: `exp (x[i] - m) / s` with `m = Tensor.maxEntry` and `s` the tree sum
 `Spec.sumExpSub` of the host data) within `2.1·2^-20 + 2^-22` relative (the `exp` ulps of the numerator and of the
 device's `s`, and one division that is correctly rounded only on some devices) plus `2^-125` absolute, and with
-NumLean's `Rounding.softmax` on `Float32^[N]` (`N ≤ 10^6`) with the relative error of its sequential sum added (the
+NumLean's `Tensor.softmax` on `Float32^[N]` (`N ≤ 10^6`) with the relative error of its sequential sum added (the
 bound of the sum above divided by `W`). The sum of the outputs is close to 1: `|Σ yᵢ − 1| ≤ 2·2^-20 + 2^-22 + 2·γ(⌈N/P⌉
 + 16)` (the depth of the tree: the terms of a lane and the 14 levels above it). Exact counters before readback: for an
 exclusive `x` 5 launches (max 2, sum 2, `rsoftmax` 1) and 4 allocations (`rsoftmax` writes in place), for a shared `x`
@@ -139,7 +139,7 @@ def sumCase (label : String) (m : Nat) (bits : Array UInt32) (shift : Option Flo
   check (sameNaN v spec) s!"{label}: device {v}, the spec on the host {spec}"
   let mut ulpSeq := 0
   if N ≤ seqMax then
-    let seq : Float32 := Rounding.sumExpSub xH mH
+    let seq : Float32 := Tensor.sumExpSub xH mH
     check (sameNaN v seq) s!"{label}: device {v}, NumLean's sequential sumExpSub {seq}"
     if !v.isNaN then
       let tolSeq := seqBound N W + expTol * W
@@ -179,7 +179,7 @@ def lseCase (label : String) (m : Nat) (bits : Array UInt32) : IO Row := do
   let Wd := if W < 1 then 1 else W
   let mut ulpSeq := 0
   if N ≤ seqMax then
-    let seq : Float32 := Rounding.logSumExp xH
+    let seq : Float32 := Tensor.logSumExp xH
     check (sameNaN v seq) s!"{label}: device {v}, NumLean's sequential logSumExp {seq}"
     if !v.isNaN then
       let rho := (seqBound N W + expTol * W) / Wd
@@ -258,7 +258,7 @@ def softmaxCase (label : String) (m : Nat) (bits : Array UInt32) : IO Unit := do
   check (d2 == { kernelLaunches := 5, allocations := 4 }) s!"{label}: softmax (exclusive x) counters {repr d2}"
   let yH2 : Float32^[m + 1] ← inside (Tensor.toHost (X := Float32)) y2
   check (hashBits (entries yH2) == hashBits (entries yH)) s!"{label}: the in-place result differs from the copy's"
-  -- against the spec on the host and NumLean's sequential `Rounding.softmax`
+  -- against the spec on the host and NumLean's sequential `Tensor.softmax`
   let mH : Float32 := Tensor.maxEntry xH
   let sSpec : Float32 := OpenCL.Spec.sumExpSub (Ks := Buffer Float32) xH (Layout.id h(m + 1)) mH
   let spec : Float32^[m + 1] := Tensor.ofFn fun i => ROps.exp (xH[i] - mH) / sSpec
@@ -266,7 +266,7 @@ def softmaxCase (label : String) (m : Nat) (bits : Array UInt32) : IO Unit := do
   let Wd := if W < 1 then 1 else W
   let ys := entries yH
   let sp := entries spec
-  let seq : Array Float32 := if N ≤ seqMax then entries (Rounding.softmax xH) else #[]
+  let seq : Array Float32 := if N ≤ seqMax then entries (Tensor.softmax xH) else #[]
   let relSpec := 2.1 * expTol + divTol
   let relSeq := relSpec + (seqBound N W + expTol * W) / Wd * 1.05
   let mut mism := 0
@@ -280,7 +280,7 @@ def softmaxCase (label : String) (m : Nat) (bits : Array UInt32) : IO Unit := do
     if v.isNaN || w.isNaN then
       anyNaN := true
       check (sameNaN v w) s!"{label}: element {i}: device {v}, the spec on the host {w}"
-      if N ≤ seqMax then check (sameNaN v seq[i]!) s!"{label}: element {i}: device {v}, NumLean's Rounding.softmax {seq[i]!}"
+      if N ≤ seqMax then check (sameNaN v seq[i]!) s!"{label}: element {i}: device {v}, NumLean's Tensor.softmax {seq[i]!}"
     else
       let tol := relSpec * w.toFloat.abs + 2 * tiny
       check (within v w tol) s!"{label}: element {i}: device {v}, spec on the host {w}: |diff| {(v.toFloat - w.toFloat).abs} > {tol}"

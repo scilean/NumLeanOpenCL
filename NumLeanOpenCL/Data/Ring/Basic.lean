@@ -25,7 +25,7 @@ public section
 namespace NumLean
 
 open Tensor Interfaces.Algebra
-open CLBuffer (loopShape loopStrides)
+open OpenCL (loopShape loopStrides)
 
 /-- The device scalar `CL K` of `K` has a ring program (`opencl/ring.cl`), selected by `kind`, and
 `toHost` maps its `+`, `*`, `0` and `star` to those of `K` (the logical bodies of the device

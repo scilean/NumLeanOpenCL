@@ -52,7 +52,7 @@ def diagonals (k : Nat) : Layout (h(k).prod h(k)) h(2 * k) where
     cases a with | leaf a =>
     cases b with | leaf b =>
     simp at hi
-    simp [HTupleMap.eval, HTuple.inner, HTuple.innerWith]
+    simp [HTupleMap.eval, HTuple.dot, HTuple.dotWith]
     omega
 
 /-- The number of distinct destinations of a layout. -/

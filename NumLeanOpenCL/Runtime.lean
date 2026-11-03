@@ -24,6 +24,16 @@ public section
 
 namespace NumLean.OpenCL
 
+/-- Loop extents of one index group as the layout kernels take them. The kernels loop over the axes
+`0 … r-1` of a group, which visits nothing for `r = 0`. A rank-0 group has exactly one index, so it
+is presented as one axis of extent `1` (with stride `0`, see `loopStrides`). -/
+def loopShape {r : Nat} (shape : Vector USize r) : Vector USize (max r 1) :=
+  if h : r = 0 then ⟨#[1], by simp [h]⟩ else ⟨shape.toArray, by simp; omega⟩
+
+/-- Strides matching `loopShape`: a rank-0 group gets the single stride `0`. -/
+def loopStrides {r : Nat} (strides : Vector USize r) : Vector USize (max r 1) :=
+  if h : r = 0 then ⟨#[0], by simp [h]⟩ else ⟨strides.toArray, by simp; omega⟩
+
 /-- `"platform / device"` for every OpenCL device of every platform. -/
 @[extern "numleanopencl_device_names"]
 opaque deviceNames : IO (Array String)

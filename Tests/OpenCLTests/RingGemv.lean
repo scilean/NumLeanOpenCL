@@ -38,6 +38,7 @@ measurement behind `OpenCL.Spec.gemvTreeMinCols`.
 -/
 
 open NumLean Tensor
+open NumLean.OpenCL (loopStrides)
 open OpenCLTests.CLBuffer (inside)
 open OpenCLTests.TensorTypeKernels (rowMajorAt colMajorAt injective_rowMajorAt injective_colMajorAt)
 open OpenCLTests.RingElementwise (Ty compare report hostTensor hostViewTensor allBits pendingScalar)

@@ -37,11 +37,11 @@ def checkSelected (ty : Term) : CommandElabM Unit := liftTermElabM do
 run_cmd checkSelected (← `(NumLean.TensorType (NumLean.CLBuffer Float32)))
 run_cmd checkSelected (← `(NumLean.TensorType (NumLean.CLBuffer NumLean.Complex32)))
 
--- Control: the head constant tells the instances apart (`Buffer Float32` uses the generic one).
+-- Control: the head constant tells the instances apart (`Buffer Float32` uses the one of its `RealModelOps`).
 run_cmd liftTermElabM do
   let head ← instanceHead (← `(NumLean.TensorType (NumLean.Buffer Float32)))
   if head == ``NumLean.instTensorTypeCLBuffer then throwError "the check cannot tell the instances apart"
-  if head != ``NumLean.instTensorType then throwError "unexpected generic instance {head}"
+  if head != ``NumLean.RealModelOps.toTensorType then throwError "unexpected generic instance {head}"
 
 #synth NumLean.TensorType (NumLean.CLBuffer Float32)
 #synth NumLean.TensorType (NumLean.CLBuffer NumLean.Complex32)
@@ -132,8 +132,8 @@ def tensorOps (label : String) (gen : Nat → K) : IO Unit := do
   copySliceCase (KCL := KCL) (t "copySlice 300x300") gen (colMajorAt h(300, 300) 90000 0 (by decide))
     (rowMajorAt h(300, 300) 90000 0 (by decide)) (injective_rowMajorAt _ _ _ _)
   selfCase (KCL := KCL) (t "interleaved") gen
-    ((FinHTupleMap.id h(37)).pair (FinHTupleMap.point h(2) h(0))).linearize
-    ((FinHTupleMap.id h(37)).pair (FinHTupleMap.point h(2) h(1))).linearize
+    ((FinHTupleMap.id h(37)).pair (FinHTupleMap.point h(2) h(0))).linearizeRowMajor
+    ((FinHTupleMap.id h(37)).pair (FinHTupleMap.point h(2) h(1))).linearizeRowMajor
     (injective_linearize_pair (FinHTupleMap.injective_id _) (FinHTupleMap.injective_point _ _))
     (injective_linearize_pair (FinHTupleMap.injective_id _) (FinHTupleMap.injective_point _ _))
     (FinHTupleMap.disjoint_range_linearize
