@@ -9,7 +9,7 @@ public import NumLeanOpenCL.Spec.ReduceSum
 `reduce_stage2`, `NumLeanOpenCL/Data/CLTensor/SoftMax.lean`): the strided lane/halving tree of
 `NumLeanOpenCL/Spec/Reduce.lean` (`treeSum`: `L = 256` lanes, `G = 64` groups), with the term formed per
 element, `ROps.exp (entryAt xs xmap j - m)`, where `entryAt` is the entry at the `j`-th position of the
-shape in row-major order. It is NumLean's `Rounding.sumExpSub` (`Fin.foldl` from `0` of `s + exp (x[i] - m)`)
+shape in row-major order. It is NumLean's `Tensor.sumExpSub` (`Fin.foldl` from `0` of `s + exp (x[i] - m)`)
 with the additions in the order of the tree; it is not that fold, not even in the model, and the tree
 and the fold agree only up to the rounding of the additions and the `exp` of the device
 (`sumExpSub_eq_sum`: over a commutative monoid they are the same sum).
@@ -82,7 +82,7 @@ theorem sumExpSubWith_eq_sum [AddCommMonoid K] [Sub K] (ex : K → K) {n : Nat} 
     (xmap : Layout shape h(n)) (m : K) :
     sumExpSubWith ex xs xmap m = ∑ i : FinHTuple shape, ex (xs.atLayout xmap i - m) := by
   rw [sumExpSubWith, treeSum_eq_sum]
-  exact sum_fromFin_eq_sum (fun i => ex (xs.atLayout xmap i - m))
+  exact FinHTuple.sum_fromFin shape (fun i => ex (xs.atLayout xmap i - m))
 
 end Tensor
 

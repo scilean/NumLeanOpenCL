@@ -9,7 +9,7 @@ public import NumLeanOpenCL.Data.Scalar.Complex32Functions
 
 The instances the tensor algebra needs for complex tensors (plan note, "Settled in Phase 2", (b)):
 casts, `AddGroupOps`, `GroupOps`, `FieldOps` (so `RingOps`), `RNorm CLComplex32 CLFloat32`,
-`RCOps CLFloat32 CLComplex32` (so `NormedFieldOps`, `NormedAlgebraOps CLFloat32 CLComplex32`),
+`RCOps CLFloat32 CLComplex32`,
 `ComplexPairOps`, `Axpy` (complex and real) and the mixed `SMul Float32` / `SMul Complex32`. They
 follow NumLean's instances for `Complex32` (`NumLean/Data/Scalars/Complex32/Algebra.lean`) with
 the device operations of the earlier modules. No laws beyond the literal ones that `RCOps` and
@@ -188,8 +188,7 @@ instance : ComplexPairOps CLFloat32 CLComplex32 where
   im_make := by intros; apply CLFloat32.ext; simp [RCOps.im, RCOps.make]
 
 /-- `a * x + y`: two device operations. -/
-instance : Axpy CLComplex32 CLComplex32 where
-  axpy a x y := a * x + y
+instance : Axpy CLComplex32 CLComplex32 := Axpy.ofSMulAdd CLComplex32 CLComplex32
 
 /-- The real `axpy` on the components: `rsmul a x + y`, which is `⟨a * x.re + y.re, a * x.im + y.im⟩`
 (two device operations). -/

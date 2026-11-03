@@ -6,8 +6,7 @@ public import NumLeanOpenCL.Data.Scalar.Float32
 # NumLean's scalar classes on `CLFloat32`
 
 The instances the tensor algebra needs (plan note, "Settled in Phase 2", (b)): casts, `AddGroupOps`,
-`GroupOps`, `FieldOps` (so `RingOps`), `Star`, `RNorm`, `RCOps CLFloat32 CLFloat32` (so
-`NormedFieldOps`, `NormedAlgebraOps`), `ROps CLFloat32`, `Axpy` and the mixed `SMul Float32
+`GroupOps`, `FieldOps` (so `RingOps`), `Star`, `RNorm`, `RCOps CLFloat32 CLFloat32`, `ROps CLFloat32`, `Axpy` and the mixed `SMul Float32
 CLFloat32`. They follow NumLean's instances for `Float32` (`NumLean/Data/Scalars/Float32/Algebra.lean`),
 with the device ops of the earlier modules. No laws beyond the literal ones that `RCOps`/`ROps`
 carry with default proofs (`by intros; rfl`); where a proof needs an op's body, which another module
@@ -218,8 +217,7 @@ instance : ROps CLFloat32 where
   machinePrec := toDevice 1.1920929e-7
 
 /-- `a * x + y`: two device ops (no fused kernel for scalars). -/
-instance : Axpy CLFloat32 CLFloat32 where
-  axpy a x y := a * x + y
+instance : Axpy CLFloat32 CLFloat32 := Axpy.ofSMulAdd CLFloat32 CLFloat32
 
 end CLFloat32
 
