@@ -1,0 +1,52 @@
+name: CI
+
+# NumLean is private: dependencies are fetched through the read-only App `scilean-ci`.
+# The runners have no GPU, so the tests run on PoCL's CPU OpenCL device.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: 5579491
+          private-key: ${{ secrets.SCILEAN_CI_APP_KEY }}
+          owner: scilean
+
+      - name: Fetch scilean repositories through the App
+        env:
+          TOKEN: ${{ steps.app-token.outputs.token }}
+        run: git config --global url."https://x-access-token:${TOKEN}@github.com/scilean/".insteadOf "git@github.com:scilean/"
+
+      - name: Install OpenCL and PoCL
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ocl-icd-opencl-dev opencl-headers pocl-opencl-icd clinfo
+          clinfo -l
+
+      - name: Install elan
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch the Mathlib cache
+        run: lake exe cache get
+
+      - name: Build
+        run: lake build
+
+      - name: Run the tests on PoCL
+        run: lake test
