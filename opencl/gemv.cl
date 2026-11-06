@@ -76,6 +76,28 @@ static T s_zero(void) {
     return (T)((R)0);
 }
 
+// `acc + p * q`: with USE_FMA (`OpenCL.enableFMA`, `NUMLEAN_OPENCL_FMA=1`) one fused multiply-add per real
+// component (`fma`, correctly rounded, deterministic; a complex product-sum is two nested `fma`s per component),
+// otherwise the separate product and sum of NumLean's definitions. Only the accumulations of the reductions use it
+// (their logical bodies are admissible values, and NumLean's rounding bounds hold with or without FMA).
+#ifdef USE_FMA
+#if IS_COMPLEX
+static T s_muladd(T acc, T p, T q) {
+    R re = fma(p.x, q.x, fma(-p.y, q.y, acc.x));
+    R im = fma(p.x, q.y, fma(p.y, q.x, acc.y));
+    return (T)(re, im);
+}
+#else
+static T s_muladd(T acc, T p, T q) {
+    return fma(p, q, acc);
+}
+#endif
+#else
+static T s_muladd(T acc, T p, T q) {
+    return s_add(acc, s_mul(p, q));
+}
+#endif
+
 // The value of a scalar argument (plan rule 2): `on_device ? buf[0] : val`.
 static T scalar_arg(T val, __global const T* buf, int on_device) {
     return on_device ? buf[0] : val;
@@ -113,12 +135,12 @@ static void layout_offsets(ulong g, uint rank, ulong4 ext, ulong4 str_a, ulong4 
     *b += rest * str_b.s0;
 }
 
-// The term of column `j` of the row whose `A` offset is `ai`: `A(i, j) * x(j)`.
-static T gemv_term(__global const T* A, ulong ai, __global const T* x, ulong xoff, ulong j, uint crank, ulong4 cext,
-                   ulong4 acstr, ulong4 xstr) {
+// `acc + A(i, j) * x(j)` for column `j` of the row whose `A` offset is `ai`.
+static T gemv_acc(T acc, __global const T* A, ulong ai, __global const T* x, ulong xoff, ulong j, uint crank,
+                  ulong4 cext, ulong4 acstr, ulong4 xstr) {
     ulong ca = ai, cx = xoff;
     layout_offsets(j, crank, cext, acstr, xstr, &ca, &cx);
-    return s_mul(A[ca], x[cx]);
+    return s_muladd(acc, A[ca], x[cx]);
 }
 
 // `y(i) = alpha * acc + beta * y(i)`.
@@ -142,9 +164,9 @@ __kernel void gemv_short(__global const T* A, ulong aoff, __global T* y, ulong y
     if (crank <= 1) {
         // One column axis: affine offsets, no division (the branch is hoisted out of the loop).
         ulong acs = acstr.s0, xs = xstr.s0;
-        for (ulong j = 0; j < ctotal; j++) acc = s_add(acc, s_mul(A[ai + j * acs], x[xoff + j * xs]));
+        for (ulong j = 0; j < ctotal; j++) acc = s_muladd(acc, A[ai + j * acs], x[xoff + j * xs]);
     } else {
-        for (ulong j = 0; j < ctotal; j++) acc = s_add(acc, gemv_term(A, ai, x, xoff, j, crank, cext, acstr, xstr));
+        for (ulong j = 0; j < ctotal; j++) acc = gemv_acc(acc, A, ai, x, xoff, j, crank, cext, acstr, xstr);
     }
     T alpha = scalar_arg(alpha_val, alpha_buf, alpha_on_device);
     T beta = scalar_arg(beta_val, beta_buf, beta_on_device);
@@ -169,10 +191,10 @@ __kernel void gemv_long(__global const T* A, ulong aoff, __global T* y, ulong yo
         if (crank <= 1) {
             // One column axis: affine offsets, no division (the branch is hoisted out of the loop).
             ulong acs = acstr.s0, xs = xstr.s0;
-            for (ulong j = v; j < ctotal; j += LANES) acc = s_add(acc, s_mul(A[ai + j * acs], x[xoff + j * xs]));
+            for (ulong j = v; j < ctotal; j += LANES) acc = s_muladd(acc, A[ai + j * acs], x[xoff + j * xs]);
         } else {
             for (ulong j = v; j < ctotal; j += LANES)
-                acc = s_add(acc, gemv_term(A, ai, x, xoff, j, crank, cext, acstr, xstr));
+                acc = gemv_acc(acc, A, ai, x, xoff, j, crank, cext, acstr, xstr);
         }
         buf[v] = acc;
     }
@@ -220,10 +242,10 @@ __kernel void gemv_split_partial(__global const T* A, ulong aoff, __global T* y,
         T acc = s_zero();
         if (crank <= 1) {
             ulong acs = acstr.s0, xs = xstr.s0;
-            for (ulong j = start + v; j < end; j += LANES) acc = s_add(acc, s_mul(A[ai + j * acs], x[xoff + j * xs]));
+            for (ulong j = start + v; j < end; j += LANES) acc = s_muladd(acc, A[ai + j * acs], x[xoff + j * xs]);
         } else {
             for (ulong j = start + v; j < end; j += LANES)
-                acc = s_add(acc, gemv_term(A, ai, x, xoff, j, crank, cext, acstr, xstr));
+                acc = gemv_acc(acc, A, ai, x, xoff, j, crank, cext, acstr, xstr);
         }
         buf[v] = acc;
     }

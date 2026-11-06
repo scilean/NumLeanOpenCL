@@ -70,6 +70,28 @@ static T s_zero(void) {
     return (T)((R)0);
 }
 
+// `acc + p * q`: with USE_FMA (`OpenCL.enableFMA`, `NUMLEAN_OPENCL_FMA=1`) one fused multiply-add per real
+// component (`fma`, correctly rounded, deterministic; a complex product-sum is two nested `fma`s per component),
+// otherwise the separate product and sum of NumLean's definitions. Only the accumulations of the reductions use it
+// (their logical bodies are admissible values, and NumLean's rounding bounds hold with or without FMA).
+#ifdef USE_FMA
+#if IS_COMPLEX
+static T s_muladd(T acc, T p, T q) {
+    R re = fma(p.x, q.x, fma(-p.y, q.y, acc.x));
+    R im = fma(p.x, q.y, fma(p.y, q.x, acc.y));
+    return (T)(re, im);
+}
+#else
+static T s_muladd(T acc, T p, T q) {
+    return fma(p, q, acc);
+}
+#endif
+#else
+static T s_muladd(T acc, T p, T q) {
+    return s_add(acc, s_mul(p, q));
+}
+#endif
+
 // The value of a scalar argument (plan rule 2): `on_device ? buf[0] : val`.
 static T scalar_arg(T val, __global const T* buf, int on_device) {
     return on_device ? buf[0] : val;
@@ -96,8 +118,7 @@ __kernel void gemm_tiled(__global const T* A, ulong aoff, ulong a_i, ulong a_k, 
         ulong rest = Kn - k0;
         uint kend = rest < (ulong)TS ? (uint)rest : (uint)TS;
         for (uint kk = 0; kk < kend; kk++) {
-            T term = s_mul(As[li][kk], Bs[kk][lj]);
-            acc = s_add(acc, term);
+            acc = s_muladd(acc, As[li][kk], Bs[kk][lj]);
         }
         barrier(CLK_LOCAL_MEM_FENCE);
     }
@@ -141,8 +162,7 @@ __kernel void gemm_splitk_partial(__global const T* A, ulong aoff, ulong a_i, ul
         ulong rest = kend_all - k0;
         uint kend = rest < (ulong)TS ? (uint)rest : (uint)TS;
         for (uint kk = 0; kk < kend; kk++) {
-            T term = s_mul(As[li][kk], Bs[kk][lj]);
-            acc = s_add(acc, term);
+            acc = s_muladd(acc, As[li][kk], Bs[kk][lj]);
         }
         barrier(CLK_LOCAL_MEM_FENCE);
     }
@@ -231,8 +251,7 @@ void gemm_reg(__global const T* A, ulong aoff, ulong a_i, ulong a_k, __global co
                 for (int m = 0; m < TM; m++)
 #pragma unroll
                     for (int n = 0; n < TN; n++) {
-                        T term = s_mul(ar[m], br[n]);
-                        acc[m][n] = s_add(acc[m][n], term);
+                        acc[m][n] = s_muladd(acc[m][n], ar[m], br[n]);
                     }
             }
         } else {
@@ -248,8 +267,7 @@ void gemm_reg(__global const T* A, ulong aoff, ulong a_i, ulong a_k, __global co
                 for (int m = 0; m < TM; m++)
 #pragma unroll
                     for (int n = 0; n < TN; n++) {
-                        T term = s_mul(ar[m], br[n]);
-                        acc[m][n] = s_add(acc[m][n], term);
+                        acc[m][n] = s_muladd(acc[m][n], ar[m], br[n]);
                     }
             }
         }

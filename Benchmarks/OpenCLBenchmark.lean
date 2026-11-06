@@ -333,7 +333,9 @@ def benchAxpy64 (n : Nat) (p : Plan) (one : Float) : IO Unit := do
   let aD : CL Float64 := OpenCLType.toDevice a
   let (gpu, gres) ← timeGpu "axpy f64" p.gpuTrials p.gpuReps y (fun z => Axpy.axpy aD x z)
     (fun z => inside (fun (t : Vec64 n) => (Tensor.toHost (X := Float64) t : Float64^[n])) z)
-  checkSums "axpy f64" (sumVec64 cres) (sumVec64 gres) 1e-9
+  -- the two sides thread a different number of repetitions, and `a = 1e-9` is visible in `Float64` (unlike in
+  -- `Float32`), so the checksums differ by about (reps difference)·a·Σx: the default relative tolerance
+  checkSums "axpy f64" (sumVec64 cres) (sumVec64 gres)
   report "axpy f64" n p.gpuReps cpu gpu 0 (sumVec64 cres) (sumVec64 gres)
 
 def benchDot64 (n : Nat) (p : Plan) (one : Float) : IO Unit := do

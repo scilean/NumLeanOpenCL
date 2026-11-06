@@ -3787,3 +3787,14 @@ adds each output's partials in slice order and applies `alpha`/`beta`. 2 launche
 sizes (the test caps) do not change the bits. RTX 5070 Ti, `16 × 200000 · 200000 × 16`: 7518 → 174 µs (43×). Tests:
 `RingGemm.splitKCase` (`8×200000×8`, `40×30000×24`, all four scalar types): the rounding bound against NumLean's sequential
 GEMM, exact counters, identical bits over runs and caps. Benchmark row `gemm 16x200000x16`.
+
+**(e) Opt-in FMA.** `OpenCL.enableFMA` (before init, as `enableProfiling`) or `NUMLEAN_OPENCL_FMA=1` adds `-DUSE_FMA=1` to the
+options of the ring programs (`numleanopencl_ring_options`); `s_muladd(acc, p, q)` in `reduce.cl`, `gemv.cl`, `gemm.cl` is then
+`fma(p, q, acc)` (complex: two nested `fma`s per component), otherwise `s_add(acc, s_mul(p, q))` (unchanged code and bits). Only
+the reductions' accumulations use it: their logical bodies are admissible values and NumLean's rounding bounds hold with or without
+FMA; elementwise kernels keep NumLean's bodies. `FP_CONTRACT OFF` stays (no implicit contraction anywhere). `deviceInfo` reports
+it. Test group `FMA` (a child process with FMA on): GEMM (`256³` register-blocked, `17×33×9` tiled, complex, `Float64`), a
+one-column GEMM and `inner` within the rounding bound of NumLean's sequential results, most GEMM entries differing in bits (so FMA
+is used), `axpy` still bit for bit, repeated runs identical. RTX 5070 Ti: `Float64` GEMM `1024³` 188 → 656 GFLOP/s, `Float32`
+GEMM `2048³` 7.9 → 8.8 TFLOP/s (the register-blocked kernel is bound by local-memory loads). The benchmark's `axpy f64` checksum
+check used a too tight tolerance (the two sides thread different repetition counts); fixed.

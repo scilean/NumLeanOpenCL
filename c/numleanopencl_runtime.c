@@ -300,6 +300,7 @@ static numleanopencl_runtime g_rt;
 // Queue profiling is chosen before init (`OpenCL.enableProfiling`); `g_init_done` is set when the
 // first initialisation attempt has finished (successful or not).
 static _Atomic int g_prof_requested = 0;
+static _Atomic int g_fma_requested = 0;
 static _Atomic int g_init_done = 0;
 
 static int init_fail_cl(const char* what, cl_int err) {
@@ -364,6 +365,8 @@ static int do_init(void) {
     rt->platform = entries[idx].platform;
     rt->device = entries[idx].device;
     rt->profiling = atomic_load_explicit(&g_prof_requested, memory_order_acquire);
+    const char* fma_env = getenv("NUMLEAN_OPENCL_FMA");
+    rt->fma = atomic_load_explicit(&g_fma_requested, memory_order_acquire) || (fma_env && strcmp(fma_env, "1") == 0);
     query_capabilities(rt);
     cl_context_properties props[] = {CL_CONTEXT_PLATFORM, (cl_context_properties)rt->platform, 0};
     rt->context = clCreateContext(props, 1, &rt->device, NULL, NULL, &err);
@@ -436,6 +439,31 @@ LEAN_EXPORT lean_obj_res numleanopencl_enable_profiling(lean_obj_arg world) {
     return lean_io_result_mk_ok(lean_box(0));
 }
 
+// `NumLean.OpenCL.enableFMA : IO Unit`: the reductions' accumulations use fused multiply-add (`-DUSE_FMA=1`).
+// Before init only (an IO error afterwards unless it is already on), as `enableProfiling`.
+LEAN_EXPORT lean_obj_res numleanopencl_enable_fma(lean_obj_arg world) {
+    (void)world;
+    if (atomic_load_explicit(&g_init_done, memory_order_acquire)) {
+        if (!g_init_ok) return numleanopencl_io_error_init();
+        if (g_rt.fma) return lean_io_result_mk_ok(lean_box(0));
+        return numleanopencl_io_error_msg("NumLeanOpenCL: enableFMA must be called before OpenCL is initialised");
+    }
+    atomic_store_explicit(&g_fma_requested, 1, memory_order_release);
+    return lean_io_result_mk_ok(lean_box(0));
+}
+
+// `NumLean.OpenCL.fmaEnabled : IO Bool`: as `profilingEnabled`, for FMA (also `NUMLEAN_OPENCL_FMA=1`).
+LEAN_EXPORT lean_obj_res numleanopencl_fma_enabled(lean_obj_arg world) {
+    (void)world;
+    int on;
+    if (atomic_load_explicit(&g_init_done, memory_order_acquire)) on = g_init_ok && g_rt.fma;
+    else {
+        const char* fma_env = getenv("NUMLEAN_OPENCL_FMA");
+        on = atomic_load_explicit(&g_fma_requested, memory_order_acquire) || (fma_env && strcmp(fma_env, "1") == 0);
+    }
+    return lean_io_result_mk_ok(lean_box(on ? 1 : 0));
+}
+
 // `NumLean.OpenCL.profilingEnabled : IO Bool`: the queue profiles (after init), or profiling has been
 // requested and the queue will (before init). Does not initialise OpenCL.
 LEAN_EXPORT lean_obj_res numleanopencl_profiling_enabled(lean_obj_arg world) {
@@ -463,6 +491,7 @@ LEAN_EXPORT lean_obj_res numleanopencl_device_info(lean_obj_arg world) {
              "local memory: %llu bytes\n"
              "max allocation: %llu bytes\n"
              "base address alignment: %u bits\n"
+             "fma in reductions: %s\n"
              "queue profiling: %s\n"
              "profiling timer resolution: %zu ns",
              rt->platform_name, rt->device_name, rt->version,
@@ -473,6 +502,7 @@ LEAN_EXPORT lean_obj_res numleanopencl_device_info(lean_obj_arg world) {
              (unsigned long long)rt->local_mem_size,
              (unsigned long long)rt->max_mem_alloc_size,
              (unsigned)rt->mem_base_addr_align,
+             rt->fma ? "on" : "off",
              rt->profiling ? "on" : "off",
              rt->profiling_timer_resolution);
     return lean_io_result_mk_ok(lean_mk_string(buf));

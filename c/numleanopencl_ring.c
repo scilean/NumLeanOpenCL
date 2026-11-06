@@ -7,19 +7,22 @@
 #include <stdio.h>
 
 const char* numleanopencl_ring_options(uint32_t kind, size_t* eb) {
+    // With FMA on, the same options plus `-DUSE_FMA=1` (used by the reductions' accumulations only).
+    const numleanopencl_runtime* rt = numleanopencl_rt();
+    int fma = rt && rt->fma;
     switch (kind) {
     case NUMLEANOPENCL_RING_FLOAT32:
         *eb = 4;
-        return NUMLEANOPENCL_F32_OPTIONS;
+        return fma ? NUMLEANOPENCL_F32_OPTIONS " -DUSE_FMA=1" : NUMLEANOPENCL_F32_OPTIONS;
     case NUMLEANOPENCL_RING_COMPLEX32:
         *eb = 8;
-        return NUMLEANOPENCL_C32_OPTIONS;
+        return fma ? NUMLEANOPENCL_C32_OPTIONS " -DUSE_FMA=1" : NUMLEANOPENCL_C32_OPTIONS;
     case NUMLEANOPENCL_RING_FLOAT64:
         *eb = 8;
-        return NUMLEANOPENCL_F64_OPTIONS;
+        return fma ? NUMLEANOPENCL_F64_OPTIONS " -DUSE_FMA=1" : NUMLEANOPENCL_F64_OPTIONS;
     case NUMLEANOPENCL_RING_COMPLEX64:
         *eb = 16;
-        return NUMLEANOPENCL_C64_OPTIONS;
+        return fma ? NUMLEANOPENCL_C64_OPTIONS " -DUSE_FMA=1" : NUMLEANOPENCL_C64_OPTIONS;
     default:
         lean_internal_panic("NumLeanOpenCL: ring: unknown scalar kind");
     }

@@ -220,6 +220,12 @@ sync (`4n` bytes down for a tensor; one sync, 4 bytes and one scalar transfer fo
 
 ## Counters and profiling
 
+**Fused multiply-add (opt-in).** `OpenCL.enableFMA : IO Unit` (before init) or `NUMLEAN_OPENCL_FMA=1` makes the
+accumulations of `inner`/`tensorDot`, GEMV and GEMM use `fma(a, b, acc)`; `OpenCL.fmaEnabled` reports it. Still deterministic,
+and allowed by the reductions' specification (NumLean's rounding bounds hold with or without FMA), but no longer bit-equal to
+NumLean's host results; elementwise operations are unaffected. On an RTX 5070 Ti: `Float64` GEMM 188 → 656 GFLOP/s (consumer
+fp64 units are FMA units), `Float32` GEMM about +11%.
+
 **The buffer pool.** Plain device buffers are allocated in size classes, and a released buffer is kept for the next
 allocation of its class (on some drivers the first use of a fresh buffer costs 100–250 µs, see the plan note, "Settled in
 Phase 7" (f)); uploads go to such buffers by non-blocking writes, large ones through page-locked staging. The pool holds at

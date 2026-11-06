@@ -105,6 +105,19 @@ protected def Counters.sub (a b : Counters) : Counters where
 
 instance : Sub Counters := ⟨Counters.sub⟩
 
+/-- Use fused multiply-add in the accumulations of the reductions (`tensorDot`/`inner`, `tensorGemv`, `tensorGemm`):
+`fma(a, b, acc)` instead of `acc + a * b`, one rounding instead of two (about twice the GEMM throughput).
+Deterministic like everything else, but the bits differ from NumLean's host results (which never fuse). Allowed by
+the reductions' specification (admissible values; NumLean's rounding bounds hold with or without FMA); the
+elementwise operations are unaffected. Must be called before OpenCL is initialised (an IO error afterwards, unless
+FMA is already on); the environment variable `NUMLEAN_OPENCL_FMA=1` has the same effect. -/
+@[extern "numleanopencl_enable_fma"]
+opaque enableFMA : IO Unit
+
+/-- Whether the reductions use fused multiply-add (`enableFMA`, `NUMLEAN_OPENCL_FMA=1`). -/
+@[extern "numleanopencl_fma_enabled"]
+opaque fmaEnabled : IO Bool
+
 /-- Frees the device buffers kept by the buffer pool. Plain device buffers are allocated in size classes and,
 when released, kept for the next allocation of their class (the first use of a fresh buffer is expensive on
 some drivers); the pool holds at most an eighth of the device memory. Nothing else observable depends on it. -/

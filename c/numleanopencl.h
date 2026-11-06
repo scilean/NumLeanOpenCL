@@ -37,6 +37,9 @@ typedef struct {
     int fp32_correct_div_sqrt;             // CL_FP_CORRECTLY_ROUNDED_DIVIDE_SQRT is set
     cl_device_fp_config double_fp_config;  // CL_DEVICE_DOUBLE_FP_CONFIG (0: no double precision)
     int fp64;                              // the device supports `double` (cl_khr_fp64 / __opencl_c_fp64)
+    // Fused multiply-add in the accumulations of the reductions (dot, GEMV, GEMM): `OpenCL.enableFMA` before init
+    // or `NUMLEAN_OPENCL_FMA=1`. Their programs are built with `-DUSE_FMA=1` (`numleanopencl_ring_options`).
+    int fma;
     int is_nvidia, is_gpu;                 // vendor / device type hints for tuning (never for results)
     cl_uint compute_units;                 // CL_DEVICE_MAX_COMPUTE_UNITS
     size_t max_work_group_size;

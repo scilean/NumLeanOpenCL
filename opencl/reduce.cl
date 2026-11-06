@@ -88,6 +88,28 @@ static T s_zero(void) {
     return (T)((R)0);
 }
 
+// `acc + p * q`: with USE_FMA (`OpenCL.enableFMA`, `NUMLEAN_OPENCL_FMA=1`) one fused multiply-add per real
+// component (`fma`, correctly rounded, deterministic; a complex product-sum is two nested `fma`s per component),
+// otherwise the separate product and sum of NumLean's definitions. Only the accumulations of the reductions use it
+// (their logical bodies are admissible values, and NumLean's rounding bounds hold with or without FMA).
+#ifdef USE_FMA
+#if IS_COMPLEX
+static T s_muladd(T acc, T p, T q) {
+    R re = fma(p.x, q.x, fma(-p.y, q.y, acc.x));
+    R im = fma(p.x, q.y, fma(p.y, q.x, acc.y));
+    return (T)(re, im);
+}
+#else
+static T s_muladd(T acc, T p, T q) {
+    return fma(p, q, acc);
+}
+#endif
+#else
+static T s_muladd(T acc, T p, T q) {
+    return s_add(acc, s_mul(p, q));
+}
+#endif
+
 // One axis of the layout split (`layout_offsets`): `idx = rest % e`, `rest = rest / e`, then the offsets
 // advance by `idx` times the axis strides. In 32-bit arithmetic when `rest` and `e` fit (the usual case:
 // 64-bit division is a long software sequence on GPUs). Exact integer arithmetic either way.
@@ -180,16 +202,14 @@ __kernel void reduce_dot_stage1(__global const T* x, ulong xoff, __global const 
             ulong xs = xstr.s0, ys = ystr.s0;
             for (ulong i = g * LANES + v; i < total; i += stride) {
                 T sx = s_star(x[xoff + i * xs]);
-                T term = s_mul(sx, y[yoff + i * ys]);
-                acc = s_add(acc, term);
+                acc = s_muladd(acc, sx, y[yoff + i * ys]);
             }
         } else {
             for (ulong i = g * LANES + v; i < total; i += stride) {
                 ulong xi = xoff, yi = yoff;
                 layout_offsets(i, rank, ext, xstr, ystr, &xi, &yi);
                 T sx = s_star(x[xi]);
-                T term = s_mul(sx, y[yi]);
-                acc = s_add(acc, term);
+                acc = s_muladd(acc, sx, y[yi]);
             }
         }
         buf[v] = acc;
