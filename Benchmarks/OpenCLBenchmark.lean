@@ -4,8 +4,8 @@ import NumLeanOpenCL
 /-!
 # Benchmark: axpy, dot, gemv, gemm, maxEntry, logSumExp and softmax on `(CL Float32)^[n]` against `Float32^[n]`
 
-`lake exe openclBenchmark [--quick]` (`--quick` runs the smallest size of each row with few repetitions, as a
-smoke run). Both sides use NumLean's normal API on the same expression:
+`lake exe openclBenchmark [--quick | --stream]` (`--quick` runs the smallest size of each row with few repetitions, as a
+smoke run; `--stream` only the streaming row). Both sides use NumLean's normal API on the same expression:
 
 | row | expression | sizes |
 |---|---|---|
@@ -13,6 +13,8 @@ smoke run). Both sides use NumLean's normal API on the same expression:
 | dot | `inner (CL Float32) x y`, resp. `inner Float32 x y` | `n = 4096, 10^6, 10^7` |
 | gemv | `Tensor.matVecMul A x`, threaded on `x` | `A` square `m × m` with `m = 64, 1000, 3162`, i.e. `n = m² ≈ 4096, 10^6, 10^7` matrix elements |
 | gemv `m`x`n` | `Tensor.matVecMul A x` for a wide `A` (rows split over work-groups) | `1 × 10^7`, `8 × 10^6`, `64 × 10^6` |
+| gemm `m`x`k`x`m` | `Tensor.matMul A B` with a small output and a long `k` (split-K) | `16 × 200000 × 16` |
+| stream ofHost+gemm | per repetition `Tensor.ofHost` of a fresh `m × m` matrix and `matMul A X`; also the uploads alone and the GEMMs alone (`--stream` runs only this) | `m = 2048` |
 | gemm | `Tensor.matMul A Z`, threaded on `Z` | `m = 256, 1024, 2048` (`2m³` flops) |
 | maxEntry | `CLTensor.maxEntry x`, resp. `Tensor.maxEntry x` (with `tensorSum` bandwidth at the same size) | `n = 4096, 10^6, 10^7` |
 | logSumExp | `CLTensor.logSumExp x`, resp. `Tensor.logSumExp x` | `n = 4096, 10^6, 10^7` |
@@ -277,6 +279,55 @@ def benchGemmSmallOut (m k : Nat) (p : Plan) (one : Float) : IO Unit := do
   let mf := m.toUInt64.toFloat
   report s!"gemm {m}x{k}x{m}" m p.gpuReps cpu gpu (2.0 * mf * mf * k.toUInt64.toFloat) (sumMat cres) (sumMat gres)
 
+/-- Streaming: `reps` times upload a fresh `m × m` host matrix (`Tensor.ofHost`, through `inside`, so that it is not
+hoisted) and multiply it, `Z := matMul A Xₖ`, then one readback. With the transfer queue (`NUMLEAN_OPENCL_XFER`, on by
+default) the upload of `Xₖ₊₁` overlaps with the GEMM of `Xₖ`. Prints the wall time per repetition. -/
+def benchStream (m reps : Nat) (one : Float) : IO Unit := do
+  let AH := householder m
+  let XH := mkMat m one
+  let A : Mat m m ← pure (Tensor.ofHost AH)
+  let run : IO Float := do
+    let mut Z : Mat m m ← inside Tensor.ofHost XH
+    discard <| inside (fun (t : Mat m m) => (Tensor.toHost (X := Float32) t : Float32^[m, m])) Z
+    let t0 ← IO.monoNanosNow
+    for _ in [0:reps] do
+      let X : Mat m m ← inside Tensor.ofHost XH
+      Z := Tensor.matMul A X
+    discard <| inside (fun (t : Mat m m) => (Tensor.toHost (X := Float32) t : Float32^[m, m])) Z
+    let t1 ← IO.monoNanosNow
+    return microsPerRep t0 t1 reps
+  -- the uploads alone (no GEMM), for comparison
+  let up : IO Float := do
+    let t0 ← IO.monoNanosNow
+    let mut last : Mat m m ← inside Tensor.ofHost XH
+    for _ in [0:reps] do
+      last ← inside Tensor.ofHost XH
+    discard <| inside (fun (t : Mat m m) => (Tensor.toHost (X := Float32) t : Float32^[m, m])) last
+    let t1 ← IO.monoNanosNow
+    return microsPerRep t0 t1 reps
+  let mut us : Array Float := #[]
+  for _ in [0:3] do us := us.push (← up)
+  IO.println s!"stream: upload alone {fmt (median us)} us per repetition"
+  -- the GEMMs alone (one uploaded matrix reused)
+  let gem : IO Float := do
+    let X : Mat m m ← inside Tensor.ofHost XH
+    let mut Z : Mat m m := X
+    discard <| inside (fun (t : Mat m m) => (Tensor.toHost (X := Float32) t : Float32^[m, m])) X
+    let t0 ← IO.monoNanosNow
+    for _ in [0:reps] do
+      Z := Tensor.matMul A X
+    discard <| inside (fun (t : Mat m m) => (Tensor.toHost (X := Float32) t : Float32^[m, m])) Z
+    let t1 ← IO.monoNanosNow
+    return microsPerRep t0 t1 reps
+  let mut gs : Array Float := #[]
+  for _ in [0:3] do gs := gs.push (← gem)
+  IO.println s!"stream: GEMM alone {fmt (median gs)} us per repetition"
+  let mut ts : Array Float := #[]
+  for _ in [0:5] do ts := ts.push (← run)
+  let xfer : Bool := ((← OpenCL.deviceInfo).splitOn "transfer queue: on").length > 1
+  let name := s!"stream ofHost+gemm {m}"
+  IO.println s!"{pad 22 name}{pad 12 (toString (m * m))}{pad 8 (toString reps)}wall per repetition: median {fmt (median ts)} us, min {fmt (minimum ts)} us (transfer queue: {xfer})"
+
 def benchGemm (m : Nat) (p : Plan) (one : Float) : IO Unit := do
   let AH := householder m
   let ZH := mkMat m one
@@ -430,6 +481,10 @@ def main (args : List String) : IO UInt32 := do
   IO.println (← OpenCL.deviceInfo)
   IO.println s!"mode: {if quick then "quick (smallest sizes)" else "full"}; times in us per repetition (median / min of the trials)"
   let one ← runtimeOne
+  if args.contains "--stream" then
+    -- only the streaming row (upload + GEMM per repetition), at full size
+    benchStream 2048 20 one
+    return 0
   header
   let sel {α : Type} (full small : α) : α := if quick then small else full
   -- (cpu reps, cpu trials, gpu reps, gpu trials)
@@ -449,6 +504,7 @@ def main (args : List String) : IO UInt32 := do
       [(1, 10000000, ⟨3, 7, 20, 7⟩), (8, 1000000, ⟨3, 7, 20, 7⟩), (64, 1000000, ⟨1, 5, 20, 7⟩)]
       [(1, 100000, ⟨20, 3, 20, 3⟩)] do
     benchGemvWide m n p one
+  benchStream (sel 2048 256) (sel 20 5) one
   for (m, k, p) in sel [(16, 200000, ⟨1, 5, 20, 7⟩)] [(16, 20000, ⟨1, 3, 5, 3⟩)] do
     benchGemmSmallOut m k p one
   for (m, p) in sel

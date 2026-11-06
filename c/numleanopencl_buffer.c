@@ -95,6 +95,8 @@ static cl_int write_staged_uncounted(cl_mem mem, size_t offset, const void* src,
 // Uploads up to this size go to a pooled buffer by a staged non-blocking write instead of a fresh
 // `CL_MEM_COPY_HOST_PTR` buffer (on an RTX 5070 Ti about 8 µs against 270–380 µs per small upload).
 #define NUMLEANOPENCL_SMALL_UPLOAD_BYTES ((size_t)64 << 10)
+// Uploads from this size go through the transfer queue (`numleanopencl_upload_xfer`) when there is one.
+#define NUMLEANOPENCL_XFER_UPLOAD_BYTES ((size_t)4 << 20)
 
 // A plain read-write buffer of at least `bytes` bytes, from the pool or new (its size class). Not counted.
 static cl_mem alloc_plain(size_t bytes, cl_int* err) {
@@ -131,6 +133,28 @@ cl_mem numleanopencl_alloc(size_t bytes, cl_mem_flags flags, void* host_ptr, cl_
         // and a non-blocking write: from a malloc'ed copy for small uploads, from page-locked staging for large
         // ones. The bytes are copied before this returns, and no sync: the in-order queue orders every later
         // command after the write. A large upload without a free staging block takes the plain path below.
+        // Large uploads first try the transfer queue (overlap with earlier commands), into a fresh buffer of the
+        // size class (pooled when released later).
+        if (bytes >= NUMLEANOPENCL_XFER_UPLOAD_BYTES && rt && rt->xfer_queue) {
+            size_t cls = numleanopencl_pool_class(bytes);
+            cl_event mark = NULL;
+            cl_int e2 = CL_SUCCESS;
+            cl_mem dst = numleanopencl_pool_take_ordered(cls, &mark);
+            if (!dst) dst = clCreateBuffer(numleanopencl_context(), CL_MEM_READ_WRITE, cls, NULL, &e2);
+            if (dst && e2 == CL_SUCCESS) {
+                cl_int e3 = numleanopencl_upload_xfer(dst, mark, host_ptr, bytes);
+                if (mark) clReleaseEvent(mark);
+                if (e3 == CL_SUCCESS) {
+                    *err = CL_SUCCESS;
+                    numleanopencl_count_allocation();
+                    return dst;
+                }
+                // not uploaded: back to the pool (with a new marker), then the paths below
+                numleanopencl_release_mem(dst);
+            } else if (mark) {
+                clReleaseEvent(mark);
+            }
+        }
         mem = alloc_plain(bytes, err);
         if (mem) {
             cl_int e = bytes <= NUMLEANOPENCL_SMALL_UPLOAD_BYTES ? write_staged_uncounted(mem, 0, host_ptr, bytes)

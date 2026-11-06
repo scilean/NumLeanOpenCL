@@ -30,7 +30,14 @@ typedef struct {
     size_t size;  // the class size in bytes (0: unused slot)
     size_t n;
     cl_mem mems[POOL_MAX_PER_CLASS];
+    // For large buffers (MARKED_BYTES and more): a marker of the main queue enqueued at release, complete once every
+    // command enqueued before the release (the earlier owner's) has completed; a write on the transfer queue into
+    // the buffer waits for it (`numleanopencl_pool_take_ordered`). NULL for small buffers.
+    cl_event marks[POOL_MAX_PER_CLASS];
 } pool_bucket;
+
+// Buffers from this size get a release marker (the size of the transfer-queue uploads).
+#define MARKED_BYTES ((size_t)4 << 20)
 
 static pthread_mutex_t g_pool_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pool_bucket g_buckets[POOL_MAX_CLASSES];
@@ -85,16 +92,33 @@ static pool_bucket* find_bucket_locked(size_t size, int create) {
     return NULL;
 }
 
-cl_mem numleanopencl_pool_take(size_t class_size) {
+// A pooled buffer of the class and its release marker (NULL for small buffers), or NULL.
+static cl_mem pool_take_marked(size_t class_size, cl_event* mark) {
     cl_mem m = NULL;
+    *mark = NULL;
     pthread_mutex_lock(&g_pool_mutex);
     pool_bucket* b = find_bucket_locked(class_size, 0);
     if (b && b->n > 0) {
-        m = b->mems[--b->n];
+        b->n--;
+        m = b->mems[b->n];
+        *mark = b->marks[b->n];
+        b->marks[b->n] = NULL;
         g_pooled_bytes -= class_size;
     }
     pthread_mutex_unlock(&g_pool_mutex);
     return m;
+}
+
+cl_mem numleanopencl_pool_take(size_t class_size) {
+    // For the main queue: in-order, so the earlier owner's commands come first; the marker is not needed.
+    cl_event mark;
+    cl_mem m = pool_take_marked(class_size, &mark);
+    if (mark) clReleaseEvent(mark);
+    return m;
+}
+
+cl_mem numleanopencl_pool_take_ordered(size_t class_size, cl_event* mark) {
+    return pool_take_marked(class_size, mark);
 }
 
 void numleanopencl_release_mem(cl_mem m) {
@@ -109,18 +133,34 @@ void numleanopencl_release_mem(cl_mem m) {
         clReleaseMemObject(m);
         return;
     }
+    // Large buffers: a marker on the main queue after the commands that may still use the buffer.
+    cl_event mark = NULL;
+    const numleanopencl_runtime* rt = numleanopencl_rt();
+    if (size >= MARKED_BYTES && rt && rt->xfer_queue &&
+        clEnqueueMarkerWithWaitList(numleanopencl_queue(), 0, NULL, &mark) != CL_SUCCESS)
+        mark = NULL;
+    if (size >= MARKED_BYTES && rt && rt->xfer_queue && !mark) {
+        // without a marker the buffer cannot be ordered for the transfer queue: free it
+        clReleaseMemObject(m);
+        return;
+    }
     int kept = 0;
     pthread_mutex_lock(&g_pool_mutex);
     if (g_pooled_bytes + size <= pool_budget()) {
         pool_bucket* b = find_bucket_locked(size, 1);
         if (b && b->n < POOL_MAX_PER_CLASS) {
-            b->mems[b->n++] = m;
+            b->mems[b->n] = m;
+            b->marks[b->n] = mark;
+            b->n++;
             g_pooled_bytes += size;
             kept = 1;
         }
     }
     pthread_mutex_unlock(&g_pool_mutex);
-    if (!kept) clReleaseMemObject(m);
+    if (!kept) {
+        if (mark) clReleaseEvent(mark);
+        clReleaseMemObject(m);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -226,10 +266,51 @@ int numleanopencl_pool_relieve(void) {
     return any;
 }
 
+cl_int numleanopencl_upload_xfer(cl_mem dst, cl_event after, const void* src, size_t len) {
+    const numleanopencl_runtime* rt = numleanopencl_rt();
+    if (!rt || !rt->xfer_queue) return CL_OUT_OF_RESOURCES;
+    size_t cls = numleanopencl_pool_class(len);
+    pthread_mutex_lock(&g_pool_mutex);
+    pin_block* b = pin_take_locked(cls);
+    pthread_mutex_unlock(&g_pool_mutex);
+    if (!b) return CL_OUT_OF_RESOURCES;
+    // Submit the commands enqueued so far, so that the device runs them while the copy goes on (a driver may hold
+    // unflushed commands back).
+    clFlush(numleanopencl_queue());
+    memcpy(b->ptr, src, len);
+    cl_event ev;
+    cl_int e;
+    NUMLEANOPENCL_ENQUEUE(e, clEnqueueWriteBuffer(rt->xfer_queue, dst, CL_FALSE, 0, len, b->ptr, after ? 1 : 0,
+                                                  after ? &after : NULL, &ev));
+    if (e != CL_SUCCESS) {
+        pin_give_back(b);
+        return e;
+    }
+    clFlush(rt->xfer_queue);
+    // Every later command of the main queue waits for the write.
+    e = clEnqueueBarrierWithWaitList(numleanopencl_queue(), 1, &ev, NULL);
+    if (e != CL_SUCCESS) {
+        // cannot order it: wait (a counted sync), which is correct
+        clWaitForEvents(1, &ev);
+        numleanopencl_count_host_sync();
+    }
+    if (clSetEventCallback(ev, CL_COMPLETE, pin_done, b) != CL_SUCCESS) {
+        clWaitForEvents(1, &ev);
+        numleanopencl_count_host_sync();
+        pin_give_back(b);
+    }
+    clReleaseEvent(ev);
+    return CL_SUCCESS;
+}
+
 void numleanopencl_pool_drain(void) {
     pthread_mutex_lock(&g_pool_mutex);
     for (size_t i = 0; i < POOL_MAX_CLASSES; i++) {
-        for (size_t k = 0; k < g_buckets[i].n; k++) clReleaseMemObject(g_buckets[i].mems[k]);
+        for (size_t k = 0; k < g_buckets[i].n; k++) {
+            clReleaseMemObject(g_buckets[i].mems[k]);
+            if (g_buckets[i].marks[k]) clReleaseEvent(g_buckets[i].marks[k]);
+            g_buckets[i].marks[k] = NULL;
+        }
         g_buckets[i].n = 0;
         g_buckets[i].size = 0;
     }

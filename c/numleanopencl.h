@@ -27,7 +27,11 @@ typedef struct {
     cl_platform_id platform;
     cl_device_id device;
     cl_context context;
-    cl_command_queue queue;  // the one in-order queue
+    cl_command_queue queue;  // the one in-order queue of all commands
+    // The transfer queue (opt-in, `NUMLEAN_OPENCL_XFER=1`; NULL when off, with OpenCL < 2, or when creation failed):
+    // large uploads run there, and the main queue waits for each with a barrier, so that they overlap with the
+    // commands enqueued before them (`numleanopencl_upload_xfer`); pooled targets wait for their release marker.
+    cl_command_queue xfer_queue;
     char platform_name[256];
     char device_name[256];
     char version[128];       // CL_DEVICE_VERSION, e.g. "OpenCL 3.0 NEO"
@@ -222,6 +226,15 @@ int numleanopencl_pool_relieve(void);
 // before the call returns). `CL_OUT_OF_RESOURCES` when no block is available (the caller takes another path).
 // Counts nothing.
 cl_int numleanopencl_upload_pinned(cl_mem dst, const void* src, size_t len);
+// The same on the transfer queue, followed by a barrier on the main queue that waits for the write: the upload
+// overlaps with the commands enqueued before it, and every later command comes after it. The write waits for `after`
+// (NULL: nothing), which must cover every earlier command that uses `dst`: a fresh buffer needs nothing, a pooled one
+// its release marker (`numleanopencl_pool_take_ordered`). `CL_OUT_OF_RESOURCES` without a transfer queue or a
+// staging block.
+cl_int numleanopencl_upload_xfer(cl_mem dst, cl_event after, const void* src, size_t len);
+// A pooled buffer of the class with its release marker (NULL for small buffers; the caller releases it), for a
+// write on the transfer queue that must wait for the earlier owner's commands. NULL when the class is empty.
+cl_mem numleanopencl_pool_take_ordered(size_t class_size, cl_event* mark);
 
 // A new buffer external object owning `mem` (which may be NULL only when `capacity == 0`).
 lean_obj_res numleanopencl_buffer_box(cl_mem mem, size_t elem_bytes, size_t count, size_t capacity);

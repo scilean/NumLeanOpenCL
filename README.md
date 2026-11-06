@@ -226,6 +226,12 @@ and allowed by the reductions' specification (NumLean's rounding bounds hold wit
 NumLean's host results; elementwise operations are unaffected. On an RTX 5070 Ti: `Float64` GEMM 188 → 656 GFLOP/s (consumer
 fp64 units are FMA units), `Float32` GEMM about +11%.
 
+**Transfer queue (opt-in, experimental).** `NUMLEAN_OPENCL_XFER=1` runs uploads of 4 MB or more on a second queue,
+and the main queue waits for each with a barrier, so an upload overlaps with the commands enqueued before it (pooled target
+buffers wait for a marker of their earlier owner's commands). Off by default: on an RTX 5070 Ti a streaming loop of 16 MB
+uploads and 2048³ GEMMs (`lake exe openclBenchmark --stream`) gained about 2% (the host-side copy into page-locked memory
+and the GEMM dominate), while uploads alone got slower.
+
 **The buffer pool.** Plain device buffers are allocated in size classes, and a released buffer is kept for the next
 allocation of its class (on some drivers the first use of a fresh buffer costs 100–250 µs, see the plan note, "Settled in
 Phase 7" (f)); uploads go to such buffers by non-blocking writes, large ones through page-locked staging. The pool holds at

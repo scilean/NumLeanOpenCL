@@ -378,6 +378,14 @@ static int do_init(void) {
             clReleaseContext(rt->context);
             return init_fail_cl("clCreateCommandQueueWithProperties", err);
         }
+        // Opt-in (`NUMLEAN_OPENCL_XFER=1`): on the RTX 5070 Ti the overlap gained about 2% on a streaming upload+GEMM
+        // loop (the host-side copy and the GEMM dominate) while uploads alone got slower.
+        const char* xfer_env = getenv("NUMLEAN_OPENCL_XFER");
+        if (xfer_env && strcmp(xfer_env, "1") == 0) {
+            cl_int e2;
+            rt->xfer_queue = clCreateCommandQueueWithProperties(rt->context, rt->device, NULL, &e2);
+            if (e2 != CL_SUCCESS) rt->xfer_queue = NULL;
+        }
     } else {
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
@@ -492,6 +500,7 @@ LEAN_EXPORT lean_obj_res numleanopencl_device_info(lean_obj_arg world) {
              "max allocation: %llu bytes\n"
              "base address alignment: %u bits\n"
              "fma in reductions: %s\n"
+             "transfer queue: %s\n"
              "queue profiling: %s\n"
              "profiling timer resolution: %zu ns",
              rt->platform_name, rt->device_name, rt->version,
@@ -503,6 +512,7 @@ LEAN_EXPORT lean_obj_res numleanopencl_device_info(lean_obj_arg world) {
              (unsigned long long)rt->max_mem_alloc_size,
              (unsigned)rt->mem_base_addr_align,
              rt->fma ? "on" : "off",
+             rt->xfer_queue ? "on" : "off",
              rt->profiling ? "on" : "off",
              rt->profiling_timer_resolution);
     return lean_io_result_mk_ok(lean_mk_string(buf));

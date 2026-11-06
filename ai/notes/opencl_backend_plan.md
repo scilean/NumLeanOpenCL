@@ -3798,3 +3798,17 @@ one-column GEMM and `inner` within the rounding bound of NumLean's sequential re
 is used), `axpy` still bit for bit, repeated runs identical. RTX 5070 Ti: `Float64` GEMM `1024³` 188 → 656 GFLOP/s, `Float32`
 GEMM `2048³` 7.9 → 8.8 TFLOP/s (the register-blocked kernel is bound by local-memory loads). The benchmark's `axpy f64` checksum
 check used a too tight tolerance (the two sides thread different repetition counts); fixed.
+
+**(f) Overlapping transfers with compute: implemented, opt-in.** A second queue (`xfer_queue`, `NUMLEAN_OPENCL_XFER=1`): uploads of
+4 MB or more (`numleanopencl_alloc` with `CL_MEM_COPY_HOST_PTR`) write from page-locked staging on it, and the main queue gets a
+barrier waiting for the write, so the upload overlaps with the commands enqueued before it and every later command follows it. A
+pooled target may still be read by its earlier owner's commands on the main queue, so large buffers get a marker of the main queue
+when they are released to the pool (`marks`), and a transfer write into a pooled buffer waits for that marker only
+(`numleanopencl_pool_take_ordered`); main-queue reuse drops the marker (in order anyway). The main queue is flushed before each
+transfer write (a driver may hold unflushed commands back). Measurements on the RTX 5070 Ti: a C harness overlaps a 16 MB
+pinned write with a kernel on another queue (max instead of sum, e.g. 8.2 ms instead of 15 ms); but the library-level streaming
+loop (`openclBenchmark --stream`: per repetition a fresh 16 MB `Tensor.ofHost` and a 2048³ GEMM, ≈ 2.2–2.4 ms of GEMM, ≈ 1 ms of host
+copy into staging, ≈ 0.55 ms of DMA) gained only about 2% (median ≈ 2790 against ≈ 2850 µs over six runs each, within noise), and
+uploads alone got slower (≈ 1.29 against ≈ 0.98 ms per 16 MB: the flush, barrier and marker per upload). So it is off by default.
+Test group `Transfer`: the default is off; a child process with it on runs 30 rounds of 8 MB uploads, additions and scalings
+with buffers returning to the pool and reused, then compares everything with the host bit for bit.
