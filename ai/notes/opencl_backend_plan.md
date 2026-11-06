@@ -3769,3 +3769,13 @@ and `CLTensor.F64.*`; `CLTensor.maxEntry`, `sumExpSub`, `logSumExp`, `softmax`, 
 (`CLTensor/Real.lean`), chosen by the device type (`maxEntry_float32 : maxEntry x = F32.maxEntry x := rfl`, …). NumLean defines
 these functions only over real scalars, so there are no complex versions. Test group `CLTensor64`: max bit for bit against
 `Tensor.maxEntry` (random, signed zeros, ±∞, NaN; caps), `logSumExp`/`softmax` within `1e-12` of NumLean's host versions.
+
+**(c) Device-resident lookup maps.** `LookupMap` has no identity a backend could key a cache on (its run-time value is the host
+table, which Lean may mutate in place when exclusive), so the resident form is a type: `CLLookupMap m n`
+(`Data/CLTensor/Lookup.lean`, `c/numleanopencl_lookup.c`), logically a `LookupMap m n` (`toHost`), at run time an external
+object with the table and the CSR by destination (a stable sort of `(table[i], i)`), uploaded by `ofHost` (4 allocations,
+`8·(2m + 2d + 1)` bytes up). `CLTensor.gather x dmap` is `Tensor.gather x dmap.toHost` (`getElem_gather`) on `gather_blocks`
+with the resident table: 1 launch, 1 allocation, 0 bytes up. `CLTensor.scatterAdd dst dmap src` is the ordered fold
+`dst[map i] += src[i]` (`scatterAdd_def`) on `scatter_csr`: one work item per touched destination adds its sources in increasing
+`i`, the fold's order. Test group `CLLookup`: both bit for bit against the host (`Float32`, `Complex32`, `Float64`, repeated and
+untouched destinations, `m = 0`), counters with 0 bytes up per call. The audit checks the `CLLookupMap` model.

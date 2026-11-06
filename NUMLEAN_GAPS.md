@@ -83,7 +83,9 @@ maps) pay that every time. Through the normal API (`Tensor.gather x map`, Phase 
 elements is 1 launch, 2 allocations and `8m` bytes up per call (8000 bytes for `m = 1000`).
 
 **Local workaround.** None needed for correctness; the per-call upload is the contract. A cache keyed
-on the array's address would need invalidation rules the backend cannot enforce.
+on the array's address would need invalidation rules the backend cannot enforce. **Done here as a backend type:**
+`CLLookupMap m n` (`Data/CLTensor/Lookup.lean`), logically a `LookupMap`, uploaded once with `CLLookupMap.ofHost`;
+`CLTensor.gather` uses it without uploading. NumLean's own `Tensor.gather` still takes a host `LookupMap`.
 
 **Suggested API.** A way for `LookupMap` to carry an optional backend-specific payload that the backend
 fills on first use, for example a `LookupMap` field `cache : Option Dynamic` or a class
@@ -165,7 +167,8 @@ destination costs 1 launch, 3 allocations and `8·(2·ndest + 1 + N)` bytes up p
 `Tensor.scatterAdd`/`Tensor.View.scatterAdd`, Phase 6 (b)); a table-based scatter would need the table API below.
 
 **Suggested API.** `TensorScatterAddOps.tensorScatterAddTable` with a `LookupMap` destination table, specified
-by the same ordered fold as `Vector.tensorScatterAdd`.
+by the same ordered fold as `Vector.tensorScatterAdd`. **Done here as a backend function:** `CLTensor.scatterAdd dst
+map src` with a `CLLookupMap` (its CSR by destination is built once by `ofHost`).
 
 ## A vectorized element-wise `map` hook
 

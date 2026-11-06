@@ -125,6 +125,11 @@ All names are in namespace `NumLean` (the runtime in `NumLean.OpenCL`).
     hook"), NumLean's generic `Tensor.maxEntry`, `Tensor.logSumExp` and `Tensor.softmax` stay per-element paths on the
     device. GPU code calls the `CLTensor.*` versions.
 
+- **Device-resident lookup maps** (`NumLeanOpenCL/Data/CLTensor/Lookup.lean`): `CLLookupMap.ofHost map` uploads a
+  NumLean `LookupMap m n` once (with its CSR by destination); `CLTensor.gather x dmap` (= `Tensor.gather x map`, 1 launch,
+  1 allocation, **nothing uploaded per call**, unlike `Tensor.gather`'s `8m` bytes) and `CLTensor.scatterAdd dst dmap src`
+  (the ordered fold `dst[map i] += src[i]`, deterministic per destination, no atomics; 1 launch, in place).
+
 ```lean
 open NumLean Tensor
 

@@ -162,7 +162,8 @@ run_cmd audit specTarget
 `@[implemented_by]` bodies that call the externs. -/
 def clTensorTarget : Target :=
   { modPrefix := `NumLeanOpenCL.Data.CLTensor,
-    structs := [`NumLean.CLBuffer, `NumLean.CLFloat32, `NumLean.CLComplex32, `NumLean.CLFloat64, `NumLean.CLComplex64], strict := false,
+    structs := [`NumLean.CLBuffer, `NumLean.CLFloat32, `NumLean.CLComplex32, `NumLean.CLFloat64, `NumLean.CLComplex64,
+      `NumLean.CLLookupMap], strict := false,
     minConstants := 5 }
 
 run_cmd audit clTensorTarget
