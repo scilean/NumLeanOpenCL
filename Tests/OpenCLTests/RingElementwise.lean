@@ -71,16 +71,46 @@ def ulpDist (a b : Float32) : Nat :=
   else if a.isNaN || b.isNaN then 1 <<< 40
   else (ordered a - ordered b).natAbs
 
+/-- A float component of a test scalar: its IEEE bits and whether it is a binary64 (else binary32). -/
+structure Comp where
+  bits : UInt64
+  wide : Bool
+  deriving BEq, Inhabited
+
+/-- A `Float32` component. -/
+def Comp.f32 (x : Float32) : Comp := ⟨x.toBits.toUInt64, false⟩
+
+/-- A `Float64` component. -/
+def Comp.f64 (x : Float64) : Comp := ⟨x.toBits, true⟩
+
+/-- The value in `Float` (exact for both widths). -/
+def Comp.toFloat (c : Comp) : Float :=
+  if c.wide then Float.ofBits c.bits else (Float32.ofBits c.bits.toUInt32).toFloat
+
+def Comp.isNaN (c : Comp) : Bool := c.toFloat.isNaN
+
+/-- The bits on a line where the ulp distance (in the component's own precision) is the difference. -/
+def Comp.ordered (c : Comp) : Int :=
+  if c.wide then
+    if c.bits >>> 63 == 1 then -((c.bits &&& 0x7fffffffffffffff).toNat : Int) else (c.bits.toNat : Int)
+  else OpenCLTests.RingElementwise.ordered (Float32.ofBits c.bits.toUInt32)
+
+/-- The ulp distance of two components of the same width (0 for two NaNs, huge for one NaN). -/
+def compUlp (a b : Comp) : Nat :=
+  if a.isNaN && b.isNaN then 0
+  else if a.isNaN || b.isNaN then 1 <<< 40
+  else (a.ordered - b.ordered).natAbs
+
 /-- A scalar type of the tests: its float components (for the comparison) and its data. -/
 structure Ty (K : Type) where
   label : String
-  comps : K → Array Float32
+  comps : K → Array Comp
   gen : Nat → K
   scalar : K
 
 /-- The bits of all components of all elements. -/
-def allBits {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] (ty : Ty K) (b : Buffer K) : Array UInt32 :=
-  b.toArray.foldl (fun acc x => acc ++ (ty.comps x).map Float32.toBits) #[]
+def allBits {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] (ty : Ty K) (b : Buffer K) : Array UInt64 :=
+  b.toArray.foldl (fun acc x => acc ++ (ty.comps x).map Comp.bits) #[]
 
 /-- Compares `got` with `expected`: fails beyond the tolerance, returns the number of elements whose
 bits differ and the largest ulp distance. -/
@@ -96,8 +126,8 @@ def compare {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] (ty : Ty K) (label : 
     let cx := ty.comps xi
     let mut differs := false
     for j in [0:cg.size] do
-      if cg[j]!.toBits != cx[j]!.toBits then differs := true
-      maxUlp := max maxUlp (ulpDist cg[j]! cx[j]!)
+      if cg[j]!.bits != cx[j]!.bits then differs := true
+      maxUlp := max maxUlp (compUlp cg[j]! cx[j]!)
     if differs then mism := mism + 1
   check (maxUlp ≤ tolUlp) s!"{label}: {mism} elements differ, max {maxUlp} ulp > {tolUlp}"
   return (mism, maxUlp)
@@ -166,7 +196,7 @@ def scalCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {m : Nat}
     s!"{label}: host-view counters {repr d}"
   discard <| compare ty s!"{label} host view" res.data.toBuffer expected
   -- determinism: 10 runs on fresh exclusive operands
-  let mut first : Option (Array UInt32) := none
+  let mut first : Option (Array UInt64) := none
   for _ in [0:10] do
     let x : (CL K)^[m] ← inside Tensor.ofHost xH
     let ref ← IO.mkRef (some x)
@@ -229,7 +259,7 @@ def axpyCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {nx m : Nat
   -- the source is unchanged
   check (allBits ty xD.data.toBuffer == allBits ty xH.data) s!"{label}: x changed"
   -- determinism
-  let mut first : Option (Array UInt32) := none
+  let mut first : Option (Array UInt64) := none
   for _ in [0:10] do
     let y : (CL K)^[m] ← inside Tensor.ofHost yH
     let ref ← IO.mkRef (some y)
@@ -277,7 +307,7 @@ def axpySelfCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {m : Na
     s!"{label}: host-view counters {repr d}"
   discard <| compare ty s!"{label} host view" res.data.toBuffer expected
   -- determinism: 10 runs on fresh exclusive operands
-  let mut first : Option (Array UInt32) := none
+  let mut first : Option (Array UInt64) := none
   for _ in [0:10] do
     let x : (CL K)^[m] ← inside Tensor.ofHost xH
     let ref ← IO.mkRef (some x)
@@ -345,7 +375,7 @@ def mulCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {nx m : Nat}
   -- the source is unchanged
   check (allBits ty xD.data.toBuffer == allBits ty xH.data) s!"{label}: x changed"
   -- determinism
-  let mut first : Option (Array UInt32) := none
+  let mut first : Option (Array UInt64) := none
   for _ in [0:10] do
     let y : (CL K)^[m] ← inside Tensor.ofHost yH
     let ref ← IO.mkRef (some y)
@@ -415,7 +445,7 @@ def gerCase (ty : Ty K) (tag : String) {rr rc : Rank} {rows : Shape rr} {cols : 
   check (allBits ty xD.data.toBuffer == allBits ty xH.data && allBits ty yD.data.toBuffer == allBits ty yH.data)
     s!"{label}: x or y changed"
   -- determinism
-  let mut first : Option (Array UInt32) := none
+  let mut first : Option (Array UInt64) := none
   for _ in [0:10] do
     let A : (CL K)^[m] ← inside Tensor.ofHost aH
     let ref ← IO.mkRef (some A)
@@ -561,10 +591,25 @@ def f32 (i : Nat) : Float32 :=
 
 def c32 (i : Nat) : Complex32 := ⟨f32 i, f32 (i + 5000) * 0.5⟩
 
-def f32Ty : Ty Float32 := { label := "Float32", comps := fun x => #[x], gen := f32, scalar := 1.37 }
+def f32Ty : Ty Float32 := { label := "Float32", comps := fun x => #[.f32 x], gen := f32, scalar := 1.37 }
 
 def c32Ty : Ty Complex32 :=
-  { label := "Complex32", comps := fun z => #[z.re, z.im], gen := c32, scalar := ⟨0.75, -1.25⟩ }
+  { label := "Complex32", comps := fun z => #[.f32 z.re, .f32 z.im], gen := c32, scalar := ⟨0.75, -1.25⟩ }
+
+/-- `Float64` data: the `f32` values with low mantissa bits added (beyond binary32), so that a kernel
+that rounded through `float` would be caught. -/
+def f64 (i : Nat) : Float64 :=
+  if i % 23 == 7 then Float.ofBits 0x8000000000000000 else
+  (f32 i).toFloat * (1 + (((i * 104729) % 4093).toFloat + 1) * 2.220446049250313e-16 * 1021)
+
+def c64 (i : Nat) : Complex64 := ⟨f64 i, f64 (i + 5000) * 0.5⟩
+
+def f64Ty : Ty Float64 :=
+  { label := "Float64", comps := fun x => #[.f64 x], gen := f64, scalar := 1.3700000000000001 }
+
+def c64Ty : Ty Complex64 :=
+  { label := "Complex64", comps := fun z => #[.f64 z.re, .f64 z.im], gen := c64,
+    scalar := ⟨0.7500000000000002, -1.25⟩ }
 
 /-- `tensorScal 2 x` with the literal `2` (a host scalar): one launch, 0 bytes up. -/
 def scalLiteral : IO Unit := do
@@ -583,6 +628,8 @@ def scalLiteral : IO Unit := do
 def run : IO Unit := do
   runType (KCL := CLFloat32) f32Ty
   runType (KCL := CLComplex32) c32Ty
+  runType (KCL := CLFloat64) f64Ty
+  runType (KCL := CLComplex64) c64Ty
   scalLiteral
   IO.println "OpenCLTests.RingElementwise: ok"
 

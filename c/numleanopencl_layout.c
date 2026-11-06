@@ -342,7 +342,7 @@ LEAN_EXPORT lean_obj_res numleanopencl_buffer_copy_gather(b_lean_obj_arg n, b_le
     size_t bytes = total * eb;
     cl_mem dmem = numleanopencl_alloc(bytes, CL_MEM_READ_WRITE, NULL, &e);
     if (!dmem) {
-        clReleaseMemObject(tmem);
+        numleanopencl_release_mem(tmem);
         numleanopencl_view_release(&vs);
         return numleanopencl_panic_cl(GATHER_EMPTY(), "clCreateBuffer", e);
     }
@@ -352,10 +352,10 @@ LEAN_EXPORT lean_obj_res numleanopencl_buffer_copy_gather(b_lean_obj_arg n, b_le
     };
     size_t global = total;
     e = numleanopencl_launch(k, 5, args, 1, &global, NULL);
-    clReleaseMemObject(tmem);
+    numleanopencl_release_mem(tmem);
     numleanopencl_view_release(&vs);
     if (e != CL_SUCCESS) {
-        clReleaseMemObject(dmem);
+        numleanopencl_release_mem(dmem);
         return numleanopencl_panic_cl(GATHER_EMPTY(), "gather_blocks kernel", e);
     }
     return numleanopencl_buffer_box(dmem, eb, total, bytes);

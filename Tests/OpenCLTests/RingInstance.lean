@@ -43,6 +43,10 @@ run_cmd checkSelectedAs (← `(NumLean.TensorRingOps (NumLean.CLBuffer Float32) 
 run_cmd checkSelectedAs (← `(NumLean.TensorRingOps (NumLean.CLBuffer NumLean.Complex32) NumLean.CLComplex32)) (``NumLean.instTensorRingOpsCLBuffer)
 run_cmd checkSelectedAs (← `(NumLean.TensorScatterAddOps (NumLean.CLBuffer Float32) NumLean.CLFloat32)) (``NumLean.instTensorScatterAddOpsCLBuffer)
 run_cmd checkSelectedAs (← `(NumLean.TensorScatterAddOps (NumLean.CLBuffer NumLean.Complex32) NumLean.CLComplex32)) (``NumLean.instTensorScatterAddOpsCLBuffer)
+run_cmd checkSelectedAs (← `(NumLean.TensorRingOps (NumLean.CLBuffer NumLean.Float64) NumLean.CLFloat64)) (``NumLean.instTensorRingOpsCLBuffer)
+run_cmd checkSelectedAs (← `(NumLean.TensorRingOps (NumLean.CLBuffer NumLean.Complex64) NumLean.CLComplex64)) (``NumLean.instTensorRingOpsCLBuffer)
+run_cmd checkSelectedAs (← `(NumLean.TensorScatterAddOps (NumLean.CLBuffer NumLean.Float64) NumLean.CLFloat64)) (``NumLean.instTensorScatterAddOpsCLBuffer)
+run_cmd checkSelectedAs (← `(NumLean.TensorScatterAddOps (NumLean.CLBuffer NumLean.Complex64) NumLean.CLComplex64)) (``NumLean.instTensorScatterAddOpsCLBuffer)
 
 -- Controls: `Buffer Float32` uses other instances (so the head constant tells them apart).
 run_cmd liftTermElabM do
@@ -144,8 +148,8 @@ variable {K KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLType K KCL] [
 /-- Runs `viaClass` and `viaWrapper` on fresh operands made by `mk` (consumed, so exclusive): the bits
 of the results must be equal and both runs must have the counters `want`. -/
 def both {α β : Type} (label : String) (mk : IO α) (viaClass viaWrapper : α → β)
-    (bits : β → IO (Array UInt32)) (want : OpenCL.Counters) : IO Unit := do
-  let run (f : α → β) : IO (Array UInt32 × OpenCL.Counters) := do
+    (bits : β → IO (Array UInt64)) (want : OpenCL.Counters) : IO Unit := do
+  let run (f : α → β) : IO (Array UInt64 × OpenCL.Counters) := do
     let a ← mk
     let ref ← IO.mkRef (some a)
     let (r?, d) ← OpenCL.withCounters do
@@ -159,12 +163,12 @@ def both {α β : Type} (label : String) (mk : IO α) (viaClass viaWrapper : α 
   check (b1 == b2) s!"{label}: the class result differs from the wrapper's"
   IO.println s!"RingInstance: {label}: class = wrapper bitwise, counters {repr d1}"
 
-def tensorBits (ty : Ty K) {N : Nat} (t : (CL K)^[N]) : IO (Array UInt32) :=
+def tensorBits (ty : Ty K) {N : Nat} (t : (CL K)^[N]) : IO (Array UInt64) :=
   return allBits ty t.data.toBuffer
 
-def scalarBits (ty : Ty K) (s : CL K) : IO (Array UInt32) := do
+def scalarBits (ty : Ty K) (s : CL K) : IO (Array UInt64) := do
   let v : K ← inside OpenCLType.toHost s
-  return (ty.comps v).map Float32.toBits
+  return (ty.comps v).map OpenCLTests.RingElementwise.Comp.bits
 
 def dev {N : Nat} (ty : Ty K) (seed : Nat) : IO ((CL K)^[N]) :=
   inside Tensor.ofHost (hostTensor ty.gen N seed)
@@ -266,6 +270,8 @@ def smoke : IO Unit := do
 def run : IO Unit := do
   runType (KCL := CLFloat32) OpenCLTests.RingElementwise.f32Ty
   runType (KCL := CLComplex32) OpenCLTests.RingElementwise.c32Ty
+  runType (KCL := CLFloat64) OpenCLTests.RingElementwise.f64Ty
+  runType (KCL := CLComplex64) OpenCLTests.RingElementwise.c64Ty
   smoke
   IO.println "OpenCLTests.RingInstance: ok"
 

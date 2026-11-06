@@ -318,9 +318,34 @@ static void query_capabilities(numleanopencl_runtime* rt) {
     rt->single_fp_config = 0;
     clGetDeviceInfo(d, CL_DEVICE_SINGLE_FP_CONFIG, sizeof rt->single_fp_config, &rt->single_fp_config, NULL);
     rt->fp32_correct_div_sqrt = (rt->single_fp_config & CL_FP_CORRECTLY_ROUNDED_DIVIDE_SQRT) != 0;
+    // Double precision: a non-zero CL_DEVICE_DOUBLE_FP_CONFIG (OpenCL 1.2+ and 3.0 with __opencl_c_fp64;
+    // the extension string as a fallback for drivers that leave the query at 0).
+    rt->double_fp_config = 0;
+    clGetDeviceInfo(d, CL_DEVICE_DOUBLE_FP_CONFIG, sizeof rt->double_fp_config, &rt->double_fp_config, NULL);
+    rt->fp64 = rt->double_fp_config != 0;
+    if (!rt->fp64) {
+        size_t extlen = 0;
+        if (clGetDeviceInfo(d, CL_DEVICE_EXTENSIONS, 0, NULL, &extlen) == CL_SUCCESS && extlen > 0) {
+            char* ext = malloc(extlen + 1);
+            if (ext && clGetDeviceInfo(d, CL_DEVICE_EXTENSIONS, extlen, ext, NULL) == CL_SUCCESS) {
+                ext[extlen] = 0;
+                rt->fp64 = strstr(ext, "cl_khr_fp64") != NULL;
+            }
+            free(ext);
+        }
+    }
+    cl_device_type type = 0;
+    clGetDeviceInfo(d, CL_DEVICE_TYPE, sizeof type, &type, NULL);
+    rt->is_gpu = (type & CL_DEVICE_TYPE_GPU) != 0;
+    char vendor[256] = "";
+    clGetDeviceInfo(d, CL_DEVICE_VENDOR, sizeof vendor, vendor, NULL);
+    rt->is_nvidia = strstr(vendor, "NVIDIA") != NULL || strstr(rt->platform_name, "NVIDIA") != NULL;
+    rt->compute_units = 1;
+    clGetDeviceInfo(d, CL_DEVICE_MAX_COMPUTE_UNITS, sizeof rt->compute_units, &rt->compute_units, NULL);
     clGetDeviceInfo(d, CL_DEVICE_MAX_WORK_GROUP_SIZE, sizeof rt->max_work_group_size, &rt->max_work_group_size, NULL);
     clGetDeviceInfo(d, CL_DEVICE_LOCAL_MEM_SIZE, sizeof rt->local_mem_size, &rt->local_mem_size, NULL);
     clGetDeviceInfo(d, CL_DEVICE_MAX_MEM_ALLOC_SIZE, sizeof rt->max_mem_alloc_size, &rt->max_mem_alloc_size, NULL);
+    clGetDeviceInfo(d, CL_DEVICE_GLOBAL_MEM_SIZE, sizeof rt->global_mem_size, &rt->global_mem_size, NULL);
     clGetDeviceInfo(d, CL_DEVICE_MEM_BASE_ADDR_ALIGN, sizeof rt->mem_base_addr_align, &rt->mem_base_addr_align, NULL);
     rt->profiling_timer_resolution = 0;
     clGetDeviceInfo(d, CL_DEVICE_PROFILING_TIMER_RESOLUTION, sizeof rt->profiling_timer_resolution,
@@ -432,6 +457,8 @@ LEAN_EXPORT lean_obj_res numleanopencl_device_info(lean_obj_arg world) {
              "device: %s\n"
              "version: %s\n"
              "fp32 correctly rounded divide/sqrt: %s\n"
+             "fp64 (double precision): %s\n"
+             "compute units: %u\n"
              "max work-group size: %zu\n"
              "local memory: %llu bytes\n"
              "max allocation: %llu bytes\n"
@@ -440,6 +467,8 @@ LEAN_EXPORT lean_obj_res numleanopencl_device_info(lean_obj_arg world) {
              "profiling timer resolution: %zu ns",
              rt->platform_name, rt->device_name, rt->version,
              rt->fp32_correct_div_sqrt ? "yes" : "no",
+             rt->fp64 ? "yes" : "no",
+             (unsigned)rt->compute_units,
              rt->max_work_group_size,
              (unsigned long long)rt->local_mem_size,
              (unsigned long long)rt->max_mem_alloc_size,

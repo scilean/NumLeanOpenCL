@@ -1,9 +1,11 @@
 // Scalar kernels: one work item computes one device scalar from one or two scalar operands.
 //
-// Build options (all required): -D T=<scalar type> (float), -D R=<its real type> (float), and
-// -D IS_COMPLEX=<0|1>. The real program is `-DT=float -DR=float -DIS_COMPLEX=0`; the complex one
-// `-DT=float2 -DR=float -DIS_COMPLEX=1`, where `.x` is the real and `.y` the imaginary part (the
-// `ByteRepr Complex32` layout).
+// Build options (all required): -D T=<scalar type>, -D R=<its real type>, and -D IS_COMPLEX=<0|1>.
+// The real programs are `-DT=float -DR=float -DIS_COMPLEX=0` and `-DT=double -DR=double -DIS_COMPLEX=0`;
+// the complex ones `-DT=float2 -DR=float -DIS_COMPLEX=1` and `-DT=double2 -DR=double -DIS_COMPLEX=1`,
+// where `.x` is the real and `.y` the imaginary part (the `ByteRepr Complex32`/`Complex64` layout). The
+// double programs also define NUMLEAN_FP64 (the program cache enables `cl_khr_fp64`). The few constants
+// that differ between the precisions are the macros below (`PI_R`, `TAN_CUTOFF`).
 //
 // Every operand is the triple of plan rule 2: `on_device ? buf[0] : val` (the branch is uniform;
 // a host operand is a kernel argument by value, a pending one is read from its buffer). All
@@ -23,11 +25,22 @@
 #ifndef IS_COMPLEX
 #error "scalar.cl: define IS_COMPLEX (0 or 1)"
 #endif
+
+#ifdef NUMLEAN_FP64
+// `π` correctly rounded to binary64 (NumLean's `RCOps.carg` on `Float64`: bits 0x400921FB54442D18).
+#define PI_R 3.141592653589793
+// `Complex64.tan`/`tanh` switch to the asymptotic branch at `|y| > 20` (`Complex32`: 10).
+#define TAN_CUTOFF 20
+#else
+// `π` correctly rounded to binary32 (bits 0x40490FDB).
+#define PI_R 3.1415927f
+#define TAN_CUTOFF 10
+#endif
 #if IS_COMPLEX
 
 // The op codes of the complex program. They must equal the Lean constants
-// `NumLean.CLComplex32.Op.*` (NumLeanOpenCL/Data/Scalar/Complex32.lean; the elementary functions
-// in Complex32Functions.lean). Same-type ops (`scalar_unop`, `scalar_binop`), complex to real
+// `NumLean.CLComplex32.Op.*` and `NumLean.CLComplex64.Op.*` (NumLeanOpenCL/Data/Scalar/Complex32.lean,
+// Complex64.lean; the elementary functions in Complex32Functions.lean, Complex64Functions.lean). Same-type ops (`scalar_unop`, `scalar_binop`), complex to real
 // (`scalar_c2r`).
 #define SCALAR_OP_ADD 0
 #define SCALAR_OP_SUB 1
@@ -74,9 +87,13 @@ static T c_inv(T p) {
 // `Float32.abs` is `fabs`, `x == 0` and `<` are the IEEE comparisons, `isInf`/`isNaN` are
 // `isinf`/`isnan`, and the literals are exact floats.
 
-// `Complex32.signBit x`: `x.toBits >>> 31 == 1`.
+// `Complex32.signBit x`: `x.toBits >>> 31 == 1` (`Complex64`: `>>> 63`), the IEEE sign bit.
 static int c_sign_bit(R x) {
+#ifdef NUMLEAN_FP64
+    return (as_ulong(x) >> 63) == 1ul;
+#else
     return (as_uint(x) >> 31) == 1u;
+#endif
 }
 
 // `Complex32.copySign t s`: `if signBit s then -t.abs else t.abs` (not the built-in `copysign`).
@@ -150,7 +167,7 @@ static T c_tan(T z) {
     R y = z.y;
     R sx = sin(x);
     R cx = cos(x);
-    if (fabs(y) > (R)10) return (T)((R)4 * sx * cx * exp((R)(-2) * fabs(y)), c_copy_sign((R)1, y));
+    if (fabs(y) > (R)TAN_CUTOFF) return (T)((R)4 * sx * cx * exp((R)(-2) * fabs(y)), c_copy_sign((R)1, y));
     R sy = sinh(y);
     R cy = cosh(y);
     R d = cx * cx + sy * sy;
@@ -163,7 +180,7 @@ static T c_tanh(T z) {
     R y = z.y;
     R sy = sin(y);
     R cy = cos(y);
-    if (fabs(x) > (R)10) return (T)(c_copy_sign((R)1, x), (R)4 * sy * cy * exp((R)(-2) * fabs(x)));
+    if (fabs(x) > (R)TAN_CUTOFF) return (T)(c_copy_sign((R)1, x), (R)4 * sy * cy * exp((R)(-2) * fabs(x)));
     R sx = sinh(x);
     R cx = cosh(x);
     R d = sx * sx + cy * cy;
@@ -279,8 +296,8 @@ __kernel void scalar_cpow(int op, __global T* out,
 
 // The op codes (the elementary functions are the OpenCL built-ins of the same name; `max`/`min`
 // propagate NaN as NumLean's `ROps.max`/`ROps.min`, `carg` is `RCOps.carg` of a real, `inv` is
-// `1 / a`). They must equal the Lean constants `NumLean.CLFloat32.Op.*`
-// (NumLeanOpenCL/Data/Scalar/Float32.lean).
+// `1 / a`). They must equal the Lean constants `NumLean.CLFloat32.Op.*` and `NumLean.CLFloat64.Op.*`
+// (NumLeanOpenCL/Data/Scalar/Float32.lean, Float64.lean).
 #define SCALAR_OP_ADD 0
 #define SCALAR_OP_SUB 1
 #define SCALAR_OP_MUL 2
@@ -346,7 +363,7 @@ __kernel void scalar_unop(int op, __global T* out,
     case SCALAR_OP_CEIL: r = ceil(a); break;
     case SCALAR_OP_ROUND: r = round(a); break;
     case SCALAR_OP_INV: r = ((T)1 / a); break;
-    case SCALAR_OP_CARG: r = (a < (T)0 ? (T)3.1415927f : (isnan(a) ? a : (T)0)); break;
+    case SCALAR_OP_CARG: r = (a < (T)0 ? (T)PI_R : (isnan(a) ? a : (T)0)); break;
     default: r = (T)(NAN); break;
     }
     out[0] = r;

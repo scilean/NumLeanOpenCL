@@ -55,6 +55,60 @@ static numleanopencl_kernel* gemm_kernel(const char* opts, size_t* ts, char* err
     }
 }
 
+// A configuration of `gemm_reg` (`opencl/gemm.cl`): the output tile `bm × bn` of a work-group of
+// `(bn/tn) × (bm/tm)` work items, `bk` values of `k` per local-memory slice.
+typedef struct {
+    unsigned bm, bn, bk, tm, tn;
+} gemm_reg_cfg;
+
+// Configurations that failed to build or cannot run with their work-group size on this device (per kind and
+// configuration index): not retried.
+static _Atomic int g_reg_unusable[4][2];
+
+// The register-blocked kernel for an `I × J` output, or NULL for `gemm_tiled`. Only on GPUs, without the test
+// cap, for `Float32` and `Complex32` (on consumer GPUs double precision runs at a small fraction of the
+// single-precision rate and `gemm_tiled` already reaches it), and only when the tile leaves enough work-groups
+// to fill about half the compute units (measured on an RTX 5070 Ti: the large tile wins from about 768², the
+// medium one from about 384²). The bits are those of `gemm_tiled`; only the speed depends on the choice.
+static numleanopencl_kernel* gemm_reg_kernel(uint32_t kind, const char* opts, size_t I, size_t J,
+                                             gemm_reg_cfg* out) {
+    const numleanopencl_runtime* rt = numleanopencl_rt();
+    if (!rt || !rt->is_gpu || numleanopencl_local_size_cap() > 0) return NULL;
+    static const gemm_reg_cfg f32_cfgs[] = {{128, 128, 16, 8, 8}, {64, 64, 16, 4, 4}};
+    static const gemm_reg_cfg c32_cfgs[] = {{64, 128, 16, 4, 8}};
+    const gemm_reg_cfg* cfgs;
+    size_t ncfg;
+    if (kind == NUMLEANOPENCL_RING_FLOAT32) {
+        cfgs = f32_cfgs;
+        ncfg = sizeof f32_cfgs / sizeof *f32_cfgs;
+    } else if (kind == NUMLEANOPENCL_RING_COMPLEX32) {
+        cfgs = c32_cfgs;
+        ncfg = sizeof c32_cfgs / sizeof *c32_cfgs;
+    } else {
+        return NULL;
+    }
+    size_t want_groups = rt->compute_units > 1 ? rt->compute_units / 2 : 1;
+    for (size_t c = 0; c < ncfg; c++) {
+        const gemm_reg_cfg* g = &cfgs[c];
+        size_t groups = ((I + g->bm - 1) / g->bm) * ((J + g->bn - 1) / g->bn);
+        if (groups < want_groups) continue;
+        size_t wg = (size_t)(g->bn / g->tn) * (g->bm / g->tm);
+        if (wg > rt->max_work_group_size || atomic_load_explicit(&g_reg_unusable[kind][c], memory_order_relaxed)) continue;
+        char o[256], err[4096];
+        snprintf(o, sizeof o, "%s -DTS=16 -DBM=%u -DBN=%u -DBK=%u -DTM=%u -DTN=%u", opts, g->bm, g->bn, g->bk, g->tm,
+                 g->tn);
+        // A device that cannot build or run it falls back to `gemm_tiled` (no error).
+        numleanopencl_kernel* k = numleanopencl_get_kernel("gemm", o, "gemm_reg", err, sizeof err);
+        if (!k || numleanopencl_local_size(k, wg) < wg) {
+            atomic_store_explicit(&g_reg_unusable[kind][c], 1, memory_order_relaxed);
+            continue;
+        }
+        *out = *g;
+        return k;
+    }
+    return NULL;
+}
+
 // Copies between the operand whose element `(u, v)` is at `off + u·G1.str[l1] + v·G2.str[l2]` (the axes of
 // `G1` then those of `G2`) and a contiguous row-major buffer: `strided → packed`, or with `back`
 // `packed → strided` (`copy_layout`, exact data movement, `numleanopencl_layout_launches` launches).
@@ -106,8 +160,9 @@ static size_t gemm_stride(const numleanopencl_layout* G, size_t l) {
 // * `C` an exclusive buffer object other than `A` and `B`: written in place; shared: copied on the device
 //   first (1 allocation); a host view: uploaded. Host-view `A`/`B` are uploaded to temporaries.
 // * `alpha`, `beta` by `numleanopencl_scalar_set_args` (host: by value, pending: their `cl_mem`, no sync).
-// * One launch of `gemm_tiled` with `TS×TS` work-groups (`TS` from the device, the kernel and the test cap;
-//   the bits do not depend on it), no sync.
+// * One launch, no sync: `gemm_reg` (register-blocked, `gemm_reg_kernel`) for large outputs on GPUs, else
+//   `gemm_tiled` with `TS×TS` work-groups (`TS` from the device, the kernel and the test cap). The bits do not
+//   depend on the kernel or its tile sizes.
 LEAN_EXPORT lean_obj_res numleanopencl_ring_gemm(b_lean_obj_arg n, b_lean_obj_arg inst, uint32_t kind,
                                                  b_lean_obj_arg alpha, b_lean_obj_arg beta, b_lean_obj_arg a,
                                                  b_lean_obj_arg b, lean_obj_arg c, b_lean_obj_arg is_ext,
@@ -138,8 +193,11 @@ LEAN_EXPORT lean_obj_res numleanopencl_ring_gemm(b_lean_obj_arg n, b_lean_obj_ar
     if (!numleanopencl_ensure_init()) return numleanopencl_panic_init(c);
     // Build every program before allocating anything.
     char err[4096];
-    size_t ts;
-    numleanopencl_kernel* k = gemm_kernel(opts, &ts, err, sizeof err);
+    size_t ts = 0;
+    gemm_reg_cfg cfg;
+    numleanopencl_kernel* k = gemm_reg_kernel(kind, opts, I, J, &cfg);
+    int reg = k != NULL;
+    if (!k) k = gemm_kernel(opts, &ts, err, sizeof err);
     if (!k) return numleanopencl_panic_msg(c, err);
     if (pack_a || pack_b || pack_c) {
         char lopts[64];
@@ -201,19 +259,28 @@ LEAN_EXPORT lean_obj_res numleanopencl_ring_gemm(b_lean_obj_arg n, b_lean_obj_ar
             alpha_args[0],        alpha_args[1],        alpha_args[2],      beta_args[0],       beta_args[1],
             beta_args[2],
         };
-        size_t local[2] = {ts, ts};
-        size_t global[2] = {(J + ts - 1) / ts * ts, (I + ts - 1) / ts * ts};
+        size_t local[2], global[2];
+        if (reg) {
+            local[0] = cfg.bn / cfg.tn;
+            local[1] = cfg.bm / cfg.tm;
+            global[0] = (J + cfg.bn - 1) / cfg.bn * local[0];
+            global[1] = (I + cfg.bm - 1) / cfg.bm * local[1];
+        } else {
+            local[0] = local[1] = ts;
+            global[0] = (J + ts - 1) / ts * ts;
+            global[1] = (I + ts - 1) / ts * ts;
+        }
         e = numleanopencl_launch(k, 21, args, 2, global, local);
-        what = "gemm_tiled kernel";
+        what = reg ? "gemm_reg kernel" : "gemm_tiled kernel";
         if (e == CL_SUCCESS && pc) {
             e = gemm_copy(&Gi, 1, &Gj, 1, c_off, eb, cmem, pc, 1, err, sizeof err);
             what = "copy_layout kernel";
         }
     }
     // Temporaries are released after the enqueue (safe with pending commands).
-    if (pa) clReleaseMemObject(pa);
-    if (pb) clReleaseMemObject(pb);
-    if (pc) clReleaseMemObject(pc);
+    if (pa) numleanopencl_release_mem(pa);
+    if (pb) numleanopencl_release_mem(pb);
+    if (pc) numleanopencl_release_mem(pc);
     if (got_a) numleanopencl_view_release(&va);
     if (got_b) numleanopencl_view_release(&vb);
     if (e == CL_BUILD_PROGRAM_FAILURE) return numleanopencl_panic_msg(r, err);

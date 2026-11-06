@@ -178,10 +178,14 @@ def runType (ty : Ty K) : IO Unit := do
 
 end Cases
 
-def f32Ty : Ty Float32 := { label := "Float32", comps := fun x => #[x], gen := mixed, scalar := 1 }
+def f32Ty : Ty Float32 := { label := "Float32", comps := fun x => #[.f32 x], gen := mixed, scalar := 1 }
+
+def f64Ty : Ty Float64 := OpenCLTests.RingReduce.f64Ty
+
+def c64Ty : Ty Complex64 := OpenCLTests.RingReduce.c64Ty
 
 def c32Ty : Ty Complex32 :=
-  { label := "Complex32", comps := fun z => #[z.re, z.im], gen := mixedC, scalar := ⟨1, 0⟩ }
+  { label := "Complex32", comps := fun z => #[.f32 z.re, .f32 z.im], gen := mixedC, scalar := ⟨1, 0⟩ }
 
 /-- Prints (does not check) the time of one CSR-path call at `10^6` (host CSR construction, uploads and
 enqueue; no sync) and of the fast path, the median of five. -/
@@ -210,6 +214,8 @@ def measureCsr : IO Unit := do
 def run : IO Unit := do
   runType (KCL := CLFloat32) f32Ty
   runType (KCL := CLComplex32) c32Ty
+  runType (KCL := CLFloat64) f64Ty
+  runType (KCL := CLComplex64) c64Ty
   measureCsr
   IO.println "OpenCLTests.RingScatter: ok"
 

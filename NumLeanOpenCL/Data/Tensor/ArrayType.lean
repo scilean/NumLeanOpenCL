@@ -85,6 +85,32 @@ attribute [simp] CLScalar.toBuffer_setElem CLScalar.toBuffer_pushElem CLScalar.t
   replicate := CLComplex32.replicate
   toBuffer_replicate := CLComplex32.toBuffer_replicate
 
+@[inline] instance : CLScalar Float64 CLFloat64 where
+  ofElem := CLFloat64.ofElem
+  ofElem_eq xs i h := by
+    apply CLFloat64.toHost_injective
+    rw [CLFloat64.toHost_ofElem]
+    exact (CLFloat64.toHost_toDevice _).symm
+  setElem := CLFloat64.setElem
+  toBuffer_setElem := CLFloat64.toBuffer_setElem
+  pushElem := CLFloat64.pushElem
+  toBuffer_pushElem := CLFloat64.toBuffer_pushElem
+  replicate := CLFloat64.replicate
+  toBuffer_replicate := CLFloat64.toBuffer_replicate
+
+@[inline] instance : CLScalar Complex64 CLComplex64 where
+  ofElem := CLComplex64.ofElem
+  ofElem_eq xs i h := by
+    apply CLComplex64.toHost_injective
+    rw [CLComplex64.toHost_ofElem]
+    exact (CLComplex64.toHost_toDevice _).symm
+  setElem := CLComplex64.setElem
+  toBuffer_setElem := CLComplex64.toBuffer_setElem
+  pushElem := CLComplex64.pushElem
+  toBuffer_pushElem := CLComplex64.toBuffer_pushElem
+  replicate := CLComplex64.replicate
+  toBuffer_replicate := CLComplex64.toBuffer_replicate
+
 namespace CLScalar
 
 variable {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] {KCL : Type} [OpenCLType K KCL]
@@ -259,5 +285,11 @@ instance : HasDefaultFlatRepr CLFloat32 (CLBuffer Float32) where
 
 /-- Tensors of `CL Complex32` are stored in device buffers. -/
 instance : HasDefaultFlatRepr CLComplex32 (CLBuffer Complex32) where
+
+/-- Tensors of `CL Float64` are stored in device buffers. -/
+instance : HasDefaultFlatRepr CLFloat64 (CLBuffer Float64) where
+
+/-- Tensors of `CL Complex64` are stored in device buffers. -/
+instance : HasDefaultFlatRepr CLComplex64 (CLBuffer Complex64) where
 
 end NumLean

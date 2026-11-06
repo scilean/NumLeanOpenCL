@@ -197,9 +197,9 @@ LEAN_EXPORT lean_obj_res numleanopencl_ring_scatter_add(b_lean_obj_arg n, b_lean
             what = "scatter_csr kernel";
         }
         // Released after the enqueue (safe with pending commands).
-        if (dm) clReleaseMemObject(dm);
-        if (sm) clReleaseMemObject(sm);
-        if (om) clReleaseMemObject(om);
+        if (dm) numleanopencl_release_mem(dm);
+        if (sm) numleanopencl_release_mem(sm);
+        if (om) numleanopencl_release_mem(om);
         free(dests), free(starts), free(offs);
     }
     numleanopencl_view_release(&vs);

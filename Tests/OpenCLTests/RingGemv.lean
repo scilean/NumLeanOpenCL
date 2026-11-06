@@ -56,7 +56,7 @@ structure GTy (K : Type) extends Ty K where
 
 /-- The modulus of a scalar in `Float`. -/
 def modulus {K : Type} (ty : GTy K) (x : K) : Float :=
-  ((ty.comps x).foldl (fun (acc : Float) (c : Float32) => acc + c.toFloat * c.toFloat) 0).sqrt
+  ((ty.comps x).foldl (fun (acc : Float) (c : OpenCLTests.RingElementwise.Comp) => acc + c.toFloat * c.toFloat) 0).sqrt
 
 section Cases
 
@@ -172,7 +172,7 @@ def gemvCase (ty : GTy K) (tag : String) {an xn yn : Nat} {ra rc : Rank} {rows :
   discard <| compare ty.toTy s!"{label} host-view A" res.data.toBuffer expected
   -- determinism: 10 runs, and the local-size caps
   let bits0 := allBits ty.toTy got
-  let fresh : IO (Array UInt32) := do
+  let fresh : IO (Array UInt64) := do
     let y : (CL K)^[yn] ← inside Tensor.ofHost yH
     let ref ← IO.mkRef (some y)
     let res? ← ref.modifyGet fun o => (o.map fun y => run aP bH AD y, none)
@@ -226,10 +226,18 @@ def runType (ty : GTy K) : IO Unit := do
 end Cases
 
 def f32Ty : GTy Float32 :=
-  { label := "Float32", comps := fun x => #[x], gen := mixed, scalar := 1, alpha := 1.37, beta := -0.625 }
+  { label := "Float32", comps := fun x => #[.f32 x], gen := mixed, scalar := 1, alpha := 1.37, beta := -0.625 }
+
+def f64Ty : GTy Float64 :=
+  { label := "Float64", comps := fun x => #[.f64 x], gen := OpenCLTests.RingReduce.mixed64, scalar := 1,
+    alpha := 1.3700000000000001, beta := -0.625 }
+
+def c64Ty : GTy Complex64 :=
+  { label := "Complex64", comps := fun z => #[.f64 z.re, .f64 z.im], gen := OpenCLTests.RingReduce.mixedC64,
+    scalar := ⟨1, 0⟩, alpha := ⟨0.7500000000000002, -1.25⟩, beta := ⟨-0.5, 0.375⟩ }
 
 def c32Ty : GTy Complex32 :=
-  { label := "Complex32", comps := fun z => #[z.re, z.im], gen := mixedC, scalar := ⟨1, 0⟩,
+  { label := "Complex32", comps := fun z => #[.f32 z.re, .f32 z.im], gen := mixedC, scalar := ⟨1, 0⟩,
     alpha := ⟨0.75, -1.25⟩, beta := ⟨-0.5, 0.375⟩ }
 
 /-- `tensorGemv` with the kernel forced (`lgL = 0`: one work item per row, `8`: one work-group per row),
@@ -273,6 +281,8 @@ def measureThreshold : IO Unit := pure ()
 def run : IO Unit := do
   runType (KCL := CLFloat32) f32Ty
   runType (KCL := CLComplex32) c32Ty
+  runType (KCL := CLFloat64) f64Ty
+  runType (KCL := CLComplex64) c64Ty
   measureThreshold
   IO.println "OpenCLTests.RingGemv: ok"
 

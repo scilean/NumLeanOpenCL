@@ -10,10 +10,16 @@ const char* numleanopencl_ring_options(uint32_t kind, size_t* eb) {
     switch (kind) {
     case NUMLEANOPENCL_RING_FLOAT32:
         *eb = 4;
-        return "-DT=float -DR=float -DIS_COMPLEX=0";
+        return NUMLEANOPENCL_F32_OPTIONS;
     case NUMLEANOPENCL_RING_COMPLEX32:
         *eb = 8;
-        return "-DT=float2 -DR=float -DIS_COMPLEX=1";
+        return NUMLEANOPENCL_C32_OPTIONS;
+    case NUMLEANOPENCL_RING_FLOAT64:
+        *eb = 8;
+        return NUMLEANOPENCL_F64_OPTIONS;
+    case NUMLEANOPENCL_RING_COMPLEX64:
+        *eb = 16;
+        return NUMLEANOPENCL_C64_OPTIONS;
     default:
         lean_internal_panic("NumLeanOpenCL: ring: unknown scalar kind");
     }
@@ -312,7 +318,7 @@ cl_int numleanopencl_reduce_pack(const numleanopencl_layout* L, size_t l, size_t
     if (!t) return e;
     e = numleanopencl_layout_copy(&P, eb, src, t, err, errlen);
     if (e != CL_SUCCESS) {
-        clReleaseMemObject(t);
+        numleanopencl_release_mem(t);
         return e;
     }
     *out = t;
@@ -415,12 +421,12 @@ static lean_obj_res reduce_run(uint32_t kind, b_lean_obj_arg n, size_t nl, b_lea
         }
     }
     // The temporaries are released after the enqueue (safe with pending commands).
-    if (partials) clReleaseMemObject(partials);
+    if (partials) numleanopencl_release_mem(partials);
     for (size_t l = 0; l < nl; l++)
-        if (packed[l]) clReleaseMemObject(packed[l]);
+        if (packed[l]) numleanopencl_release_mem(packed[l]);
     for (size_t l = 0; l < got; l++) numleanopencl_view_release(&v[l]);
     if (e != CL_SUCCESS) {
-        if (out) clReleaseMemObject(out);
+        if (out) numleanopencl_release_mem(out);
         if (e == CL_BUILD_PROGRAM_FAILURE) return numleanopencl_panic_msg(reduce_zero(eb), err);
         return numleanopencl_panic_cl(reduce_zero(eb), what, e);
     }
@@ -685,8 +691,8 @@ LEAN_EXPORT lean_obj_res numleanopencl_ring_gemv(b_lean_obj_arg n, b_lean_obj_ar
         }
     }
     // Temporaries are released after the enqueue (safe with pending commands).
-    if (pa) clReleaseMemObject(pa);
-    if (px) clReleaseMemObject(px);
+    if (pa) numleanopencl_release_mem(pa);
+    if (px) numleanopencl_release_mem(px);
     if (got_a) numleanopencl_view_release(&va);
     if (got_x) numleanopencl_view_release(&vx);
     if (e == CL_BUILD_PROGRAM_FAILURE) return numleanopencl_panic_msg(r, err);

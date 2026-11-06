@@ -124,11 +124,11 @@ static lean_obj_res rops_run(const char* fname, b_lean_obj_arg n, b_lean_obj_arg
         }
     }
     // The temporaries are released after the enqueue (safe with pending commands).
-    if (partials) clReleaseMemObject(partials);
-    if (packed) clReleaseMemObject(packed);
+    if (partials) numleanopencl_release_mem(partials);
+    if (packed) numleanopencl_release_mem(packed);
     if (got) numleanopencl_view_release(&v);
     if (e != CL_SUCCESS) {
-        if (out) clReleaseMemObject(out);
+        if (out) numleanopencl_release_mem(out);
         if (e == CL_BUILD_PROGRAM_FAILURE) return numleanopencl_panic_msg(empty(), err);
         char w[96];
         snprintf(w, sizeof w, "%s %s", fname, what);

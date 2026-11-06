@@ -22,7 +22,7 @@
 // once they complete.
 static void buffer_finalize(void* p) {
     numleanopencl_buffer* b = (numleanopencl_buffer*)p;
-    if (b->mem) clReleaseMemObject(b->mem);
+    if (b->mem) numleanopencl_release_mem(b->mem);
     free(b);
 }
 
@@ -75,7 +75,12 @@ void numleanopencl_view_of(b_lean_obj_arg n, b_lean_obj_arg x, numleanopencl_vie
         v->mem = NULL;
     } else if (lean_is_external(x) && lean_get_external_class(x) == buffer_class()) {
         numleanopencl_buffer* b = (numleanopencl_buffer*)lean_get_external_data(x);
-        if (b->elem_bytes != eb) lean_internal_panic("NumLeanOpenCL: buffer element size mismatch");
+        if (b->elem_bytes != eb) {
+            char msg[128];
+            snprintf(msg, sizeof msg, "NumLeanOpenCL: buffer element size mismatch (buffer %zu bytes, expected %zu)",
+                     b->elem_bytes, eb);
+            lean_internal_panic(msg);
+        }
         v->is_host = 0;
         v->count = b->count;
         v->host = NULL;
@@ -85,9 +90,62 @@ void numleanopencl_view_of(b_lean_obj_arg n, b_lean_obj_arg x, numleanopencl_vie
     }
 }
 
+static cl_int write_staged_uncounted(cl_mem mem, size_t offset, const void* src, size_t len);
+
+// Uploads up to this size go to a pooled buffer by a staged non-blocking write instead of a fresh
+// `CL_MEM_COPY_HOST_PTR` buffer (on an RTX 5070 Ti about 8 µs against 270–380 µs per small upload).
+#define NUMLEANOPENCL_SMALL_UPLOAD_BYTES ((size_t)64 << 10)
+
+// A plain read-write buffer of at least `bytes` bytes, from the pool or new (its size class). Not counted.
+static cl_mem alloc_plain(size_t bytes, cl_int* err) {
+    size_t cls = numleanopencl_pool_class(bytes);
+    cl_mem mem = numleanopencl_pool_take(cls);
+    if (mem) {
+        *err = CL_SUCCESS;
+        return mem;
+    }
+    mem = clCreateBuffer(numleanopencl_context(), CL_MEM_READ_WRITE, cls, NULL, err);
+    if (*err != CL_SUCCESS) {
+        // Memory held by the pool may be what is missing: free it and retry once.
+        numleanopencl_pool_drain();
+        mem = clCreateBuffer(numleanopencl_context(), CL_MEM_READ_WRITE, cls, NULL, err);
+    }
+    return *err == CL_SUCCESS ? mem : NULL;
+}
+
 cl_mem numleanopencl_alloc(size_t bytes, cl_mem_flags flags, void* host_ptr, cl_int* err) {
-    cl_mem mem = clCreateBuffer(numleanopencl_context(), flags, bytes, host_ptr, err);
-    if (*err != CL_SUCCESS) return NULL;
+    // Some drivers (NVIDIA) defer the allocation and accept any size in `clCreateBuffer`, failing only
+    // at first use. A request beyond the device's global memory can never succeed: reject it here, as
+    // the specification's CL_INVALID_BUFFER_SIZE, so that the failure is reported where it happens.
+    const numleanopencl_runtime* rt = numleanopencl_rt();
+    if (rt && rt->global_mem_size > 0 && bytes > rt->global_mem_size) {
+        *err = CL_INVALID_BUFFER_SIZE;
+        return NULL;
+    }
+    cl_mem mem = NULL;
+    if (flags == CL_MEM_READ_WRITE && host_ptr == NULL) {
+        mem = alloc_plain(bytes, err);
+    } else if ((flags & CL_MEM_COPY_HOST_PTR) && host_ptr != NULL) {
+        // An upload (the caller counts the bytes up). Instead of a fresh `CL_MEM_COPY_HOST_PTR` buffer (slow on
+        // some drivers: the first use of a new buffer, and copies from pageable memory), a plain pooled buffer
+        // and a non-blocking write: from a malloc'ed copy for small uploads, from page-locked staging for large
+        // ones. The bytes are copied before this returns, and no sync: the in-order queue orders every later
+        // command after the write. A large upload without a free staging block takes the plain path below.
+        mem = alloc_plain(bytes, err);
+        if (mem) {
+            cl_int e = bytes <= NUMLEANOPENCL_SMALL_UPLOAD_BYTES ? write_staged_uncounted(mem, 0, host_ptr, bytes)
+                                                                 : numleanopencl_upload_pinned(mem, host_ptr, bytes);
+            if (e != CL_SUCCESS) {
+                numleanopencl_release_mem(mem);
+                mem = NULL;
+            }
+        }
+        if (!mem) mem = clCreateBuffer(numleanopencl_context(), flags, bytes, host_ptr, err);
+    } else {
+        mem = clCreateBuffer(numleanopencl_context(), flags, bytes, host_ptr, err);
+    }
+    if (!mem) return NULL;
+    *err = CL_SUCCESS;
     numleanopencl_count_allocation();
     return mem;
 }
@@ -120,7 +178,7 @@ cl_int numleanopencl_view_device_mem(numleanopencl_view* v, cl_mem* out) {
 }
 
 void numleanopencl_view_release(numleanopencl_view* v) {
-    if (v->temp) clReleaseMemObject(v->temp);
+    if (v->temp) numleanopencl_release_mem(v->temp);
     v->temp = NULL;
     if (v->is_host) v->mem = NULL;
 }
@@ -234,7 +292,7 @@ cl_int numleanopencl_fill(cl_mem dst, size_t elem_bytes, size_t count, const voi
     };
     e = numleanopencl_launch(k, 5, args, 1, &count, NULL);
     free(zeros);
-    if (pattern_mem != dev_pattern) clReleaseMemObject(pattern_mem);
+    if (pattern_mem != dev_pattern) numleanopencl_release_mem(pattern_mem);
     return e;
 }
 
@@ -308,7 +366,7 @@ static void CL_CALLBACK free_staging(cl_event ev, cl_int status, void* staging) 
     free(staging);
 }
 
-cl_int numleanopencl_write_staged(cl_mem mem, size_t offset, const void* src, size_t len) {
+static cl_int write_staged_uncounted(cl_mem mem, size_t offset, const void* src, size_t len) {
     void* staging = malloc(len);
     if (!staging) lean_internal_panic_out_of_memory();
     memcpy(staging, src, len);
@@ -318,7 +376,6 @@ cl_int numleanopencl_write_staged(cl_mem mem, size_t offset, const void* src, si
         free(staging);
         return e;
     }
-    numleanopencl_count_bytes_up(len);
     if (clSetEventCallback(ev, CL_COMPLETE, free_staging, staging) != CL_SUCCESS) {
         clWaitForEvents(1, &ev);
         numleanopencl_count_host_sync();
@@ -326,6 +383,12 @@ cl_int numleanopencl_write_staged(cl_mem mem, size_t offset, const void* src, si
     }
     clReleaseEvent(ev);
     return CL_SUCCESS;
+}
+
+cl_int numleanopencl_write_staged(cl_mem mem, size_t offset, const void* src, size_t len) {
+    cl_int e = write_staged_uncounted(mem, offset, src, len);
+    if (e == CL_SUCCESS) numleanopencl_count_bytes_up(len);
+    return e;
 }
 
 static cl_int copy_buffer(cl_mem src, cl_mem dst, size_t bytes) {
@@ -390,13 +453,13 @@ static lean_obj_res push_view(lean_obj_arg xs, const numleanopencl_view* e) {
     if (count > 0) {
         err = v.is_host ? numleanopencl_write_staged(mem, 0, v.host, count * eb) : copy_buffer(v.mem, mem, count * eb);
         if (err != CL_SUCCESS) {
-            clReleaseMemObject(mem);
+            numleanopencl_release_mem(mem);
             return numleanopencl_panic_cl(xs, v.is_host ? "clEnqueueWriteBuffer" : "clEnqueueCopyBuffer", err);
         }
     }
     err = place_elem(e, mem, count * eb);
     if (err != CL_SUCCESS) {
-        clReleaseMemObject(mem);
+        numleanopencl_release_mem(mem);
         return numleanopencl_panic_cl(xs, "pushing an element", err);
     }
     lean_dec(xs);
@@ -451,7 +514,7 @@ LEAN_EXPORT lean_obj_res numleanopencl_buffer_pop(b_lean_obj_arg n, b_lean_obj_a
     } else {
         mem = numleanopencl_alloc(bytes, CL_MEM_READ_WRITE, NULL, &e);
         if (mem && (e = copy_buffer(v.mem, mem, bytes)) != CL_SUCCESS) {
-            clReleaseMemObject(mem);
+            numleanopencl_release_mem(mem);
             return numleanopencl_panic_cl(xs, "clEnqueueCopyBuffer", e);
         }
     }
@@ -488,7 +551,7 @@ lean_obj_res numleanopencl_buffer_unshare(lean_obj_arg xs, const numleanopencl_v
     } else {
         mem = numleanopencl_alloc(bytes, CL_MEM_READ_WRITE, NULL, err);
         if (mem && (*err = copy_buffer(v->mem, mem, bytes)) != CL_SUCCESS) {
-            clReleaseMemObject(mem);
+            numleanopencl_release_mem(mem);
             *what = "clEnqueueCopyBuffer";
             return NULL;
         }
@@ -550,7 +613,7 @@ LEAN_EXPORT lean_obj_res numleanopencl_buffer_append(b_lean_obj_arg n, b_lean_ob
     cl_mem mem = numleanopencl_alloc(cap_bytes, CL_MEM_READ_WRITE, NULL, &e);
     if (!mem) return numleanopencl_panic_cl(xs, "clCreateBuffer", e);
     if ((e = place_view(&vx, mem, 0)) != CL_SUCCESS || (e = place_view(&vy, mem, cx * eb)) != CL_SUCCESS) {
-        clReleaseMemObject(mem);
+        numleanopencl_release_mem(mem);
         return numleanopencl_panic_cl(xs, "append copy", e);
     }
     lean_dec(xs);
@@ -584,7 +647,7 @@ LEAN_EXPORT lean_obj_res numleanopencl_buffer_extract(b_lean_obj_arg n, b_lean_o
     } else {
         mem = numleanopencl_alloc(bytes, CL_MEM_READ_WRITE, NULL, &e);
         if (mem && (e = copy_range(v.mem, s * eb, mem, 0, bytes)) != CL_SUCCESS) {
-            clReleaseMemObject(mem);
+            numleanopencl_release_mem(mem);
             return numleanopencl_panic_cl(host_default(), "clEnqueueCopyBuffer", e);
         }
     }
@@ -631,7 +694,7 @@ LEAN_EXPORT lean_obj_res numleanopencl_buffer_swap(b_lean_obj_arg n, b_lean_obj_
     e = clEnqueueCopyBuffer(q, dst, tmp, a * eb, 0, eb, 0, NULL, NULL);
     if (e == CL_SUCCESS) e = clEnqueueCopyBuffer(q, dst, dst, c * eb, a * eb, eb, 0, NULL, NULL);
     if (e == CL_SUCCESS) e = clEnqueueCopyBuffer(q, tmp, dst, 0, c * eb, eb, 0, NULL, NULL);
-    clReleaseMemObject(tmp);
+    numleanopencl_release_mem(tmp);
     if (e != CL_SUCCESS) return numleanopencl_panic_cl(r, "clEnqueueCopyBuffer", e);
     return r;
 }
@@ -649,6 +712,8 @@ LEAN_EXPORT lean_obj_res numleanopencl_buffer_empty_with_capacity(b_lean_obj_arg
     if (cap == 0 || cap > SIZE_MAX / eb) return numleanopencl_buffer_box(NULL, eb, 0, 0);
     if (!numleanopencl_ensure_init()) return numleanopencl_buffer_box(NULL, eb, 0, 0);
     size_t bytes = cap * eb;
+    // A hint beyond the largest single allocation the device promises is ignored (no capacity).
+    if (bytes > numleanopencl_rt()->max_mem_alloc_size) return numleanopencl_buffer_box(NULL, eb, 0, 0);
     cl_int err;
     cl_mem mem = numleanopencl_alloc(bytes, CL_MEM_READ_WRITE, NULL, &err);
     if (!mem) return numleanopencl_buffer_box(NULL, eb, 0, 0);

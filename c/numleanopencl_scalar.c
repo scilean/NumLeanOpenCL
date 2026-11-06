@@ -1,5 +1,5 @@
-// Device scalars (plan note, "Settled in Phase 2"): `CLFloat32` and `CLComplex32` at run time, and
-// the externs of `NumLeanOpenCL/Data/Scalar/Basic.lean`.
+// Device scalars (plan note, "Settled in Phase 2"): `CLFloat32`, `CLComplex32`, `CLFloat64` and
+// `CLComplex64` at run time, and the externs of `NumLeanOpenCL/Data/Scalar/Basic.lean` / `Basic64.lean`.
 //
 // A device scalar is a `lean_object*`: a host `ByteArray` of the value's `ByteRepr` bytes (the
 // host state), or the one-element buffer external object of `numleanopencl_buffer.c` (a pending
@@ -58,7 +58,7 @@ lean_obj_res numleanopencl_scalar_of_elem(b_lean_obj_arg xs, b_lean_obj_arg i, s
     if (!mem) return numleanopencl_panic_cl(zero_scalar(eb), "clCreateBuffer", e);
     e = clEnqueueCopyBuffer(numleanopencl_queue(), v.mem, mem, idx * eb, 0, eb, 0, NULL, NULL);
     if (e != CL_SUCCESS) {
-        clReleaseMemObject(mem);
+        numleanopencl_release_mem(mem);
         return numleanopencl_panic_cl(zero_scalar(eb), "clEnqueueCopyBuffer", e);
     }
     return numleanopencl_buffer_box(mem, eb, 1, eb);
@@ -170,7 +170,7 @@ lean_obj_res numleanopencl_scalar_apply(const char* options, const char* kernel,
                 size_t global = 1;
                 e = numleanopencl_launch(k, n, args, 1, &global, NULL);
                 if (e != CL_SUCCESS) {
-                    if (!reuse) clReleaseMemObject(mem);
+                    if (!reuse) numleanopencl_release_mem(mem);
                     fail = numleanopencl_panic_cl(zero_scalar(eb_out), "scalar kernel", e);
                 }
             }
@@ -301,7 +301,7 @@ LEAN_EXPORT lean_obj_res numleanopencl_complex32_of_elem(b_lean_obj_arg xs, b_le
 // `CLFloat32` ops with a pending result: `opencl/scalar.cl` with T = R = float.
 // ---------------------------------------------------------------------------------------------
 
-#define F32_OPTIONS "-DT=float -DR=float -DIS_COMPLEX=0"
+#define F32_OPTIONS NUMLEANOPENCL_F32_OPTIONS
 
 // `CLFloat32.devUnop (op : UInt32) (a : CLFloat32) : CLFloat32`; the op codes are `CLFloat32.Op.*`.
 LEAN_EXPORT lean_obj_res numleanopencl_f32_unop(uint32_t op, lean_obj_arg a) {
@@ -317,7 +317,7 @@ LEAN_EXPORT lean_obj_res numleanopencl_f32_binop(uint32_t op, lean_obj_arg a, le
 // `CLComplex32` ops with a pending result: `opencl/scalar.cl` with T = float2, R = float.
 // ---------------------------------------------------------------------------------------------
 
-#define C32_OPTIONS "-DT=float2 -DR=float -DIS_COMPLEX=1"
+#define C32_OPTIONS NUMLEANOPENCL_C32_OPTIONS
 #define F4 sizeof(float)
 #define C8 (2 * sizeof(float))
 
@@ -375,4 +375,137 @@ LEAN_EXPORT lean_obj_res numleanopencl_c32_zpow(b_lean_obj_arg n, lean_obj_arg z
     }
     int64_t v = lean_scalar_to_int64(n);
     return cpow_apply(z, (cl_ulong)(v < 0 ? -v : v), v < 0 ? 1 : 0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// `CLFloat64` (8 bytes, the bytes of the `double`) and `CLComplex64` (16 bytes, `re` then `im` as
+// `ByteRepr Complex64`; a `Complex64` is a constructor object with 16 scalar bytes, `re` at offset 0,
+// `im` at offset 8). The same byte-generic helpers; the kernels are the programs of `opencl/scalar.cl`
+// with T = R = double and T = double2, R = double, which need a device with double precision (the
+// program cache checks it, `-DNUMLEAN_FP64`).
+// ---------------------------------------------------------------------------------------------
+
+#define F64_OPTIONS NUMLEANOPENCL_F64_OPTIONS
+#define C64_OPTIONS NUMLEANOPENCL_C64_OPTIONS
+#define F8 sizeof(double)
+#define C16 (2 * sizeof(double))
+
+// `CLFloat64.setElem` / `pushElem` / `replicate`.
+LEAN_EXPORT lean_obj_res numleanopencl_float64_set_elem(lean_obj_arg xs, b_lean_obj_arg i, b_lean_obj_arg x) {
+    return numleanopencl_buffer_set_elem(xs, i, x, F8);
+}
+
+LEAN_EXPORT lean_obj_res numleanopencl_float64_push_elem(lean_obj_arg xs, b_lean_obj_arg x) {
+    return numleanopencl_buffer_push_elem(xs, x, F8);
+}
+
+LEAN_EXPORT lean_obj_res numleanopencl_float64_replicate(b_lean_obj_arg m, b_lean_obj_arg x) {
+    return numleanopencl_scalar_replicate(m, x, F8);
+}
+
+// `CLComplex64.setElem` / `pushElem` / `replicate`.
+LEAN_EXPORT lean_obj_res numleanopencl_complex64_set_elem(lean_obj_arg xs, b_lean_obj_arg i, b_lean_obj_arg x) {
+    return numleanopencl_buffer_set_elem(xs, i, x, C16);
+}
+
+LEAN_EXPORT lean_obj_res numleanopencl_complex64_push_elem(lean_obj_arg xs, b_lean_obj_arg x) {
+    return numleanopencl_buffer_push_elem(xs, x, C16);
+}
+
+LEAN_EXPORT lean_obj_res numleanopencl_complex64_replicate(b_lean_obj_arg m, b_lean_obj_arg x) {
+    return numleanopencl_scalar_replicate(m, x, C16);
+}
+
+// `CLFloat64.toDevice (x : Float64) : CLFloat64`: a host scalar.
+LEAN_EXPORT lean_obj_res numleanopencl_float64_to_device(double x) {
+    return numleanopencl_scalar_host(&x, sizeof x);
+}
+
+// `CLFloat64.toHost (x : @& CLFloat64) : Float64`.
+LEAN_EXPORT double numleanopencl_float64_to_host(b_lean_obj_arg x) {
+    double r;
+    numleanopencl_scalar_read(x, sizeof r, &r);
+    return r;
+}
+
+// `CLFloat64.ofElem (xs : @& CLBuffer Float64) (i : @& Nat) h : CLFloat64`.
+LEAN_EXPORT lean_obj_res numleanopencl_float64_of_elem(b_lean_obj_arg xs, b_lean_obj_arg i) {
+    return numleanopencl_scalar_of_elem(xs, i, F8);
+}
+
+// `CLComplex64.toDevice (z : @& Complex64) : CLComplex64`: a host scalar.
+LEAN_EXPORT lean_obj_res numleanopencl_complex64_to_device(b_lean_obj_arg z) {
+    double p[2] = {lean_ctor_get_float(z, 0), lean_ctor_get_float(z, 8)};
+    return numleanopencl_scalar_host(p, sizeof p);
+}
+
+// `CLComplex64.toHost (x : @& CLComplex64) : Complex64`.
+LEAN_EXPORT lean_obj_res numleanopencl_complex64_to_host(b_lean_obj_arg x) {
+    double p[2];
+    numleanopencl_scalar_read(x, sizeof p, p);
+    lean_object* z = lean_alloc_ctor(0, 0, 16);
+    lean_ctor_set_float(z, 0, p[0]);
+    lean_ctor_set_float(z, 8, p[1]);
+    return z;
+}
+
+// `CLComplex64.ofElem (xs : @& CLBuffer Complex64) (i : @& Nat) h : CLComplex64`.
+LEAN_EXPORT lean_obj_res numleanopencl_complex64_of_elem(b_lean_obj_arg xs, b_lean_obj_arg i) {
+    return numleanopencl_scalar_of_elem(xs, i, C16);
+}
+
+// `CLFloat64.devUnop` / `devBinop`; the op codes are `CLFloat64.Op.*` (those of `CLFloat32`).
+LEAN_EXPORT lean_obj_res numleanopencl_f64_unop(uint32_t op, lean_obj_arg a) {
+    return numleanopencl_scalar_unop(F8, F64_OPTIONS, (int)op, a);
+}
+
+LEAN_EXPORT lean_obj_res numleanopencl_f64_binop(uint32_t op, lean_obj_arg a, lean_obj_arg b) {
+    return numleanopencl_scalar_binop(F8, F64_OPTIONS, (int)op, a, b);
+}
+
+// `CLComplex64.devUnop`, `devBinop`, `devToReal`, `devMake`, `devOfReal`, `devRsmul`, `devNpow`, `devZpow`.
+LEAN_EXPORT lean_obj_res numleanopencl_c64_unop(uint32_t op, lean_obj_arg a) {
+    return numleanopencl_scalar_unop(C16, C64_OPTIONS, (int)op, a);
+}
+
+LEAN_EXPORT lean_obj_res numleanopencl_c64_binop(uint32_t op, lean_obj_arg a, lean_obj_arg b) {
+    return numleanopencl_scalar_binop(C16, C64_OPTIONS, (int)op, a, b);
+}
+
+LEAN_EXPORT lean_obj_res numleanopencl_c64_to_real(uint32_t op, lean_obj_arg a) {
+    return numleanopencl_scalar_apply(C64_OPTIONS, "scalar_c2r", F8, (int)op, a, C16, NULL, 0, NULL, 0);
+}
+
+LEAN_EXPORT lean_obj_res numleanopencl_c64_make(lean_obj_arg a, lean_obj_arg b) {
+    return numleanopencl_scalar_apply(C64_OPTIONS, "scalar_rr2c", C16, 0, a, F8, b, F8, NULL, 0);
+}
+
+LEAN_EXPORT lean_obj_res numleanopencl_c64_of_real(lean_obj_arg r) {
+    return numleanopencl_scalar_apply(C64_OPTIONS, "scalar_r2c", C16, 0, r, F8, NULL, 0, NULL, 0);
+}
+
+LEAN_EXPORT lean_obj_res numleanopencl_c64_rsmul(lean_obj_arg r, lean_obj_arg z) {
+    return numleanopencl_scalar_apply(C64_OPTIONS, "scalar_rc2c", C16, 0, r, F8, z, C16, NULL, 0);
+}
+
+static lean_obj_res cpow64_apply(lean_obj_arg z, cl_ulong count, cl_int negative) {
+    numleanopencl_arg extra[2] = {{sizeof count, &count}, {sizeof negative, &negative}};
+    return numleanopencl_scalar_apply(C64_OPTIONS, "scalar_cpow", C16, 0, z, C16, NULL, 0, extra, 2);
+}
+
+LEAN_EXPORT lean_obj_res numleanopencl_c64_npow(b_lean_obj_arg n, lean_obj_arg z) {
+    if (!lean_is_scalar(n)) {
+        lean_dec(z);
+        return numleanopencl_panic_msg(zero_scalar(C16), "NumLeanOpenCL: CLComplex64.npow: the exponent is not a scalar Nat");
+    }
+    return cpow64_apply(z, (cl_ulong)lean_unbox(n), 0);
+}
+
+LEAN_EXPORT lean_obj_res numleanopencl_c64_zpow(b_lean_obj_arg n, lean_obj_arg z) {
+    if (!lean_is_scalar(n)) {
+        lean_dec(z);
+        return numleanopencl_panic_msg(zero_scalar(C16), "NumLeanOpenCL: CLComplex64.zpow: the exponent is not a scalar Int");
+    }
+    int64_t v = lean_scalar_to_int64(n);
+    return cpow64_apply(z, (cl_ulong)(v < 0 ? -v : v), v < 0 ? 1 : 0);
 }

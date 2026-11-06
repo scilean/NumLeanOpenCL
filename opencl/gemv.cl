@@ -81,23 +81,36 @@ static T scalar_arg(T val, __global const T* buf, int on_device) {
     return on_device ? buf[0] : val;
 }
 
+// One axis of the layout split (`layout_offsets`): `idx = rest % e`, `rest = rest / e`, then the offsets
+// advance by `idx` times the axis strides. In 32-bit arithmetic when `rest` and `e` fit (the usual case:
+// 64-bit division is a long software sequence on GPUs). Exact integer arithmetic either way.
+#define LAYOUT_SPLIT(e, ACC)                                         \
+    do {                                                             \
+        ulong idx_;                                                  \
+        if (((rest | (e)) >> 32) == 0) {                             \
+            uint r_ = (uint)rest, e_ = (uint)(e);                    \
+            uint q_ = r_ / e_;                                       \
+            idx_ = (ulong)(r_ - q_ * e_);                            \
+            rest = (ulong)q_;                                        \
+        } else {                                                     \
+            ulong q_ = rest / (e);                                   \
+            idx_ = rest - q_ * (e);                                  \
+            rest = q_;                                               \
+        }                                                            \
+        ACC;                                                         \
+    } while (0)
+
 // The element offsets `*a`, `*b` of the index `g` in two layouts over the same axes (the last axis
 // fastest). A copy of `layout_offsets` of `layout.cl`.
 static void layout_offsets(ulong g, uint rank, ulong4 ext, ulong4 str_a, ulong4 str_b, ulong* a, ulong* b) {
-    ulong e[MAX_RANK] = {ext.s0, ext.s1, ext.s2, ext.s3};
-    ulong sa[MAX_RANK] = {str_a.s0, str_a.s1, str_a.s2, str_a.s3};
-    ulong sb[MAX_RANK] = {str_b.s0, str_b.s1, str_b.s2, str_b.s3};
+    // The axes `rank-1 .. 1` by division, unrolled on the vector components (a private array indexed at
+    // run time would live in slow per-thread memory on GPUs); the outermost index is what remains.
     ulong rest = g;
-    for (int d = (int)rank - 1; d > 0; d--) {
-        ulong idx = rest % e[d];
-        rest /= e[d];
-        *a += idx * sa[d];
-        *b += idx * sb[d];
-    }
-    if (rank > 0) {
-        *a += rest * sa[0];
-        *b += rest * sb[0];
-    }
+    if (rank > 3) LAYOUT_SPLIT(ext.s3, (*a += idx_ * str_a.s3, *b += idx_ * str_b.s3));
+    if (rank > 2) LAYOUT_SPLIT(ext.s2, (*a += idx_ * str_a.s2, *b += idx_ * str_b.s2));
+    if (rank > 1) LAYOUT_SPLIT(ext.s1, (*a += idx_ * str_a.s1, *b += idx_ * str_b.s1));
+    *a += rest * str_a.s0;
+    *b += rest * str_b.s0;
 }
 
 // The term of column `j` of the row whose `A` offset is `ai`: `A(i, j) * x(j)`.
@@ -126,7 +139,13 @@ __kernel void gemv_short(__global const T* A, ulong aoff, __global T* y, ulong y
     ulong ai = aoff, yi = yoff;
     layout_offsets(g, rrank, rext, arstr, ystr, &ai, &yi);
     T acc = s_zero();
-    for (ulong j = 0; j < ctotal; j++) acc = s_add(acc, gemv_term(A, ai, x, xoff, j, crank, cext, acstr, xstr));
+    if (crank <= 1) {
+        // One column axis: affine offsets, no division (the branch is hoisted out of the loop).
+        ulong acs = acstr.s0, xs = xstr.s0;
+        for (ulong j = 0; j < ctotal; j++) acc = s_add(acc, s_mul(A[ai + j * acs], x[xoff + j * xs]));
+    } else {
+        for (ulong j = 0; j < ctotal; j++) acc = s_add(acc, gemv_term(A, ai, x, xoff, j, crank, cext, acstr, xstr));
+    }
     T alpha = scalar_arg(alpha_val, alpha_buf, alpha_on_device);
     T beta = scalar_arg(beta_val, beta_buf, beta_on_device);
     y[yi] = gemv_out(alpha, acc, beta, y[yi]);
@@ -147,7 +166,14 @@ __kernel void gemv_long(__global const T* A, ulong aoff, __global T* y, ulong yo
     layout_offsets(g, rrank, rext, arstr, ystr, &ai, &yi);
     for (uint v = lid; v < LANES; v += lsz) {
         T acc = s_zero();
-        for (ulong j = v; j < ctotal; j += LANES) acc = s_add(acc, gemv_term(A, ai, x, xoff, j, crank, cext, acstr, xstr));
+        if (crank <= 1) {
+            // One column axis: affine offsets, no division (the branch is hoisted out of the loop).
+            ulong acs = acstr.s0, xs = xstr.s0;
+            for (ulong j = v; j < ctotal; j += LANES) acc = s_add(acc, s_mul(A[ai + j * acs], x[xoff + j * xs]));
+        } else {
+            for (ulong j = v; j < ctotal; j += LANES)
+                acc = s_add(acc, gemv_term(A, ai, x, xoff, j, crank, cext, acstr, xstr));
+        }
         buf[v] = acc;
     }
     for (uint s = LANES >> 1; s >= 1; s >>= 1) {

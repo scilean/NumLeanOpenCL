@@ -33,7 +33,8 @@ operations; nothing about floating point). -/
 class CLRingScalar (K : Type) {n : Nat} [ByteRepr K n] [NeZero n] (KCL : outParam Type)
     [OpenCLType K KCL] [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] where
   /-- The program of `opencl/ring.cl`: 0 is real fp32 (`-DT=float -DR=float -DIS_COMPLEX=0`), 1 is
-  complex fp32 (`-DT=float2 -DR=float -DIS_COMPLEX=1`); `NUMLEANOPENCL_RING_*` in C. -/
+  complex fp32 (`-DT=float2 -DR=float -DIS_COMPLEX=1`), 2 real fp64 (`double`), 3 complex fp64
+  (`double2`); `NUMLEANOPENCL_RING_*` in C. -/
   kind : UInt32
   toHost_add (a b : CL K) :
     (OpenCLType.toHost (a + b) : K) = OpenCLType.toHost a + OpenCLType.toHost b
@@ -55,6 +56,22 @@ instance : CLRingScalar Complex32 CLComplex32 where
   toHost_mul := CLComplex32.toHost_mul
   toHost_zero := CLComplex32.toHost_zero
   toHost_star := CLComplex32.toHost_star
+
+/-- Double precision (`-DT=double -DR=double -DIS_COMPLEX=0`): needs a device with `cl_khr_fp64`. -/
+instance : CLRingScalar Float64 CLFloat64 where
+  kind := 2
+  toHost_add := CLFloat64.toHost_add
+  toHost_mul := CLFloat64.toHost_mul
+  toHost_zero := CLFloat64.toHost_zero
+  toHost_star := CLFloat64.toHost_star
+
+/-- Double-precision complex (`-DT=double2 -DR=double -DIS_COMPLEX=1`): needs `cl_khr_fp64`. -/
+instance : CLRingScalar Complex64 CLComplex64 where
+  kind := 3
+  toHost_add := CLComplex64.toHost_add
+  toHost_mul := CLComplex64.toHost_mul
+  toHost_zero := CLComplex64.toHost_zero
+  toHost_star := CLComplex64.toHost_star
 
 namespace CLScalar
 

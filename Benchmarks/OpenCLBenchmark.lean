@@ -16,6 +16,7 @@ smoke run). Both sides use NumLean's normal API on the same expression:
 | maxEntry | `CLTensor.maxEntry x`, resp. `Tensor.maxEntry x` (with `tensorSum` bandwidth at the same size) | `n = 4096, 10^6, 10^7` |
 | logSumExp | `CLTensor.logSumExp x`, resp. `Tensor.logSumExp x` | `n = 4096, 10^6, 10^7` |
 | softmax | `CLTensor.softmax x`, resp. `Tensor.softmax x`, threaded on the output | `n = 4096, 10^6, 10^7` |
+| axpy/dot/gemv/gemm f64 | the first four rows on `(CL Float64)^[…]` against `Float64^[…]` (devices with fp64) | as above; gemm `m = 256, 1024` |
 
 The matrices are Householder reflections `I − 2vvᵀ`, `v_i = ±1/√m`, so the threaded vector or matrix keeps its norm
 and stays finite. The scalar `a` and the scale of the data are derived from a run-time value (`runtimeOne`, as in
@@ -256,6 +257,88 @@ def benchGemm (m : Nat) (p : Plan) (one : Float) : IO Unit := do
   let mf := m.toUInt64.toFloat
   report "gemm" m p.gpuReps cpu gpu (2.0 * mf * mf * mf) (sumMat cres) (sumMat gres)
 
+/-! ### Double precision
+
+The same axpy, dot, gemv and gemm rows on `(CL Float64)^[…]` against NumLean's `Float64^[…]` (rows `axpy f64`, …),
+when the device has double precision. Consumer GPUs run `double` arithmetic at a small fraction of the `float`
+rate, so the bandwidth-bound rows are about twice the time of their `Float32` rows and gemm is bounded by the
+device's fp64 throughput. -/
+
+abbrev Vec64 (n : Nat) := (CL Float64)^[n]
+abbrev Mat64 (m n : Nat) := (CL Float64)^[m, n]
+
+def mkVec64 (n : Nat) (s : Float) : Float64^[n] := Tensor.ofFn fun i : Fin n => value i.val s
+
+def householder64 (m : Nat) : Float64^[m, m] :=
+  let c := 2.0 / m.toUInt64.toFloat
+  Tensor.ofFn fun (ij : Fin m × Fin m) =>
+    let sgn : Float := if (ij.1.val + ij.2.val) % 2 == 0 then 1.0 else -1.0
+    (if ij.1 == ij.2 then 1.0 else 0.0) - c * sgn
+
+def mkMat64 (m : Nat) (s : Float) : Float64^[m, m] :=
+  Tensor.ofFn fun (ij : Fin m × Fin m) => value (ij.1.val * m + ij.2.val) s
+
+def sumVec64 {n : Nat} (x : Float64^[n]) : Float := Id.run do
+  let mut s := 0.0
+  for h : i in [0:n] do
+    s := s + x[(⟨i, h.upper⟩ : Fin n)]
+  return s
+
+def sumMat64 {m : Nat} (x : Float64^[m, m]) : Float := Id.run do
+  let mut s := 0.0
+  for hi : i in [0:m] do
+    for hj : j in [0:m] do
+      s := s + x[((⟨i, hi.upper⟩ : Fin m), (⟨j, hj.upper⟩ : Fin m))]
+  return s
+
+def benchAxpy64 (n : Nat) (p : Plan) (one : Float) : IO Unit := do
+  let a : Float64 := 1e-9 * one
+  let xH := mkVec64 n one
+  let yH := mkVec64 n (2.0 * one)
+  let (cpu, cres) ← timeHost p.cpuTrials p.cpuReps yH (fun z => Axpy.axpy a xH z)
+  let x : Vec64 n ← pure (Tensor.ofHost xH)
+  let y : Vec64 n ← pure (Tensor.ofHost yH)
+  let aD : CL Float64 := OpenCLType.toDevice a
+  let (gpu, gres) ← timeGpu "axpy f64" p.gpuTrials p.gpuReps y (fun z => Axpy.axpy aD x z)
+    (fun z => inside (fun (t : Vec64 n) => (Tensor.toHost (X := Float64) t : Float64^[n])) z)
+  checkSums "axpy f64" (sumVec64 cres) (sumVec64 gres) 1e-9
+  report "axpy f64" n p.gpuReps cpu gpu 0 (sumVec64 cres) (sumVec64 gres)
+
+def benchDot64 (n : Nat) (p : Plan) (one : Float) : IO Unit := do
+  let xH := mkVec64 n one
+  let yH := mkVec64 n (2.0 * one)
+  let (cpu, cres) ← timeHost p.cpuTrials p.cpuReps (0.0 : Float) (fun t => t * 0.0 + inner Float64 xH yH + one)
+  let x : Vec64 n ← pure (Tensor.ofHost xH)
+  let y : Vec64 n ← pure (Tensor.ofHost yH)
+  let s0 : CL Float64 := OpenCLType.toDevice (0 : Float64)
+  let (gpu, gres) ← timeGpu "dot f64" p.gpuTrials p.gpuReps s0 (fun _ => inner (CL Float64) x y)
+    (fun s => inside (fun (s : CL Float64) => (OpenCLType.toHost s : Float64)) s)
+  checkSums "dot f64" (cres - one) gres 1e-9
+  report "dot f64" n p.gpuReps cpu gpu 0 (cres - one) gres
+
+def benchGemv64 (m : Nat) (p : Plan) (one : Float) : IO Unit := do
+  let AH := householder64 m
+  let xH := mkVec64 m one
+  let (cpu, cres) ← timeHost p.cpuTrials p.cpuReps xH (fun z => Tensor.matVecMul AH z)
+  let A : Mat64 m m ← pure (Tensor.ofHost AH)
+  let x : Vec64 m ← pure (Tensor.ofHost xH)
+  let (gpu, gres) ← timeGpu "gemv f64" p.gpuTrials p.gpuReps x (fun z => Tensor.matVecMul A z)
+    (fun z => inside (fun (t : Vec64 m) => (Tensor.toHost (X := Float64) t : Float64^[m])) z)
+  checkSums "gemv f64" (sumVec64 cres) (sumVec64 gres) 1e-9
+  report "gemv f64" (m * m) p.gpuReps cpu gpu 0 (sumVec64 cres) (sumVec64 gres)
+
+def benchGemm64 (m : Nat) (p : Plan) (one : Float) : IO Unit := do
+  let AH := householder64 m
+  let ZH := mkMat64 m one
+  let (cpu, cres) ← timeHost p.cpuTrials p.cpuReps ZH (fun z => Tensor.matMul AH z)
+  let A : Mat64 m m ← pure (Tensor.ofHost AH)
+  let Z : Mat64 m m ← pure (Tensor.ofHost ZH)
+  let (gpu, gres) ← timeGpu "gemm f64" p.gpuTrials p.gpuReps Z (fun z => Tensor.matMul A z)
+    (fun z => inside (fun (t : Mat64 m m) => (Tensor.toHost (X := Float64) t : Float64^[m, m])) z)
+  checkSums "gemm f64" (sumMat64 cres) (sumMat64 gres) 1e-9
+  let mf := m.toUInt64.toFloat
+  report "gemm f64" m p.gpuReps cpu gpu (2.0 * mf * mf * mf) (sumMat64 cres) (sumMat64 gres)
+
 /-- The bandwidth line of a reduction row: `4 n` bytes read, over the median device time. -/
 def bandwidth (name : String) (n : Nat) (gpu : Array Trial) : IO Unit := do
   let byWall := gpu.qsort (fun a b => a.wall < b.wall)
@@ -338,6 +421,21 @@ def main (args : List String) : IO UInt32 := do
     benchMax n p one
     benchLogSumExp n p one
     benchSoftmax n p one
+  if ((← OpenCL.deviceInfo).splitOn "fp64 (double precision): yes").length > 1 then
+    for (n, p) in sel
+        [(4096, ⟨20000, 7, 2000, 7⟩), (1000000, ⟨20, 7, 200, 7⟩), (10000000, ⟨3, 7, 20, 7⟩)]
+        [(4096, ⟨200, 3, 20, 3⟩)] do
+      benchAxpy64 n p one
+      benchDot64 n p one
+    for (m, p) in sel
+        [(64, ⟨5000, 7, 2000, 7⟩), (1000, ⟨20, 7, 200, 7⟩), (3162, ⟨2, 7, 20, 7⟩)]
+        [(64, ⟨50, 3, 20, 3⟩)] do
+      benchGemv64 m p one
+    -- the host GEMM takes seconds at 1024: no 2048 row
+    for (m, p) in sel [(256, ⟨1, 5, 50, 7⟩), (1024, ⟨1, 1, 5, 5⟩)] [(256, ⟨1, 1, 5, 3⟩)] do
+      benchGemm64 m p one
+  else
+    IO.println "(no double precision on this device: no f64 rows)"
   if ← failed.get then
     IO.eprintln "the benchmark's checks failed"
     return 1

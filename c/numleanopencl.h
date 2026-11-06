@@ -35,9 +35,14 @@ typedef struct {
     // Capabilities, queried once.
     cl_device_fp_config single_fp_config;  // CL_DEVICE_SINGLE_FP_CONFIG
     int fp32_correct_div_sqrt;             // CL_FP_CORRECTLY_ROUNDED_DIVIDE_SQRT is set
+    cl_device_fp_config double_fp_config;  // CL_DEVICE_DOUBLE_FP_CONFIG (0: no double precision)
+    int fp64;                              // the device supports `double` (cl_khr_fp64 / __opencl_c_fp64)
+    int is_nvidia, is_gpu;                 // vendor / device type hints for tuning (never for results)
+    cl_uint compute_units;                 // CL_DEVICE_MAX_COMPUTE_UNITS
     size_t max_work_group_size;
     cl_ulong local_mem_size;
     cl_ulong max_mem_alloc_size;
+    cl_ulong global_mem_size;              // CL_DEVICE_GLOBAL_MEM_SIZE
     cl_uint mem_base_addr_align;           // CL_DEVICE_MEM_BASE_ADDR_ALIGN, in bits
     // Queue profiling (`OpenCL.enableProfiling`, chosen before init): the queue was created with
     // CL_QUEUE_PROFILING_ENABLE and every launch records an event (`numleanopencl_launch`).
@@ -183,8 +188,22 @@ cl_int numleanopencl_view_device_mem(numleanopencl_view* v, cl_mem* out);
 void numleanopencl_view_release(numleanopencl_view* v);
 
 // `clCreateBuffer` in the process context (init must have succeeded); counts one allocation on
-// success, returns NULL with `*err` set on failure. `bytes > 0`.
+// success, returns NULL with `*err` set on failure. `bytes > 0`. A plain read-write buffer
+// (`CL_MEM_READ_WRITE`, no host pointer) comes from the pool when one of its size class is there (it may
+// be larger than `bytes`); it is counted as an allocation either way.
 cl_mem numleanopencl_alloc(size_t bytes, cl_mem_flags flags, void* host_ptr, cl_int* err);
+
+// The device-buffer pool (`c/numleanopencl_pool.c`): `numleanopencl_alloc` takes plain read-write buffers
+// from it, and every `cl_mem` of the library is released with `numleanopencl_release_mem`, which pools such
+// buffers (within a budget) and frees the others.
+size_t numleanopencl_pool_class(size_t bytes);
+cl_mem numleanopencl_pool_take(size_t class_size);
+void numleanopencl_release_mem(cl_mem m);
+void numleanopencl_pool_drain(void);
+// A non-blocking upload of `len` host bytes to the start of `dst` through a page-locked staging block (copied
+// before the call returns). `CL_OUT_OF_RESOURCES` when no block is available (the caller takes another path).
+// Counts nothing.
+cl_int numleanopencl_upload_pinned(cl_mem dst, const void* src, size_t len);
 
 // A new buffer external object owning `mem` (which may be NULL only when `capacity == 0`).
 lean_obj_res numleanopencl_buffer_box(cl_mem mem, size_t elem_bytes, size_t count, size_t capacity);
@@ -295,6 +314,15 @@ cl_int numleanopencl_layout_swap(const numleanopencl_layout* L, size_t eb, cl_me
 // The scalar kinds of the ring program: the values of `CLRingScalar.kind` in Lean.
 #define NUMLEANOPENCL_RING_FLOAT32 0u
 #define NUMLEANOPENCL_RING_COMPLEX32 1u
+#define NUMLEANOPENCL_RING_FLOAT64 2u
+#define NUMLEANOPENCL_RING_COMPLEX64 3u
+// The program options of the four scalar types (`scalar.cl`, `ring.cl`, `reduce.cl`, `gemv.cl`, `gemm.cl`,
+// `scatter.cl`, `rops.cl`). The macro `NUMLEAN_FP64` makes the program cache check that the device has
+// double precision and put `#pragma OPENCL EXTENSION cl_khr_fp64 : enable` before the source.
+#define NUMLEANOPENCL_F32_OPTIONS "-DT=float -DR=float -DIS_COMPLEX=0"
+#define NUMLEANOPENCL_C32_OPTIONS "-DT=float2 -DR=float -DIS_COMPLEX=1"
+#define NUMLEANOPENCL_F64_OPTIONS "-DT=double -DR=double -DIS_COMPLEX=0 -DNUMLEAN_FP64=1"
+#define NUMLEANOPENCL_C64_OPTIONS "-DT=double2 -DR=double -DIS_COMPLEX=1 -DNUMLEAN_FP64=1"
 // The reduction tree (`opencl/reduce.cl`): `log₂` of the lanes per group and of the groups. Must equal
 // `NumLean.OpenCL.Spec.reduceLog2Lanes` / `reduceLog2Groups` and LOG2_LANES / LOG2_GROUPS in reduce.cl.
 #define NUMLEANOPENCL_REDUCE_LOG2_LANES 8

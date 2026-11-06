@@ -62,9 +62,22 @@ static cl_program build_program_locked(const numleanopencl_runtime* rt, const nu
     snprintf(full, n, "%s%s", base, options);
     atomic_fetch_add_explicit(&g_builds, 1, memory_order_relaxed);
     cl_int e;
-    const char* text = src->source;
-    size_t len = src->size;
-    cl_program p = clCreateProgramWithSource(rt->context, 1, &text, &len, &e);
+    // Double precision (`-DNUMLEAN_FP64`): the device must have it, and the extension pragma goes before
+    // the embedded source (one place for every kernel family).
+    int fp64 = strstr(options, "-DNUMLEAN_FP64") != NULL;
+    if (fp64 && !rt->fp64) {
+        free(full);
+        snprintf(err, errlen,
+                 "NumLeanOpenCL: building program %s for Float64/Complex64 failed: the device \"%s\" has no double "
+                 "precision (cl_khr_fp64); choose another device with NUMLEAN_OPENCL_DEVICE",
+                 src->name, rt->device_name);
+        return NULL;
+    }
+    static const char fp64_prelude[] = "#pragma OPENCL EXTENSION cl_khr_fp64 : enable\n";
+    const char* texts[2] = {fp64_prelude, src->source};
+    size_t lens[2] = {sizeof fp64_prelude - 1, src->size};
+    cl_program p = fp64 ? clCreateProgramWithSource(rt->context, 2, texts, lens, &e)
+                        : clCreateProgramWithSource(rt->context, 1, &texts[1], &lens[1], &e);
     if (e != CL_SUCCESS) {
         free(full);
         set_err_cl(err, errlen, "clCreateProgramWithSource", e);

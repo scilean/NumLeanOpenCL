@@ -102,9 +102,9 @@ def traffic (label : String) (d : OpenCL.Counters) (launches : Option Nat := non
     check (d.kernelLaunches == l) s!"{label}: {d.kernelLaunches} launches, expected {l}"
 
 /-- 10 runs on fresh exclusive operands: identical bits. -/
-def det {α β : Type} (label : String) (mk : IO α) (f : α → β) (bits : β → IO (Array UInt32)) :
+def det {α β : Type} (label : String) (mk : IO α) (f : α → β) (bits : β → IO (Array UInt64)) :
     IO Unit := do
-  let mut first : Option (Array UInt32) := none
+  let mut first : Option (Array UInt64) := none
   for _ in [0:10] do
     let (r, _) ← exec mk f
     let b ← bits r
@@ -112,13 +112,13 @@ def det {α β : Type} (label : String) (mk : IO α) (f : α → β) (bits : β 
     | none => first := some b
     | some b0 => check (b == b0) s!"{label}: repeated runs differ"
 
-def tensorBits (ty : Ty K) {N : Nat} (t : (CL K)^[N]) : IO (Array UInt32) :=
+def tensorBits (ty : Ty K) {N : Nat} (t : (CL K)^[N]) : IO (Array UInt64) :=
   return allBits ty t.data.toBuffer
 
 def scalarVal (s : CL K) : IO K := inside OpenCLType.toHost s
 
-def scalarBits (ty : Ty K) (s : CL K) : IO (Array UInt32) := do
-  return (ty.comps (← scalarVal (K := K) s)).map Float32.toBits
+def scalarBits (ty : Ty K) (s : CL K) : IO (Array UInt64) := do
+  return (ty.comps (← scalarVal (K := K) s)).map OpenCLTests.RingElementwise.Comp.bits
 
 def oneBuf (x : K) : Buffer K := Buffer.ofArray #[x]
 
@@ -132,7 +132,7 @@ def cmpScalar (ty : Ty K) (label : String) (got expected : K) : IO Unit := do
   report label (← compare ty label (oneBuf got) (oneBuf expected))
 
 /-- The bits do not depend on the local size: caps 256, 64, 32, 1 against no cap. -/
-def withCaps (label : String) (act : IO (Array UInt32)) : IO Unit := do
+def withCaps (label : String) (act : IO (Array UInt64)) : IO Unit := do
   OpenCL.debugSetLocalSizeCap 0
   let base ← act
   for cap in [256, 64, 32, 1] do
@@ -393,7 +393,7 @@ def gemmLarge (ty : GTy K) : IO Unit := do
     for k in [0:N] do
       acc := acc + aArr.getD (i * N + k) ty.scalar * bArr.getD (k * N + j) ty.scalar
     let want := ty.alpha * acc + ty.beta * cArr.getD (i * N + j) ty.scalar
-    if (ty.comps (got.getD (i * N + j) ty.scalar)).map Float32.toBits != (ty.comps want).map Float32.toBits then
+    if (ty.comps (got.getD (i * N + j) ty.scalar)).map OpenCLTests.RingElementwise.Comp.bits != (ty.comps want).map OpenCLTests.RingElementwise.Comp.bits then
       bad := bad + 1
   IO.println s!"RingMatrix: {label}: 10 sampled entries, {bad} bitwise mismatches"
   check (bad == 0) s!"{label}: {bad} sampled entries differ from the host fold"
@@ -661,17 +661,27 @@ def runType (ty : GTy K) (seed : UInt64) : IO Unit := do
 end Cases
 
 def f32GTy : GTy Float32 :=
-  { label := "Float32", comps := fun x => #[x], gen := OpenCLTests.RingReduce.mixed, scalar := 1.5,
+  { label := "Float32", comps := fun x => #[.f32 x], gen := OpenCLTests.RingReduce.mixed, scalar := 1.5,
     alpha := 1.5, beta := -0.75 }
 
 def c32GTy : GTy Complex32 :=
-  { label := "Complex32", comps := fun z => #[z.re, z.im], gen := OpenCLTests.RingReduce.mixedC,
+  { label := "Complex32", comps := fun z => #[.f32 z.re, .f32 z.im], gen := OpenCLTests.RingReduce.mixedC,
     scalar := ⟨0.75, -1.25⟩, alpha := ⟨0.75, -1.25⟩, beta := ⟨-0.5, 0.25⟩ }
+
+def f64GTy : GTy Float64 :=
+  { label := "Float64", comps := fun x => #[.f64 x], gen := OpenCLTests.RingReduce.mixed64, scalar := 1.5,
+    alpha := 1.5000000000000002, beta := -0.75 }
+
+def c64GTy : GTy Complex64 :=
+  { label := "Complex64", comps := fun z => #[.f64 z.re, .f64 z.im], gen := OpenCLTests.RingReduce.mixedC64,
+    scalar := ⟨0.75, -1.25⟩, alpha := ⟨0.7500000000000002, -1.25⟩, beta := ⟨-0.5, 0.25⟩ }
 
 def run : IO Unit := do
   let t0 ← IO.monoMsNow
   runType (KCL := CLFloat32) f32GTy 11
   runType (KCL := CLComplex32) c32GTy 12
+  runType (KCL := CLFloat64) f64GTy 13
+  runType (KCL := CLComplex64) c64GTy 14
   let t1 ← IO.monoMsNow
   let (c, w, m, u) ← tally.get
   IO.println s!"OpenCLTests.RingMatrix: {c} comparisons with the logical body, {w} with a bitwise mismatch \

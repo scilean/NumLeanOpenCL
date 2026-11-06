@@ -105,6 +105,16 @@ protected def Counters.sub (a b : Counters) : Counters where
 
 instance : Sub Counters := ⟨Counters.sub⟩
 
+/-- Frees the device buffers kept by the buffer pool. Plain device buffers are allocated in size classes and,
+when released, kept for the next allocation of their class (the first use of a fresh buffer is expensive on
+some drivers); the pool holds at most an eighth of the device memory. Nothing else observable depends on it. -/
+@[extern "numleanopencl_trim_buffer_pool"]
+opaque trimBufferPool : IO Unit
+
+/-- The bytes held by the buffer pool (`trimBufferPool`). -/
+@[extern "numleanopencl_buffer_pool_bytes"]
+opaque bufferPoolBytes : IO Nat
+
 /-- The current values of the counters. -/
 @[extern "numleanopencl_counters_get"]
 opaque counters : IO Counters

@@ -3,7 +3,8 @@
 OpenCL backend for [NumLean](https://github.com/scilean/NumLean): device buffers `CLBuffer K`, device scalars `CL K`, and
 `Tensor (CL K) I` with deterministic, layout-aware OpenCL kernels for NumLean's tensor operations. NumLean's normal
 API (`x + y`, `a • x`, `Axpy.axpy`, `inner`, `RNorm.rnorm`, `Tensor.matVecMul`, `Tensor.matMul`, `Tensor.gather`,
-`Tensor.scatterAdd`, slices) runs on `(CL Float32)^[…]` and `(CL Complex32)^[…]`, and a computation such as "sum a
+`Tensor.scatterAdd`, slices) runs on `(CL Float32)^[…]`, `(CL Complex32)^[…]`, `(CL Float64)^[…]` and `(CL Complex64)^[…]`
+(double precision on devices with `cl_khr_fp64`), and a computation such as "sum a
 vector, then scale another vector by that sum" is enqueued on the device with no host synchronization. The design
 and the phases are in `ai/notes/opencl_backend_plan.md`. The earlier prototype (`OpenCLFloat32Array`, `KernelExpr`,
 NanoVDB, profiler) is on branch `archive/prototype`.
@@ -28,13 +29,17 @@ Contents: [Setup](#setup) · [Design rules](#design-rules-in-short) · [API](#ap
   that lists the devices.
 - **Early errors.** `OpenCL.init : IO Unit` creates the context now and reports setup errors as IO errors;
   `OpenCL.deviceInfo : IO String` prints the platform, device, OpenCL version, whether fp32 division and square root
-  are correctly rounded, the maximal work-group size, local memory, maximal allocation, base address alignment, whether
-  queue profiling is on and its timer resolution.
+  are correctly rounded, whether the device has double precision (`fp64`), the compute units, the maximal work-group size,
+  local memory, maximal allocation, base address alignment, whether queue profiling is on and its timer resolution.
+- **Double precision.** `Float64`/`Complex64` arithmetic and tensor kernels need a device with `cl_khr_fp64` (NVIDIA and AMD
+  GPUs, PoCL; not Intel's integrated GPUs). On a device without it the first such kernel panics with a message naming the
+  device; data movement of 64-bit elements works everywhere. Consumer GPUs run `double` at a small fraction of the `float`
+  rate: bandwidth-bound operations take about twice the `Float32` time, GEMM is bounded by the fp64 throughput.
 
 ```bash
 lake build                                  # the library
 lake test                                   # lists the OpenCL devices and runs all test groups
-NUMLEAN_TEST_ONLY=EndToEnd lake test        # one group (Runtime, CLBuffer, …, RingMatrix, OrderedTreeSpec, CLTensorMax, CLTensorSoftMax, EndToEnd, EndToEndMatrix, Profiling, Audit)
+NUMLEAN_TEST_ONLY=EndToEnd lake test        # one group (Runtime, CLBuffer, …, Scalar64, …, RingMatrix, OrderedTreeSpec, CLTensorMax, CLTensorSoftMax, EndToEnd, EndToEndMatrix, Profiling, Audit)
 NUMLEAN_OPENCL_DEVICE=0 lake test           # a device by index (see OpenCL.deviceNames)
 lake exe powerIteration [n [iterations [interval]]]   # defaults 1024 200 20
 lake exe openclBenchmark [--quick]          # the benchmark; --quick runs the smallest sizes (about 2 s)
@@ -63,7 +68,8 @@ The full text with the owner decisions is in `ai/notes/opencl_backend_plan.md`.
    give identical bits; agreement with the host is checked and reported (bitwise count, max ulp), within documented
    tolerances.
 6. **Embedded generic kernels.** One `.cl` source per kernel family, compiled per scalar type with `-D` macros (`T`, `R`,
-   `IS_COMPLEX`) and cached per (source, options). Scalars are 32-bit (`Float32`, `Complex32`).
+   `IS_COMPLEX`; `NUMLEAN_FP64` for `double`, which makes the cache enable `cl_khr_fp64`) and cached per (source, options).
+   Scalars are `Float32`, `Complex32`, `Float64` and `Complex64`.
 7. **Byte-generic data movement.** `copySlice`, `copySliceSelf`, `swapSliceSelf` and `copyGather` move elements of any
    `ByteRepr` size (1, 2, 4, 8, 16 bytes or a byte loop); arithmetic kernels exist for `Float32` and `Complex32`.
 8. **Layouts on the device.** Kernels take NumLean `Layout` data (offsets, extents, strides) as arguments: up to four axes
@@ -81,10 +87,11 @@ The full text with the owner decisions is in `ai/notes/opencl_backend_plan.md`.
 
 All names are in namespace `NumLean` (the runtime in `NumLean.OpenCL`).
 
-- **Device scalars.** `CL K` is the device type of a host scalar `K`: `CL Float32 = CLFloat32`, `CL Complex32 = CLComplex32`
-  (`class OpenCLType K KCL`). `OpenCLType.toDevice : K → CL K` and `OpenCLType.toHost : CL K → K` convert; literals,
-  casts and the arithmetic of NumLean's classes are available: `ROps` on `CLFloat32` (`+ - * /`, `⁻¹`, `sqrt`, `exp`, `max`,
-  `abs`, …) and `RCOps`/`ComplexPairOps` on `CLComplex32`.
+- **Device scalars.** `CL K` is the device type of a host scalar `K`: `CL Float32 = CLFloat32`, `CL Complex32 = CLComplex32`,
+  `CL Float64 = CLFloat64`, `CL Complex64 = CLComplex64` (`class OpenCLType K KCL`). `OpenCLType.toDevice : K → CL K` and
+  `OpenCLType.toHost : CL K → K` convert; literals, casts and the arithmetic of NumLean's classes are available: `ROps` on
+  `CLFloat32`/`CLFloat64` (`+ - * /`, `⁻¹`, `sqrt`, `exp`, `max`, `abs`, …) and `RCOps`/`ComplexPairOps` on
+  `CLComplex32`/`CLComplex64`.
 - **Buffers.** `CLBuffer K` for every `ByteRepr K n`: `CLBuffer.ofBuffer : Buffer K → CLBuffer K` (upload),
   `CLBuffer.toBuffer` (blocking download), `size`, `uninit`, `replicate`, `push`, `pop`, `append`, `extract`, and the
   data-movement kernels above. `CLFloat32.replicate m x` fills a device buffer from a host or pending scalar.
@@ -94,7 +101,7 @@ All names are in namespace `NumLean` (the runtime in `NumLean.OpenCL`).
   Types are written `CL K` and `(CL K)^[n]` (`Tensor (CL K) I` for other index types), never with the `outParam` `KCL` of
   `OpenCLType K KCL`; `KCL` appears only on `variable` lines, in instance headers and in the `…Raw` extern launchers (plan
   note, "Settled in the PR #2 review"). `OpenCLType (Tensor X I) (Tensor (CL X) I)` makes `CL (Float32^[n]) = (CL Float32)^[n]`.
-- **NumLean's operators on `(CL Float32)^[n]`:** `x + y`, `x - y`, `-x`, `a • x`, `Axpy.axpy a x y`,
+- **NumLean's operators on `(CL Float32)^[n]`** (and the same on `(CL Complex32)^[n]`, `(CL Float64)^[n]`, `(CL Complex64)^[n]`): `x + y`, `x - y`, `-x`, `a • x`, `Axpy.axpy a x y`,
   `inner (CL Float32) x y`, `RNorm.rnorm x`, `Tensor.matVecMul A x`, `Tensor.vecMatMul x A`, `Tensor.matMul A B`,
   `Tensor.gather x map`, `Tensor.scatterAdd`, `Tensor.View.scatterAdd`, slices `x[2:7]&`, `A[1:5, 2:7]&`, `A[:, 3]&`,
   `A[2, :]&` with `InjectiveView.set`/`fill`, `reshape`, `reindex`. The scalar `a` may be a host scalar or a pending one.
@@ -201,6 +208,12 @@ sync (`4n` bytes down for a tensor; one sync, 4 bytes and one scalar transfer fo
 
 ## Counters and profiling
 
+**The buffer pool.** Plain device buffers are allocated in size classes, and a released buffer is kept for the next
+allocation of its class (on some drivers the first use of a fresh buffer costs 100–250 µs, see the plan note, "Settled in
+Phase 7" (f)); uploads go to such buffers by non-blocking writes, large ones through page-locked staging. The pool holds at
+most an eighth of the device memory; `OpenCL.trimBufferPool : IO Unit` frees it and `OpenCL.bufferPoolBytes : IO Nat` reports
+it. It changes no counter: `allocations` counts the buffers requested, pooled or not.
+
 `OpenCL.Counters` has the fields `kernelLaunches`, `hostSyncs`, `bytesUp`, `bytesDown`, `scalarTransfers` (transfers of a
 single element) and `allocations` (device buffers allocated). `OpenCL.counters : IO Counters` reads them,
 `OpenCL.resetCounters` zeroes them, and `OpenCL.withCounters act : IO (α × Counters)` returns the work done by `act`
@@ -261,6 +274,25 @@ The max tree reads at 9 GB/s at `n = 10⁷` (device time) against 48 GB/s for `t
 coalesced, the price of the order that makes it equal to `Tensor.maxEntry` (plan note, "Settled in the PR #2 review").
 
 GEMM sustains about 150 GFLOP/s on the device (tile 16, no register blocking) against 0.3 GFLOP/s for NumLean's host GEMM.
+
+**NVIDIA GeForce RTX 5070 Ti** (OpenCL 3.0 CUDA, AMD Ryzen 9 9950X3D host), 2026-11-06, after the tuning of Phase 7
+(plan note, "Settled in Phase 7"); GPU wall / device µs per repetition, before → after the tuning:
+
+| row | before (wall / device) | after (wall / device) | speedup CPU / GPU wall |
+|---|---|---|---|
+| axpy `n = 10⁶` / `10⁷` | 74 / 72, 1252 / 1043 | 14 / 7.4, 433 / 213 | 28× / 8× |
+| dot `n = 4096` / `10⁶` / `10⁷` | 171 / 8, 360 / 11, 715 / 109 | 15 / 7, 24 / 17, 222 / 165 | 0.09× / 15× / 17× |
+| gemv `1000²` / `3162²` | 85 / 23, 607 / 62 | 24 / 17, 89 / 25 | 14× / 40× |
+| gemm `1024³` / `2048³` (device GFLOP/s) | 2486, 1623 | 9285, 11578 | 10600× / 19500× |
+| `CLTensor.logSumExp` `n = 10⁶` / `10⁷` | 772 / 26, 1497 / 77 | 53 / 32, 135 / 75 | 84× / 324× |
+| `CLTensor.softmax` `n = 10⁶` / `10⁷` | 935 / 87, 3226 / 722 | 49 / 29, 404 / 178 | 141× / 168× |
+| axpy / dot f64 `n = 10⁷` | — | 783 / 431, 321 / 261 | 7× / 14× |
+| gemv f64 `3162²`, gemm f64 `1024³` | — | 228 / 168, 204 GFLOP/s (fp64 rate) | 20×, 470× |
+
+The changes behind these: the layout index split without run-time-indexed private arrays (NVIDIA spilled them to local
+memory), a register-blocked GEMM, a device-buffer pool (a fresh buffer costs 90–240 µs at first use on this driver) and
+uploads through pooled buffers and page-locked staging. A host sync (blocking read) still costs about 100 µs on this
+system, so tiny operations followed by a readback stay latency bound.
 The method, the numbers and their caveats (one run, a host that scales its clock, the integrated GPU's clock gating on
 short measurements) are in the plan note, "Settled in Phase 6" (e) and (f).
 
@@ -277,8 +309,9 @@ short measurements) are in the plan note, "Settled in Phase 6" (e) and (f).
   bound `2·γ(N+2)·W + (N+2)·2^-126`); the elementwise operations, GEMM, GER, scatter-add and short GEMV rows have NumLean's
   order and match it bit for bit on the test device. Hence there is no `LawfulTensorRingOps` instance (float sums are not
   the exact ones); the wrappers have host-image laws (`CLScalar.toHost_*`) instead.
-- **Scalar types.** `Float32` and `Complex32` only (no 64-bit scalars, no fp64 kernels). Data-movement kernels work for any
-  `ByteRepr` element.
+- **Scalar types.** `Float32`, `Complex32`, `Float64` and `Complex64` (the last two need `cl_khr_fp64`). The `CLTensor.*` max and
+  softmax family is `Float32` only (a `Float64` version needs the binary64 version of `Spec/MaxFloat32.lean`). Data-movement
+  kernels work for any `ByteRepr` element.
 - **One device, one queue.** No streams, no multiple devices, no compiling of Lean lambdas to kernels (element-wise
   `map` over a tensor is a per-element path).
 - **Scatter-add** takes affine layouts (NumLean's `TensorScatterAddOps`), not a `LookupMap`.

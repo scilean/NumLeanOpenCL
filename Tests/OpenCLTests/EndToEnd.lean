@@ -116,7 +116,7 @@ def readbackWant (n : Nat) : OpenCL.Counters :=
 and the same bits from a second run. -/
 def tensorCase {n : Nat} (label : String) (h : HOps n) (f : Ops n → Vec n) (ref : HVec n)
     (want : OpenCL.Counters) : IO Unit := do
-  let run : IO (Array UInt32 × OpenCL.Counters × OpenCL.Counters) := do
+  let run : IO (Array UInt64 × OpenCL.Counters × OpenCL.Counters) := do
     let (r, d) ← evalCounted h f
     let (back, d2) ← OpenCL.withCounters
       (inside (fun (t : Vec n) => (Tensor.toHost (X := Float32) t : HVec n)) r)

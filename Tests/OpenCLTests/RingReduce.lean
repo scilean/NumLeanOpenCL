@@ -90,12 +90,12 @@ def sanity (ty : Ty K) (label : String) (N : Nat) (gpu seq : K) (W : Array Float
 /-- `Σ|xᵢ|` per component. -/
 def absSums (ty : Ty K) (xs : Array K) : Array Float :=
   xs.foldl (fun (acc : Array Float) x =>
-      (acc.zip (ty.comps x)).map fun (p : Float × Float32) => p.1 + p.2.toFloat.abs)
+      (acc.zip (ty.comps x)).map fun (p : Float × OpenCLTests.RingElementwise.Comp) => p.1 + p.2.toFloat.abs)
     (Array.replicate (ty.comps (ty.gen 0)).size 0)
 
 /-- The modulus of a scalar (in `Float`). -/
 def modulus (ty : Ty K) (x : K) : Float :=
-  ((ty.comps x).foldl (fun (acc : Float) (c : Float32) => acc + c.toFloat * c.toFloat) 0).sqrt
+  ((ty.comps x).foldl (fun (acc : Float) (c : OpenCLTests.RingElementwise.Comp) => acc + c.toFloat * c.toFloat) 0).sqrt
 
 /-- `tensorSum` on one layout (see the module docstring); `extraLaunches`/`extraAllocs` are those of the
 rank-5 pack. -/
@@ -177,7 +177,7 @@ def capsCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {n : Nat}
   let label := s!"{ty.label} {tag}"
   let xD : (CL K)^[n] ← inside Tensor.ofHost (hostTensor ty.gen n 0)
   let yD : (CL K)^[n] ← inside Tensor.ofHost (hostTensor ty.gen n 7777)
-  let run : IO (Array UInt32 × Array UInt32) := do
+  let run : IO (Array UInt64 × Array UInt64) := do
     let s ← inside (fun (x : (CL K)^[n]) => CLScalar.tensorSum x xmap) xD
     let t ← inside (fun (p : (CL K)^[n] × (CL K)^[n]) => CLScalar.tensorDot p.1 xmap p.2 xmap)
       (xD, yD)
@@ -253,10 +253,22 @@ def mixed (i : Nat) : Float32 :=
 
 def mixedC (i : Nat) : Complex32 := ⟨mixed i, mixed (i + 4999)⟩
 
-def f32Ty : Ty Float32 := { label := "Float32", comps := fun x => #[x], gen := mixed, scalar := 1 }
+def f32Ty : Ty Float32 := { label := "Float32", comps := fun x => #[.f32 x], gen := mixed, scalar := 1 }
+
+/-- `mixed` in `Float64` with mantissa bits beyond binary32. -/
+def mixed64 (i : Nat) : Float64 :=
+  if i % 97 == 3 then Float.ofBits 0x8000000000000000 else
+  (mixed i).toFloat * (1 + (((i * 7919) % 1000).toFloat + 1) * 9.094947017729282e-13)
+
+def mixedC64 (i : Nat) : Complex64 := ⟨mixed64 i, mixed64 (i + 4999)⟩
+
+def f64Ty : Ty Float64 := { label := "Float64", comps := fun x => #[.f64 x], gen := mixed64, scalar := 1 }
+
+def c64Ty : Ty Complex64 :=
+  { label := "Complex64", comps := fun z => #[.f64 z.re, .f64 z.im], gen := mixedC64, scalar := ⟨1, 0⟩ }
 
 def c32Ty : Ty Complex32 :=
-  { label := "Complex32", comps := fun z => #[z.re, z.im], gen := mixedC, scalar := ⟨1, 0⟩ }
+  { label := "Complex32", comps := fun z => #[.f32 z.re, .f32 z.im], gen := mixedC, scalar := ⟨1, 0⟩ }
 
 /-- The complex dot conjugates its left operand: `star ⟨1, 2⟩ * ⟨3, 4⟩ = ⟨11, -2⟩` (not `⟨-5, 10⟩`). -/
 def conjugation : IO Unit := do
@@ -316,6 +328,8 @@ def run : IO Unit := do
   capElementwise
   runType (KCL := CLFloat32) f32Ty
   runType (KCL := CLComplex32) c32Ty
+  runType (KCL := CLFloat64) f64Ty
+  runType (KCL := CLComplex64) c64Ty
   measure
   IO.println "OpenCLTests.RingReduce: ok"
 

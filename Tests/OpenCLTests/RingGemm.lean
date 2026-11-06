@@ -35,7 +35,7 @@ and over 10 runs. `measureGemm` prints the GFLOP/s at `1024³` with a final sync
 open NumLean Tensor
 open OpenCLTests.CLBuffer (inside)
 open OpenCLTests.TensorTypeKernels (rowMajorAt colMajorAt injective_rowMajorAt injective_colMajorAt)
-open OpenCLTests.RingElementwise (Ty compare report hostTensor hostViewTensor allBits pendingScalar ulpDist tolUlp)
+open OpenCLTests.RingElementwise (Ty Comp compUlp compare report hostTensor hostViewTensor allBits pendingScalar ulpDist tolUlp)
 open OpenCLTests.RingReduce (mixed mixedC)
 open OpenCLTests.RingGemv (GTy)
 
@@ -81,8 +81,8 @@ def compareSample (ty : GTy K) (label : String) {an bn cn : Nat} {ri rj rk : Ran
       let have_ := ty.comps (g.getD (cmap (i.prod j) : Nat) ty.scalar)
       let mut differs := false
       for c in [0:want.size] do
-        if want[c]!.toBits != have_[c]!.toBits then differs := true
-        maxUlp := max maxUlp (ulpDist want[c]! have_[c]!)
+        if want[c]!.bits != have_[c]!.bits then differs := true
+        maxUlp := max maxUlp (compUlp want[c]! have_[c]!)
       if differs then mism := mism + 1
   check (maxUlp ≤ tolUlp) s!"{label}: {mism} sampled entries differ, max {maxUlp} ulp > {tolUlp}"
   return (mism, maxUlp)
@@ -166,7 +166,7 @@ def gemmCase (ty : GTy K) (tag : String) {an bn cn : Nat} {ri rj rk : Rank} {is 
   discard <| cmp s!"{label} host-view A" res.data.toBuffer
   -- determinism: 10 runs, and the local-size caps (tile sizes)
   let bits0 := allBits ty.toTy got
-  let fresh : IO (Array UInt32) := do
+  let fresh : IO (Array UInt64) := do
     let C : (CL K)^[cn] ← inside Tensor.ofHost CH
     let ref ← IO.mkRef (some C)
     let res? ← ref.modifyGet fun o => (o.map fun C => run aP bH AD C, none)
@@ -224,10 +224,18 @@ def runType (ty : GTy K) : IO Unit := do
 end Cases
 
 def f32Ty : GTy Float32 :=
-  { label := "Float32", comps := fun x => #[x], gen := mixed, scalar := 1, alpha := 1.37, beta := -0.625 }
+  { label := "Float32", comps := fun x => #[.f32 x], gen := mixed, scalar := 1, alpha := 1.37, beta := -0.625 }
+
+def f64Ty : GTy Float64 :=
+  { label := "Float64", comps := fun x => #[.f64 x], gen := OpenCLTests.RingReduce.mixed64, scalar := 1,
+    alpha := 1.3700000000000001, beta := -0.625 }
+
+def c64Ty : GTy Complex64 :=
+  { label := "Complex64", comps := fun z => #[.f64 z.re, .f64 z.im], gen := OpenCLTests.RingReduce.mixedC64,
+    scalar := ⟨1, 0⟩, alpha := ⟨0.7500000000000002, -1.25⟩, beta := ⟨-0.5, 0.375⟩ }
 
 def c32Ty : GTy Complex32 :=
-  { label := "Complex32", comps := fun z => #[z.re, z.im], gen := mixedC, scalar := ⟨1, 0⟩,
+  { label := "Complex32", comps := fun z => #[.f32 z.re, .f32 z.im], gen := mixedC, scalar := ⟨1, 0⟩,
     alpha := ⟨0.75, -1.25⟩, beta := ⟨-0.5, 0.375⟩ }
 
 /-- Prints (does not check) the device time of `1024³` with a final sync (reading one element of `C`), the
@@ -272,6 +280,8 @@ def measureGemm : IO Unit := do
 def run : IO Unit := do
   runType (KCL := CLFloat32) f32Ty
   runType (KCL := CLComplex32) c32Ty
+  runType (KCL := CLFloat64) f64Ty
+  runType (KCL := CLComplex64) c64Ty
   measureGemm
   IO.println "OpenCLTests.RingGemm: ok"
 

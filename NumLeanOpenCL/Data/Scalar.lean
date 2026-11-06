@@ -8,3 +8,11 @@ public import NumLeanOpenCL.Data.Scalar.Complex32
 public import NumLeanOpenCL.Data.Scalar.Complex32Functions
 public import NumLeanOpenCL.Data.Scalar.Complex32Algebra
 public import NumLeanOpenCL.Data.Scalar.Elem
+public import NumLeanOpenCL.Data.Scalar.Basic64
+public import NumLeanOpenCL.Data.Scalar.Float64
+public import NumLeanOpenCL.Data.Scalar.Replicate64
+public import NumLeanOpenCL.Data.Scalar.Float64Algebra
+public import NumLeanOpenCL.Data.Scalar.Complex64
+public import NumLeanOpenCL.Data.Scalar.Complex64Functions
+public import NumLeanOpenCL.Data.Scalar.Complex64Algebra
+public import NumLeanOpenCL.Data.Scalar.Elem64

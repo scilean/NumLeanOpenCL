@@ -3605,3 +3605,102 @@ workaround and notes that the order-preserving tree makes a `tensorMax` hook exa
 the zero fill of `matVecMul`/`matMul` (a NumLean API question); an opt-in flag for devices without correctly rounded `/` and `sqrt`;
 a faster order-preserving max tree (coalesced loads; the spec would change with it); a theorem instantiating NumLean's rounding bounds
 for the tree sum of `sumExpSub`; the NumLean hook itself.
+
+## Phase 7: double precision and tuning for NVIDIA GPUs (2026-11-06) [done]
+
+The backend was developed on an Intel Iris Xe, which has no `double`. This phase adds `Float64`/`Complex64` and tunes the
+kernels and the runtime on an NVIDIA GeForce RTX 5070 Ti (OpenCL 3.0 CUDA, 70 compute units, 16 GB, fp64 at 1/64 of the
+fp32 rate), keeping every design rule: same counters, no hidden syncs, deterministic kernels whose bits do not depend on the
+device's work-group sizes, logical bodies unchanged.
+
+### Settled in Phase 7
+
+**(a) The 64-bit scalars.** `CLFloat64` and `CLComplex64` (`Data/Scalar/Basic64.lean`, `Float64.lean`, `Float64Algebra.lean`,
+`Complex64.lean`, `Complex64Functions.lean`, `Complex64Algebra.lean`, `Elem64.lean`, `Replicate64.lean`) are the 32-bit modules
+with the types, the host functions (`Float.*` for core's `Float64 = Float`, `NumLean.Float64.exact*`), the literals (`π`
+`3.141592653589793`, `machinePrec` `2.220446049250313e-16`) and the externs (`numleanopencl_{float64,complex64,f64,c64}_*`)
+replaced; 8 and 16 bytes. Instances `OpenCLType Float64 CLFloat64`, `OpenCLType Complex64 CLComplex64`, `CLScalar`,
+`HasDefaultFlatRepr`, and `CLRingScalar` with `kind` 2 (`double`) and 3 (`double2`), so `CL Float64 = CLFloat64` and every
+`TensorRingOps`/`TensorScatterAddOps` kernel runs on `(CL Float64)^[…]` and `(CL Complex64)^[…]`. The tensor kernels needed no
+change (they are generic in `T`/`R`); `scalar.cl` has two precision-dependent constants: `PI_R` (`RCOps.carg`) and
+`TAN_CUTOFF` (`Complex64.tan`/`tanh` switch to the asymptotic branch at `|y| > 20`, `Complex32` at 10), and the sign bit
+reads 64 bits.
+
+**(b) Enabling `double`.** The four program option strings are `NUMLEANOPENCL_{F32,C32,F64,C64}_OPTIONS` in the header; the
+double ones carry `-DNUMLEAN_FP64=1`, on which the program cache (one place) checks the device's `CL_DEVICE_DOUBLE_FP_CONFIG`
+(or `cl_khr_fp64` in the extensions) and passes `#pragma OPENCL EXTENSION cl_khr_fp64 : enable` as a first source string.
+Without double precision the build fails with a message that names the device and `NUMLEAN_OPENCL_DEVICE`; data movement of
+64-bit elements is byte-generic and works on any device. `OpenCL.deviceInfo` reports `fp64 (double precision)` and the compute
+units. The `Float64` gemm keeps `gemm_tiled` (on consumer GPUs both kernels sit at the fp64 throughput, about 300 GFLOP/s here).
+
+**(c) Tests.** The ring tests' `Ty` record takes `Comp` components (bits and width) instead of `Float32`, and every ring group
+(`RingElementwise`, `RingReduce`, `RingGemv`, `RingGemm`, `RingScatter`, `RingInstance`, `RingMatrix`) also runs `Float64` and
+`Complex64` with data that has mantissa bits beyond binary32. The same checks hold: NumLean's order bit for bit (elementwise,
+GEMM, short GEMV, scatter), the tree within the bounds (the bounds keep `u = 2⁻²⁴`, so they are loose for `double`), identical
+bits under the local-size caps, exact counters. The new group `Scalar64` covers transfers, `(1 + 2⁻⁴⁰) - 1` on pending
+scalars, every real op in all host/pending combinations (basic ops and the exact ones bit for bit; the library functions within
+16 ulp, 2 observed), the complex ops (algebraic ones bit for bit; functions within 16 ulp, 2 observed; `pow` normwise), both
+sides of the tan cutoff, and NumLean's operators on `(CL Float64)^[…]`/`(CL Complex64)^[…]` (bit-identical to the host except
+`inner`/`rnorm`, the tree). It skips on devices without fp64. The pending-scalar ops of the 64-bit modules first called the
+32-bit externs (a generation slip); the element-size check in `numleanopencl_view_of` caught it, and its panic message now
+gives both sizes.
+
+**(d) The layout split.** Every kernel split the index with `ulong e[4], sa[4], sb[4]` arrays indexed at run time: NVIDIA
+places them in per-thread local memory (`__local_depot`, 96 bytes stored per work item even for rank 1), which made the
+one-element-per-work-item kernels instruction-bound at about 17 G elements/s (axpy 10⁷ at 200 GB/s, `float` and `double` the
+same time). The split (`LAYOUT_SPLIT`, `layout_offsets`, `layout_offsets3`, in every `.cl` that has them) is now unrolled on
+the vector components, in 32-bit division when the index and the extent fit; the arithmetic and the offsets are the same.
+Kernels that loop over the split (`reduce_*_stage1`, `rmax_stage1`, `rsumexp_stage1`, `gemv_short`, `gemv_long`) test
+`rank <= 1` once, outside the loop, and use the affine offset there; inlining the split into those loops had halved their
+bandwidth. The terms and their order are unchanged.
+
+**(e) Register-blocked GEMM.** `gemm_reg` (`opencl/gemm.cl`, under `#ifdef BM`) gives each work item `TM × TN` outputs with
+register accumulators and stages `BK` slices of `A` and `B` in local memory; every output is still `acc = 0; acc = acc +
+A[i,k] * B[k,j]` for increasing `k`, a separate multiply and add, out-of-range `k` never added, so its bits equal
+`gemm_tiled`'s (checked against the host in the tests at `1024³`). The host (`gemm_reg_kernel`) uses it on GPUs, without the
+test cap, for `Float32` (`128×128` tile, `8×8` per work item, `BK = 16`, or `64×64`/`4×4`) and `Complex32` (`64×128`, `4×8`)
+when the tile gives at least half as many work-groups as compute units, else `gemm_tiled`; a configuration that does not build
+or cannot run its work-group is remembered and skipped. Measured (device): `Float32` `2048³` 1.6 → 12 TFLOP/s in the harness
+(about 8 TFLOP/s in the benchmark's short trials), `Complex32` `1024³` 9 → 16 TFLOP/s. FP contraction is off, so the ceiling
+is half the FMA peak.
+
+**(f) The buffer pool.** On this driver the first use of a fresh `clCreateBuffer` costs 90–240 µs (3 µs for a kernel on an
+existing buffer), and the library allocates per operation. `c/numleanopencl_pool.c`: plain read-write buffers are allocated in
+size classes (quarter-octave steps, at most 25% larger) and every `cl_mem` of the library is released with
+`numleanopencl_release_mem`, which keeps such buffers for the next request of their class (at most an eighth of the device
+memory, 64 per class; a failed allocation drains the pool and retries once). It is safe because there is one in-order queue:
+a later owner's commands run after the earlier owner's, and new buffer contents are unspecified anyway. `allocations` counts
+requests, pooled or not, so every count of the tests is unchanged. `OpenCL.trimBufferPool` frees the pool,
+`OpenCL.bufferPoolBytes` reports it.
+
+**(g) Uploads.** A `CL_MEM_COPY_HOST_PTR` buffer is a fresh buffer and copies from pageable memory (4–5 GB/s here). Uploads
+(`numleanopencl_alloc` with `CL_MEM_COPY_HOST_PTR`: `Tensor.ofHost`, host views, gather tables, scatter CSR, fill patterns) now
+take a pooled buffer and a non-blocking write: up to 64 KB from a malloc'ed copy (the staged write of Phase 1; about 8 µs
+against 270–380 µs), beyond that from page-locked staging (blocks made with `CL_MEM_ALLOC_HOST_PTR` and mapped once on a side
+queue, so the blocking map waits for nothing on the main queue; the write's source is the block's host pointer and an event
+callback returns the block; 12–16 GB/s). At most 256 MB of staging; without a free block the old path is taken. The bytes are
+copied before the call returns, there is no sync, and the counters are as before. Downloads already run at about 15 GB/s from
+pageable memory and are unchanged.
+
+**(h) NVIDIA allocation semantics.** NVIDIA's `clCreateBuffer` succeeds for any size (the allocation is deferred), so the
+`emptyWithCapacity 2^50` test failed there. `numleanopencl_alloc` rejects requests beyond the global memory
+(`CL_INVALID_BUFFER_SIZE`), and `emptyWithCapacity` ignores a hint beyond `CL_DEVICE_MAX_MEM_ALLOC_SIZE`.
+
+**(i) What did not help, or is not ours.** Spin-waiting on an event instead of a blocking read does not shorten the round trip
+of a sync (100–140 µs on this system, the driver's); downloads through pinned memory are not faster; a four-way load-ahead in
+the reduction loop gains about 2%. The fixed reduction tree (`256 × 64` lanes) reaches about 830 GB/s at `5·10⁷` elements, close
+to the DRAM bandwidth; it was not changed (it is the spec).
+
+### Closing summary of Phase 7
+
+Benchmark (`lake exe openclBenchmark`, RTX 5070 Ti, device µs per repetition before → after; wall µs in parentheses where the
+change is mostly latency): axpy `10⁶` 72 → 7.5 (wall 74 → 14), `10⁷` 1043 → 210; dot `4096` wall 171 → 14, `10⁶` wall 360 → 24;
+gemv `10⁶` wall 85 → 25; gemm `1024³` 864 → 257, `2048³` 10586 → 2107; logSumExp `10⁶` wall 771 → 52; softmax `10⁶` wall
+935 → 54, `10⁷` 722 → 187 (wall 3225 → 403); maxEntry unchanged on device (its loop got the rank-1 path, see (d)). The power
+iteration example runs its 200 iterations of `n = 1024` in 15 ms against 70 ms for the host loop. New `f64` rows: axpy,
+dot, gemv and gemm on `(CL Float64)^[…]`. `lake test` passes on the RTX 5070 Ti and on PoCL's CPU device (also `Scalar64`).
+
+**Left for later.** `CLTensor.maxEntry`/`sumExpSub`/`logSumExp`/`softmax` are still `Float32` only: a `Float64` version needs
+`Spec/MaxFloat32.lean`'s proofs at binary64 (the IEEE model is generic, the bit lemmas are not), `rops.cl` with `T = double`, and
+the tests' bit patterns. The tolerance bounds of the ring tests could take the unit roundoff from the type (they use `2⁻²⁴`).
+`gemm_reg` is tuned on one NVIDIA GPU; other GPUs fall back to `gemm_tiled` only when it does not build or run.

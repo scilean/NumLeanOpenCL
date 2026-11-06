@@ -1,9 +1,10 @@
 // Layout-aware ring kernels (plan rules 2, 5 and 8): `TensorRingOps` on device tensors.
 //
 // Build options (all required, as for `scalar.cl`): -D T=<scalar type>, -D R=<its real type> and
-// -D IS_COMPLEX=<0|1>. The real program is `-DT=float -DR=float -DIS_COMPLEX=0`; the complex one
-// `-DT=float2 -DR=float -DIS_COMPLEX=1`, where `.x` is the real and `.y` the imaginary part (the
-// `ByteRepr Complex32` layout).
+// -D IS_COMPLEX=<0|1>. The real programs are `-DT=float -DR=float -DIS_COMPLEX=0` and the same with
+// `double`; the complex ones `-DT=float2 -DR=float -DIS_COMPLEX=1` and the same with `double2`/`double`, where
+// `.x` is the real and `.y` the imaginary part (the `ByteRepr Complex32`/`Complex64` layout). The double programs
+// define NUMLEAN_FP64 (the program cache enables `cl_khr_fp64`); the kernels themselves do not depend on it.
 //
 // The scalar operations are NumLean's, one float operation per statement and in the same order
 // (`s_add`, `s_mul`, `s_star`), so that each kernel computes exactly its logical body: the
@@ -80,25 +81,37 @@ static T scalar_arg(T val, __global const T* buf, int on_device) {
     return on_device ? buf[0] : val;
 }
 
+// One axis of the layout split (`layout_offsets`): `idx = rest % e`, `rest = rest / e`, then the offsets
+// advance by `idx` times the axis strides. In 32-bit arithmetic when `rest` and `e` fit (the usual case:
+// 64-bit division is a long software sequence on GPUs). Exact integer arithmetic either way.
+#define LAYOUT_SPLIT(e, ACC)                                         \
+    do {                                                             \
+        ulong idx_;                                                  \
+        if (((rest | (e)) >> 32) == 0) {                             \
+            uint r_ = (uint)rest, e_ = (uint)(e);                    \
+            uint q_ = r_ / e_;                                       \
+            idx_ = (ulong)(r_ - q_ * e_);                            \
+            rest = (ulong)q_;                                        \
+        } else {                                                     \
+            ulong q_ = rest / (e);                                   \
+            idx_ = rest - q_ * (e);                                  \
+            rest = q_;                                               \
+        }                                                            \
+        ACC;                                                         \
+    } while (0)
+
 // The element offsets `*a`, `*b` of the index `g` (below `total`) in two layouts over the same
 // axes: `off_a + Σ idx·str_a`, `off_b + Σ idx·str_b` (the last axis fastest). A copy of
 // `layout_offsets` of `layout.cl` (the sources are embedded separately, there is no `#include`).
 static void layout_offsets(ulong g, uint rank, ulong4 ext, ulong4 str_a, ulong4 str_b, ulong* a, ulong* b) {
-    ulong e[MAX_RANK] = {ext.s0, ext.s1, ext.s2, ext.s3};
-    ulong sa[MAX_RANK] = {str_a.s0, str_a.s1, str_a.s2, str_a.s3};
-    ulong sb[MAX_RANK] = {str_b.s0, str_b.s1, str_b.s2, str_b.s3};
-    // The axes `rank-1 .. 1` by division; the outermost index is what remains (no division).
+    // The axes `rank-1 .. 1` by division, unrolled on the vector components (a private array indexed at
+    // run time would live in slow per-thread memory on GPUs); the outermost index is what remains.
     ulong rest = g;
-    for (int d = (int)rank - 1; d > 0; d--) {
-        ulong idx = rest % e[d];
-        rest /= e[d];
-        *a += idx * sa[d];
-        *b += idx * sb[d];
-    }
-    if (rank > 0) {
-        *a += rest * sa[0];
-        *b += rest * sb[0];
-    }
+    if (rank > 3) LAYOUT_SPLIT(ext.s3, (*a += idx_ * str_a.s3, *b += idx_ * str_b.s3));
+    if (rank > 2) LAYOUT_SPLIT(ext.s2, (*a += idx_ * str_a.s2, *b += idx_ * str_b.s2));
+    if (rank > 1) LAYOUT_SPLIT(ext.s1, (*a += idx_ * str_a.s1, *b += idx_ * str_b.s1));
+    *a += rest * str_a.s0;
+    *b += rest * str_b.s0;
 }
 
 // `Vector.tensorScal`: `data[off + Σ idx·str] := a * data[off + Σ idx·str]`.
@@ -162,23 +175,13 @@ __kernel void ring_mul(__global const T* x, ulong xoff, __global T* y, ulong yof
 // axes (`layout_offsets` for three layouts).
 static void layout_offsets3(ulong g, uint rank, ulong4 ext, ulong4 str_a, ulong4 str_b, ulong4 str_c, ulong* a,
                             ulong* b, ulong* c) {
-    ulong e[MAX_RANK] = {ext.s0, ext.s1, ext.s2, ext.s3};
-    ulong sa[MAX_RANK] = {str_a.s0, str_a.s1, str_a.s2, str_a.s3};
-    ulong sb[MAX_RANK] = {str_b.s0, str_b.s1, str_b.s2, str_b.s3};
-    ulong sc[MAX_RANK] = {str_c.s0, str_c.s1, str_c.s2, str_c.s3};
     ulong rest = g;
-    for (int d = (int)rank - 1; d > 0; d--) {
-        ulong idx = rest % e[d];
-        rest /= e[d];
-        *a += idx * sa[d];
-        *b += idx * sb[d];
-        *c += idx * sc[d];
-    }
-    if (rank > 0) {
-        *a += rest * sa[0];
-        *b += rest * sb[0];
-        *c += rest * sc[0];
-    }
+    if (rank > 3) LAYOUT_SPLIT(ext.s3, (*a += idx_ * str_a.s3, *b += idx_ * str_b.s3, *c += idx_ * str_c.s3));
+    if (rank > 2) LAYOUT_SPLIT(ext.s2, (*a += idx_ * str_a.s2, *b += idx_ * str_b.s2, *c += idx_ * str_c.s2));
+    if (rank > 1) LAYOUT_SPLIT(ext.s1, (*a += idx_ * str_a.s1, *b += idx_ * str_b.s1, *c += idx_ * str_c.s1));
+    *a += rest * str_a.s0;
+    *b += rest * str_b.s0;
+    *c += rest * str_c.s0;
 }
 
 // `Vector.tensorGer`: `A[aoff + Σ idx·astr] := A[…] + (alpha * x[xoff + Σ idx·xstr]) * y[yoff + Σ idx·ystr]`

@@ -1,0 +1,224 @@
+module
+
+public import NumLeanOpenCL.Data.Scalar.Float64
+
+/-!
+# NumLean's scalar classes on `CLFloat64`
+
+The instances the tensor algebra needs (plan note, "Settled in Phase 2", (b)): casts, `AddGroupOps`,
+`GroupOps`, `FieldOps` (so `RingOps`), `Star`, `RNorm`, `RCOps CLFloat64 CLFloat64`, `ROps CLFloat64`, `Axpy` and the mixed `SMul Float64
+CLFloat64`. They follow NumLean's instances for `Float64` (`NumLean/Data/Scalars/Float64/Algebra.lean`),
+with the device ops of the earlier modules. No laws beyond the literal ones that `RCOps`/`ROps`
+carry with default proofs (`by intros; rfl`); where a proof needs an op's body, which another module
+does not see, it is `ext; simp` with the `toHost_*` lemmas.
+
+* Casts and literals are host scalars: `toDevice` of the host cast, no counter.
+* `nsmul`, `zsmul`, `npow`, `zpow`, `nnqsmul`, `qsmul` and the mixed `•` have the logical body
+  `toDevice (op … (toHost x))` and run as `mul` / `pow` with the host scalar passed by value: a
+  pending `x` costs one launch and no upload, a host `x` no launch.
+* `floorInt`, `cellIndex`, `isNaN`, `isFinite`, `isInf` are host data through `toHost`: they sync
+  only for a pending scalar.
+-/
+
+public section
+
+namespace NumLean
+
+open NumLean.Interfaces.Algebra
+
+namespace CLFloat64
+
+/-! ### Casts -/
+
+instance : NatCast CLFloat64 := ⟨fun n => toDevice (Nat.cast n)⟩
+instance : IntCast CLFloat64 := ⟨fun n => toDevice (Int.cast n)⟩
+instance : NNRatCast CLFloat64 := ⟨fun q => toDevice (NNRat.cast q)⟩
+instance : RatCast CLFloat64 := ⟨fun q => toDevice (Rat.cast q)⟩
+
+@[simp] theorem toHost_natCast (n : Nat) : (Nat.cast n : CLFloat64).toHost = Nat.cast n := by
+  show (toDevice _).toHost = _
+  simp
+@[simp] theorem toHost_intCast (n : Int) : (Int.cast n : CLFloat64).toHost = Int.cast n := by
+  show (toDevice _).toHost = _
+  simp
+@[simp] theorem toHost_nnratCast (q : ℚ≥0) : (NNRat.cast q : CLFloat64).toHost = NNRat.cast q := by
+  show (toDevice _).toHost = _
+  simp
+@[simp] theorem toHost_ratCast (q : ℚ) : (Rat.cast q : CLFloat64).toHost = Rat.cast q := by
+  show (toDevice _).toHost = _
+  simp
+
+/-! ### Scalar multiples and powers with a host factor
+
+The host scalar is passed to the kernel by value (rule 2). -/
+
+/-- `n • x` with the host factor `n.toFloat`: `mul` with the host scalar first. -/
+def nsmulImpl (n : Nat) (x : CLFloat64) : CLFloat64 := mul (toDevice n.toFloat) x
+
+/-- `n • x`. -/
+@[implemented_by nsmulImpl] def nsmul (n : Nat) (x : CLFloat64) : CLFloat64 :=
+  toDevice (n • toHost x)
+
+def zsmulImpl (n : Int) (x : CLFloat64) : CLFloat64 := mul (toDevice n.toFloat) x
+
+/-- `n • x` for an integer `n`. -/
+@[implemented_by zsmulImpl] def zsmul (n : Int) (x : CLFloat64) : CLFloat64 :=
+  toDevice (n • toHost x)
+
+def nnqsmulImpl (q : ℚ≥0) (x : CLFloat64) : CLFloat64 := mul (toDevice (NNRat.cast q)) x
+
+/-- `q • x` for `q : ℚ≥0`. -/
+@[implemented_by nnqsmulImpl] def nnqsmul (q : ℚ≥0) (x : CLFloat64) : CLFloat64 :=
+  toDevice ((NNRat.cast q : Float64) * toHost x)
+
+def qsmulImpl (q : ℚ) (x : CLFloat64) : CLFloat64 := mul (toDevice (Rat.cast q)) x
+
+/-- `q • x` for `q : ℚ`. -/
+@[implemented_by qsmulImpl] def qsmul (q : ℚ) (x : CLFloat64) : CLFloat64 :=
+  toDevice ((Rat.cast q : Float64) * toHost x)
+
+def npowImpl (n : Nat) (x : CLFloat64) : CLFloat64 := pow x (toDevice n.toFloat)
+
+/-- `x ^ n`: `pow` with the host exponent `n.toFloat`, as NumLean's `NatPow Float64`. -/
+@[implemented_by npowImpl] def npow (n : Nat) (x : CLFloat64) : CLFloat64 :=
+  toDevice (toHost x ^ n)
+
+def zpowImpl (n : Int) (x : CLFloat64) : CLFloat64 := pow x (toDevice n.toFloat)
+
+/-- `x ^ n` for an integer `n`. -/
+@[implemented_by zpowImpl] def zpow (n : Int) (x : CLFloat64) : CLFloat64 :=
+  toDevice (toHost x ^ n)
+
+/-- The real action of a host `Float64` on a device scalar: `toDevice (a * toHost x)`, run as `mul`
+with the host scalar `a` first. -/
+def hsmulImpl (a : Float64) (x : CLFloat64) : CLFloat64 := mul (toDevice a) x
+
+@[implemented_by hsmulImpl] def hsmul (a : Float64) (x : CLFloat64) : CLFloat64 :=
+  toDevice (a * toHost x)
+
+@[simp] theorem toHost_nsmul (n : Nat) (x : CLFloat64) : (nsmul n x).toHost = n • x.toHost := by
+  simp [nsmul]
+@[simp] theorem toHost_zsmul (n : Int) (x : CLFloat64) : (zsmul n x).toHost = n • x.toHost := by
+  simp [zsmul]
+@[simp] theorem toHost_nnqsmul (q : ℚ≥0) (x : CLFloat64) :
+    (nnqsmul q x).toHost = (NNRat.cast q : Float64) * x.toHost := by
+  simp [nnqsmul]
+@[simp] theorem toHost_qsmul (q : ℚ) (x : CLFloat64) :
+    (qsmul q x).toHost = (Rat.cast q : Float64) * x.toHost := by
+  simp [qsmul]
+@[simp] theorem toHost_npow (n : Nat) (x : CLFloat64) : (npow n x).toHost = x.toHost ^ n := by
+  simp [npow]
+@[simp] theorem toHost_zpow (n : Int) (x : CLFloat64) : (zpow n x).toHost = x.toHost ^ n := by
+  simp [zpow]
+@[simp] theorem toHost_hsmul (a : Float64) (x : CLFloat64) :
+    (hsmul a x).toHost = a * x.toHost := by
+  simp [hsmul]
+
+instance : SMul Float64 CLFloat64 := ⟨hsmul⟩
+
+@[simp] theorem toHost_smul_host (a : Float64) (x : CLFloat64) :
+    (a • x).toHost = a * x.toHost := toHost_hsmul a x
+
+instance : NatPow CLFloat64 := ⟨fun x n => npow n x⟩
+instance : Pow CLFloat64 Int := ⟨fun x n => zpow n x⟩
+
+instance : AddGroupOps CLFloat64 where
+  nsmul := nsmul
+  zsmul := zsmul
+
+instance : GroupOps CLFloat64 where
+  npow := npow
+  zpow := zpow
+
+instance : FieldOps CLFloat64 where
+  nnqsmul := nnqsmul
+  qsmul := qsmul
+  ofScientific m s e := toDevice (OfScientific.ofScientific m s e)
+
+instance : Star CLFloat64 where
+  star x := x
+
+/-- `star` is the identity on both sides. -/
+@[simp] theorem toHost_star (a : CLFloat64) : (Star.star a).toHost = Star.star a.toHost := rfl
+
+instance : RNorm CLFloat64 CLFloat64 where
+  rnorm := abs
+
+instance : RCOps CLFloat64 CLFloat64 where
+  le x y := x ≤ y
+  lt x y := x < y
+  decLe := inferInstance
+  decLt := inferInstance
+  smul x y := x * y
+  algebraMap x := x
+  make re _ := re
+  re x := x
+  im _ := 0
+  I := 0
+  cexp := CLFloat64.exp
+  csin := CLFloat64.sin
+  ccos := CLFloat64.cos
+  cpow := CLFloat64.pow
+  clog := CLFloat64.log
+  csqrt := CLFloat64.sqrt
+  ctan := CLFloat64.tan
+  csinh := CLFloat64.sinh
+  ccosh := CLFloat64.cosh
+  ctanh := CLFloat64.tanh
+  cabs := CLFloat64.abs
+  carg := CLFloat64.carg
+
+/-- `⌊x⌋` as an integer: host data, syncs only for a pending scalar. -/
+def floorInt (x : CLFloat64) : Int := NumLean.Float64.floorInt (toHost x)
+
+/-- The clamped cell index: host data, syncs only for a pending scalar. -/
+def cellIndex (x : CLFloat64) (n : Nat) : Fin (n + 1) := ROps.cellIndex (toHost x) n
+
+/-- Classification: host data, syncs only for a pending scalar. -/
+def isNaN (x : CLFloat64) : Bool := Float.isNaN (toHost x)
+def isFinite (x : CLFloat64) : Bool := Float.isFinite (toHost x)
+def isInf (x : CLFloat64) : Bool := Float.isInf (toHost x)
+
+instance : ROps CLFloat64 where
+  exp := CLFloat64.exp
+  sin := CLFloat64.sin
+  cos := CLFloat64.cos
+  pow := CLFloat64.pow
+  log := CLFloat64.log
+  sqrt := CLFloat64.sqrt
+  floor := CLFloat64.floor
+  ceil := CLFloat64.ceil
+  round := CLFloat64.round
+  floorInt := CLFloat64.floorInt
+  cellIndex := CLFloat64.cellIndex
+  minSubnormal := toDevice (Float.ofBits 1)
+  acos := CLFloat64.acos
+  asin := CLFloat64.asin
+  atan := CLFloat64.atan
+  atan2 := CLFloat64.atan2
+  pi := toDevice 3.141592653589793
+  tan := CLFloat64.tan
+  sinh := CLFloat64.sinh
+  cosh := CLFloat64.cosh
+  tanh := CLFloat64.tanh
+  asinh := CLFloat64.asinh
+  acosh := CLFloat64.acosh
+  atanh := CLFloat64.atanh
+  exp2 := CLFloat64.exp2
+  log2 := CLFloat64.log2
+  log10 := CLFloat64.log10
+  cbrt := CLFloat64.cbrt
+  abs := CLFloat64.abs
+  max := CLFloat64.max
+  min := CLFloat64.min
+  isNaN := CLFloat64.isNaN
+  isFinite := CLFloat64.isFinite
+  isInf := CLFloat64.isInf
+  machinePrec := toDevice 2.220446049250313e-16
+
+/-- `a * x + y`: two device ops (no fused kernel for scalars). -/
+instance : Axpy CLFloat64 CLFloat64 := Axpy.ofSMulAdd CLFloat64 CLFloat64
+
+end CLFloat64
+
+end NumLean
