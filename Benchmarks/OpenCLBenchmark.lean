@@ -261,6 +261,22 @@ def benchGemvWide (m n : Nat) (p : Plan) (one : Float) : IO Unit := do
   checkSums "gemv wide" (sumVec cres) (sumVec gres)
   report s!"gemv {m}x{n}" (m * n) p.gpuReps cpu gpu 0 (sumVec cres) (sumVec gres)
 
+/-- `Tensor.matMul A B` for a small output with a long inner dimension (`A : m × k`, `B : k × m`): split-K. Not
+threaded; every repetition recomputes it. -/
+def benchGemmSmallOut (m k : Nat) (p : Plan) (one : Float) : IO Unit := do
+  let AH : Float32^[m, k] := Tensor.ofFn fun (ij : Fin m × Fin k) => (value (ij.1.val * k + ij.2.val) one).toFloat32
+  let BH : Float32^[k, m] := Tensor.ofFn fun (ij : Fin k × Fin m) => (value (ij.1.val * m + ij.2.val + 7) one).toFloat32
+  let C0H := mkMat m 0.0
+  let (cpu, cres) ← timeHost p.cpuTrials p.cpuReps C0H (fun _ => Tensor.matMul AH BH)
+  let A : Mat m k ← pure (Tensor.ofHost AH)
+  let B : Mat k m ← pure (Tensor.ofHost BH)
+  let C0 : Mat m m ← pure (Tensor.ofHost C0H)
+  let (gpu, gres) ← timeGpu "gemm small output" p.gpuTrials p.gpuReps C0 (fun _ => Tensor.matMul A B)
+    (fun z => inside (fun (t : Mat m m) => (Tensor.toHost (X := Float32) t : Float32^[m, m])) z)
+  checkSums "gemm small output" (sumMat cres) (sumMat gres)
+  let mf := m.toUInt64.toFloat
+  report s!"gemm {m}x{k}x{m}" m p.gpuReps cpu gpu (2.0 * mf * mf * k.toUInt64.toFloat) (sumMat cres) (sumMat gres)
+
 def benchGemm (m : Nat) (p : Plan) (one : Float) : IO Unit := do
   let AH := householder m
   let ZH := mkMat m one
@@ -431,6 +447,8 @@ def main (args : List String) : IO UInt32 := do
       [(1, 10000000, ⟨3, 7, 20, 7⟩), (8, 1000000, ⟨3, 7, 20, 7⟩), (64, 1000000, ⟨1, 5, 20, 7⟩)]
       [(1, 100000, ⟨20, 3, 20, 3⟩)] do
     benchGemvWide m n p one
+  for (m, k, p) in sel [(16, 200000, ⟨1, 5, 20, 7⟩)] [(16, 20000, ⟨1, 3, 5, 3⟩)] do
+    benchGemmSmallOut m k p one
   for (m, p) in sel
       [(256, ⟨1, 5, 50, 7⟩), (1024, ⟨1, 3, 5, 5⟩), (2048, ⟨1, 1, 2, 5⟩)]
       [(256, ⟨1, 1, 5, 3⟩)] do

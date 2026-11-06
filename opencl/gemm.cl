@@ -111,6 +111,62 @@ __kernel void gemm_tiled(__global const T* A, ulong aoff, ulong a_i, ulong a_k, 
     }
 }
 
+// Split-K (small outputs with a long `k`, chosen on the host from the shape only, `c/numleanopencl_gemm.c`): the
+// `k` range is cut into `splits` slices of `chunk = ⌈K / splits⌉`. `gemm_splitk_partial` is `gemm_tiled` over one
+// slice (dimension 2 of the grid), the terms of `k` in the slice in increasing order from `0`, written to
+// `partials[(s·I + i)·J + j]`; `gemm_splitk_final`, one work item per output, adds the slices' partials in slice
+// order from `0` and writes `C = alpha * acc + beta * C`. The order is a function of the shape only.
+__kernel void gemm_splitk_partial(__global const T* A, ulong aoff, ulong a_i, ulong a_k, __global const T* B,
+                                  ulong boff, ulong b_k, ulong b_j, __global T* C, ulong coff, ulong c_i, ulong c_j,
+                                  ulong I, ulong J, ulong Kn, T alpha_val, __global const T* alpha_buf,
+                                  int alpha_on_device, T beta_val, __global const T* beta_buf, int beta_on_device,
+                                  ulong splits, __global T* partials) {
+    __local T As[TS][TS];
+    __local T Bs[TS][TS];
+    uint lj = (uint)get_local_id(0);
+    uint li = (uint)get_local_id(1);
+    ulong j = (ulong)get_group_id(0) * TS + lj;
+    ulong i = (ulong)get_group_id(1) * TS + li;
+    ulong s = (ulong)get_group_id(2);
+    ulong chunk = (Kn + splits - 1) / splits;
+    ulong kbeg = s * chunk;
+    ulong kend_all = kbeg + chunk < Kn ? kbeg + chunk : Kn;
+    T acc = s_zero();
+    for (ulong k0 = kbeg; k0 < kend_all; k0 += TS) {
+        ulong ka = k0 + lj;
+        ulong kb = k0 + li;
+        As[li][lj] = (i < I && ka < kend_all) ? A[aoff + i * a_i + ka * a_k] : s_zero();
+        Bs[li][lj] = (kb < kend_all && j < J) ? B[boff + kb * b_k + j * b_j] : s_zero();
+        barrier(CLK_LOCAL_MEM_FENCE);
+        ulong rest = kend_all - k0;
+        uint kend = rest < (ulong)TS ? (uint)rest : (uint)TS;
+        for (uint kk = 0; kk < kend; kk++) {
+            T term = s_mul(As[li][kk], Bs[kk][lj]);
+            acc = s_add(acc, term);
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
+    if (i < I && j < J) partials[(s * I + i) * J + j] = acc;
+}
+
+__kernel void gemm_splitk_final(__global const T* A, ulong aoff, ulong a_i, ulong a_k, __global const T* B,
+                                ulong boff, ulong b_k, ulong b_j, __global T* C, ulong coff, ulong c_i, ulong c_j,
+                                ulong I, ulong J, ulong Kn, T alpha_val, __global const T* alpha_buf,
+                                int alpha_on_device, T beta_val, __global const T* beta_buf, int beta_on_device,
+                                ulong splits, __global const T* partials) {
+    ulong g = (ulong)get_global_id(0);
+    if (g >= I * J) return;
+    ulong i = g / J, j = g - i * J;
+    T acc = s_zero();
+    for (ulong s = 0; s < splits; s++) acc = s_add(acc, partials[(s * I + i) * J + j]);
+    ulong ci = coff + i * c_i + j * c_j;
+    T alpha = scalar_arg(alpha_val, alpha_buf, alpha_on_device);
+    T beta = scalar_arg(beta_val, beta_buf, beta_on_device);
+    T a = s_mul(alpha, acc);
+    T b = s_mul(beta, C[ci]);
+    C[ci] = s_add(a, b);
+}
+
 #ifdef BM
 // `gemm_reg`: the register-blocked GEMM for GPUs (`c/numleanopencl_gemm.c` chooses it for large enough
 // outputs). Extra build options BM, BN (the output tile of a work-group), BK (the slice of `k` staged in local

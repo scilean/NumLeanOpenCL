@@ -11,7 +11,8 @@ beta * C[cmap (i, j)]` with `acc = Σₖ A[amap (i, k)] * B[bmap (k, j)]`. Its l
 value (`Data/Ring/Admissible.lean`): `Tensor.ofHost` of `Classical.choose` of "some lawful host kernel's
 result exists", so the only provable fact is `tensorGemm_admissible` and the kernels may use any order. The
 current kernels add the terms of each output in increasing `k` (NumLean's `Vector.tensorGemm`), and the
-tests compare bit for bit against it.
+tests compare bit for bit against it, except for small outputs with a long `k`, which split `k` into slices
+added in slice order (split-K, a function of the shape only; checked by the rounding bound).
 
 The layers are those of `Elementwise.lean`: the launcher `tensorGemmRaw`, the safe `tensorGemmBuf` (the `data`
 of the logical value) `implemented_by` the descriptor building, and the wrapper rebuilt with

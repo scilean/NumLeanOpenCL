@@ -3779,3 +3779,11 @@ with the resident table: 1 launch, 1 allocation, 0 bytes up. `CLTensor.scatterAd
 `dst[map i] += src[i]` (`scatterAdd_def`) on `scatter_csr`: one work item per touched destination adds its sources in increasing
 `i`, the fold's order. Test group `CLLookup`: both bit for bit against the host (`Float32`, `Complex32`, `Float64`, repeated and
 untouched destinations, `m = 0`), counters with 0 bytes up per call. The audit checks the `CLLookupMap` model.
+
+**(d) Split-K GEMM.** `gemm_splitk_partial` / `gemm_splitk_final` (`opencl/gemm.cl`): an output of fewer than 64 tiles of 16×16
+with `K ≥ 2048` cuts `k` into `S = min(64, ⌈256 / tiles⌉, K / 1024)` slices (`gemm_splitk`, a function of the shape only): stage 1
+is `gemm_tiled` over one slice (grid dimension 2), each slice's terms in increasing `k` from `0`, into a partials buffer; stage 2
+adds each output's partials in slice order and applies `alpha`/`beta`. 2 launches and 1 allocation instead of 1 launch; tile
+sizes (the test caps) do not change the bits. RTX 5070 Ti, `16 × 200000 · 200000 × 16`: 7518 → 174 µs (43×). Tests:
+`RingGemm.splitKCase` (`8×200000×8`, `40×30000×24`, all four scalar types): the rounding bound against NumLean's sequential
+GEMM, exact counters, identical bits over runs and caps. Benchmark row `gemm 16x200000x16`.

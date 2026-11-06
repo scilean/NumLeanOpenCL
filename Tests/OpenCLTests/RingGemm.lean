@@ -196,6 +196,74 @@ def transposedCase (ty : GTy K) (I Kn J : Nat) : IO Unit :=
     (colMajorAt (h(Kn).prod h(J)) (Kn * J) 0 (by simp [HTuple.numel]))
     (colMajorAt (h(I).prod h(J)) (I * J) 0 (by simp [HTuple.numel])) (injective_colMajorAt _ _ _ _) 1
 
+/-- The `k` slices that `c/numleanopencl_gemm.c` (`gemm_splitk`) uses for an `I × J` output with `K` terms (a function
+of the shape only): above 1, a split-K GEMM (one more launch and one allocation, the partials) in another order than
+NumLean's, checked by the rounding bound. -/
+def gemmSplits (I J Kn : Nat) : Nat :=
+  let tiles := ((I + 15) / 16) * ((J + 15) / 16)
+  if tiles == 0 || tiles ≥ 64 then 1 else
+  let s := min 64 ((256 + tiles - 1) / tiles)
+  let s := min s (Kn / 1024)
+  if s > 1 then s else 1
+
+/-- A split-K GEMM (row-major `A : I×K`, `B : K×J`, `C : I×J`): exact counters (2 launches, the partials), every
+entry within the rounding bound `2·γ(K+4)·(|alpha|·Σₖ|A B| + |beta|·|C|)` of NumLean's sequential GEMM, identical
+bits over repeated runs and under the local-size caps. -/
+def splitKCase (ty : GTy K) (I Kn J : Nat) : IO Unit := do
+  let label := s!"{ty.label} tensorGemm {I}x{Kn}x{J} split-K"
+  have : Inhabited K := ⟨ty.scalar⟩
+  check (gemmSplits I J Kn > 1) s!"{label}: not a split-K shape"
+  let amap := rowMajorAt (h(I).prod h(Kn)) (I * Kn) 0 (by simp [HTuple.numel])
+  let bmap := rowMajorAt (h(Kn).prod h(J)) (Kn * J) 0 (by simp [HTuple.numel])
+  let cmap := rowMajorAt (h(I).prod h(J)) (I * J) 0 (by simp [HTuple.numel])
+  let hc : cmap.Injective := injective_rowMajorAt _ _ _ _
+  let AH := hostTensor ty.gen (I * Kn) 0
+  let BH := hostTensor ty.gen (Kn * J) 5000
+  let CH := hostTensor ty.gen (I * J) 9000
+  let AD : (CL K)^[I * Kn] ← inside Tensor.ofHost AH
+  let BD : (CL K)^[Kn * J] ← inside Tensor.ofHost BH
+  let aP ← pendingScalar (KCL := KCL) ty.alpha
+  let bH : CL K := OpenCLType.toDevice ty.beta
+  let run (C : (CL K)^[I * J]) : (CL K)^[I * J] := CLScalar.tensorGemm aP bH AD amap BD bmap C cmap hc
+  let fresh : IO (Buffer K × OpenCL.Counters) := do
+    let C : (CL K)^[I * J] ← inside Tensor.ofHost CH
+    let ref ← IO.mkRef (some C)
+    let (res?, d) ← OpenCL.withCounters do ref.modifyGet fun o => (o.map run, none)
+    let some res := res? | throw (IO.userError s!"OpenCLTests.RingGemm: {label}: lost")
+    return (res.data.toBuffer, d)
+  let (got, d) ← fresh
+  check (d == { kernelLaunches := 2, allocations := 1 }) s!"{label}: counters {repr d}"
+  let seq := (ArrayType.tensorGemm (Ks := Buffer K) ty.alpha ty.beta AH amap BH bmap CH cmap hc).data
+  let g := got.toArray
+  let q := seq.toArray
+  let a := AH.data.toArray
+  let b := BH.data.toArray
+  let c := CH.data.toArray
+  let ma := OpenCLTests.RingGemv.modulus ty ty.alpha
+  let mb := OpenCLTests.RingGemv.modulus ty ty.beta
+  let tiny := Float.ofScientific 1175494350822287507968736537222245677819 true 76
+  let mut worst := 0.0
+  for i in [0:I] do
+    for j in [0:J] do
+      let mut W := 0.0
+      for k in [0:Kn] do
+        W := W + OpenCLTests.RingGemv.modulus ty a[i * Kn + k]! * OpenCLTests.RingGemv.modulus ty b[k * J + j]!
+      let scale := ma * W + mb * OpenCLTests.RingGemv.modulus ty c[i * J + j]!
+      let bound := 2 * OpenCLTests.RingReduce.gamma (Kn + 4) * scale + (Kn + 4).toFloat * (1 + ma) * tiny
+      let cg := ty.comps g[i * J + j]!
+      let cs := ty.comps q[i * J + j]!
+      for t in [0:cg.size] do
+        let dlt := (cg[t]!.toFloat - cs[t]!.toFloat).abs
+        check (dlt ≤ bound) s!"{label}: ({i}, {j}): |gpu - seq| = {dlt} > {bound}"
+        if scale > 0 then worst := max worst (dlt / scale)
+  for _ in [0:5] do
+    check (allBits ty.toTy (← fresh).1 == allBits ty.toTy got) s!"{label}: repeated runs differ"
+  for cap in [256, 64, 32, 1] do
+    OpenCL.debugSetLocalSizeCap cap
+    let b2 ← try fresh finally OpenCL.debugSetLocalSizeCap 0
+    check (allBits ty.toTy b2.1 == allBits ty.toTy got) s!"{label}: local-size cap {cap} changes the bits"
+  IO.println s!"RingGemm: {label} ({gemmSplits I J Kn} slices): |gpu - seq| / scale ≤ {worst}, identical bits over runs and caps"
+
 /-- All cases for one scalar type. -/
 def runType (ty : GTy K) : IO Unit := do
   rowMajorCase (KCL := KCL) ty 1 1 1 1
@@ -220,6 +288,9 @@ def runType (ty : GTy K) : IO Unit := do
   gemmCase (KCL := KCL) ty "ks (4,5) pack A, B"
     (colMajorAt (h(6).prod h(4, 5)) 120 0 (by decide)) (rowMajorAt (h(4, 5).prod h(7)) 140 0 (by decide))
     (rowMajorAt (h(6).prod h(7)) 42 0 (by decide)) (injective_rowMajorAt _ _ _ _) 3 2
+  -- split-K: small outputs with a long `k`
+  splitKCase (KCL := KCL) ty 8 200000 8
+  splitKCase (KCL := KCL) ty 40 30000 24
 
 end Cases
 

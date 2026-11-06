@@ -173,7 +173,7 @@ original is unchanged), `n > 0`; all have 0 syncs, 0 bytes down and 0 scalar tra
 | `RNorm.rnorm x` | 3 | 2 | `sqrt` of the pending dot, in place |
 | `(inner x y) • z + w` / `Axpy.axpy (inner x y) x y` | 4 / 3 | 2 / 2 | the scalar never reaches the host |
 | `(RNorm.rnorm x)⁻¹ • x` | 5 | 2 | normalization on the device |
-| `Tensor.matVecMul`, `vecMatMul`, `matMul` | 2 | 1 | the zero-filled output of NumLean's definition (`fill`) plus the GEMV/GEMM kernel; a wide GEMV (fewer than 512 rows of at least 4096 columns) splits rows over work-groups: 3 launches, 2 allocations |
+| `Tensor.matVecMul`, `vecMatMul`, `matMul` | 2 | 1 | the zero-filled output of NumLean's definition (`fill`) plus the GEMV/GEMM kernel; a wide GEMV (fewer than 512 rows of at least 4096 columns) splits rows over work-groups: 3 launches, 2 allocations; a GEMM with a small output (fewer than 64 tiles of 16×16) and a long inner dimension splits `k` (split-K): 3 launches, 2 allocations |
 | `Tensor.gather x map` | 1 | 2 | the table is uploaded per call: `8m` bytes up |
 | `Tensor.scatterAdd`, injective destination | 1 | 0 | |
 | `Tensor.scatterAdd`, non-injective destination (row sums, all into one) | 1 | 3 | host-built CSR, `8·(2·ndest + 1 + N)` bytes up; no atomics |

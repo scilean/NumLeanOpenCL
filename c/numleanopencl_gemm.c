@@ -55,6 +55,20 @@ static numleanopencl_kernel* gemm_kernel(const char* opts, size_t* ts, char* err
     }
 }
 
+// Split-K: the slices of `k` for an `I × J` output with `K` terms (`gemm_splitk_partial`), a function of the shape
+// only (so the order of the additions is the same on every device): when the output has fewer than GEMM_SPLITK_TILES
+// tiles of 16×16, enough slices for about 256 work-groups, each of at least GEMM_SPLITK_MIN_K terms, at most 64.
+#define GEMM_SPLITK_TILES 64
+#define GEMM_SPLITK_MIN_K 1024
+static size_t gemm_splitk(size_t I, size_t J, size_t K) {
+    size_t tiles = ((I + 15) / 16) * ((J + 15) / 16);
+    if (tiles == 0 || tiles >= GEMM_SPLITK_TILES) return 1;
+    size_t s = (256 + tiles - 1) / tiles;
+    if (s > 64) s = 64;
+    if (s > K / GEMM_SPLITK_MIN_K) s = K / GEMM_SPLITK_MIN_K;
+    return s > 1 ? s : 1;
+}
+
 // A configuration of `gemm_reg` (`opencl/gemm.cl`): the output tile `bm × bn` of a work-group of
 // `(bn/tn) × (bm/tm)` work items, `bk` values of `k` per local-memory slice.
 typedef struct {
@@ -195,10 +209,19 @@ LEAN_EXPORT lean_obj_res numleanopencl_ring_gemm(b_lean_obj_arg n, b_lean_obj_ar
     char err[4096];
     size_t ts = 0;
     gemm_reg_cfg cfg;
-    numleanopencl_kernel* k = gemm_reg_kernel(kind, opts, I, J, &cfg);
+    size_t splits = gemm_splitk(I, J, Kn);
+    numleanopencl_kernel* k = splits > 1 ? NULL : gemm_reg_kernel(kind, opts, I, J, &cfg);
     int reg = k != NULL;
     if (!k) k = gemm_kernel(opts, &ts, err, sizeof err);
     if (!k) return numleanopencl_panic_msg(c, err);
+    numleanopencl_kernel *kpart = NULL, *kfin = NULL;
+    if (splits > 1) {
+        char o[256];
+        snprintf(o, sizeof o, "%s -DTS=%zu", opts, ts);
+        kpart = numleanopencl_get_kernel("gemm", o, "gemm_splitk_partial", err, sizeof err);
+        if (kpart) kfin = numleanopencl_get_kernel("gemm", o, "gemm_splitk_final", err, sizeof err);
+        if (!kfin) return numleanopencl_panic_msg(c, err);
+    }
     if (pack_a || pack_b || pack_c) {
         char lopts[64];
         snprintf(lopts, sizeof lopts, "-DELEM_BYTES=%zu", eb);
@@ -260,7 +283,35 @@ LEAN_EXPORT lean_obj_res numleanopencl_ring_gemm(b_lean_obj_arg n, b_lean_obj_ar
             beta_args[2],
         };
         size_t local[2], global[2];
-        if (reg) {
+        cl_mem partials = NULL;
+        if (splits > 1) {
+            // stage 1 over (j tiles, i tiles, slices), stage 2 one work item per output
+            partials = numleanopencl_alloc(splits * I * J * eb, CL_MEM_READ_WRITE, NULL, &e);
+            what = "clCreateBuffer";
+            if (partials) {
+                cl_ulong sp = splits;
+                numleanopencl_arg args3[23];
+                for (int q = 0; q < 21; q++) args3[q] = args[q];
+                args3[21] = (numleanopencl_arg){sizeof sp, &sp};
+                args3[22] = (numleanopencl_arg){sizeof partials, &partials};
+                size_t l3[3] = {ts, ts, 1};
+                size_t g3[3] = {(J + ts - 1) / ts * ts, (I + ts - 1) / ts * ts, splits};
+                e = numleanopencl_launch(kpart, 23, args3, 3, g3, l3);
+                what = "gemm_splitk_partial kernel";
+                if (e == CL_SUCCESS) {
+                    size_t gfin = I * J, lfin;
+                    size_t* plfin = NULL;
+                    if (numleanopencl_local_size_cap() > 0) {
+                        lfin = numleanopencl_local_size(kfin, numleanopencl_local_size_cap());
+                        gfin = (gfin + lfin - 1) / lfin * lfin;
+                        plfin = &lfin;
+                    }
+                    e = numleanopencl_launch(kfin, 23, args3, 1, &gfin, plfin);
+                    what = "gemm_splitk_final kernel";
+                }
+                numleanopencl_release_mem(partials);
+            }
+        } else if (reg) {
             local[0] = cfg.bn / cfg.tn;
             local[1] = cfg.bm / cfg.tm;
             global[0] = (J + cfg.bn - 1) / cfg.bn * local[0];
@@ -270,8 +321,10 @@ LEAN_EXPORT lean_obj_res numleanopencl_ring_gemm(b_lean_obj_arg n, b_lean_obj_ar
             global[0] = (J + ts - 1) / ts * ts;
             global[1] = (I + ts - 1) / ts * ts;
         }
-        e = numleanopencl_launch(k, 21, args, 2, global, local);
-        what = reg ? "gemm_reg kernel" : "gemm_tiled kernel";
+        if (splits <= 1) {
+            e = numleanopencl_launch(k, 21, args, 2, global, local);
+            what = reg ? "gemm_reg kernel" : "gemm_tiled kernel";
+        }
         if (e == CL_SUCCESS && pc) {
             e = gemm_copy(&Gi, 1, &Gj, 1, c_off, eb, cmem, pc, 1, err, sizeof err);
             what = "copy_layout kernel";
