@@ -12,6 +12,7 @@ smoke run). Both sides use NumLean's normal API on the same expression:
 | axpy | `Axpy.axpy a x y`, threaded on `y` (in place) | `n = 4096, 10^6, 10^7` |
 | dot | `inner (CL Float32) x y`, resp. `inner Float32 x y` | `n = 4096, 10^6, 10^7` |
 | gemv | `Tensor.matVecMul A x`, threaded on `x` | `A` square `m × m` with `m = 64, 1000, 3162`, i.e. `n = m² ≈ 4096, 10^6, 10^7` matrix elements |
+| gemv `m`x`n` | `Tensor.matVecMul A x` for a wide `A` (rows split over work-groups) | `1 × 10^7`, `8 × 10^6`, `64 × 10^6` |
 | gemm | `Tensor.matMul A Z`, threaded on `Z` | `m = 256, 1024, 2048` (`2m³` flops) |
 | maxEntry | `CLTensor.maxEntry x`, resp. `Tensor.maxEntry x` (with `tensorSum` bandwidth at the same size) | `n = 4096, 10^6, 10^7` |
 | logSumExp | `CLTensor.logSumExp x`, resp. `Tensor.logSumExp x` | `n = 4096, 10^6, 10^7` |
@@ -245,6 +246,21 @@ def benchGemv (m : Nat) (p : Plan) (one : Float) : IO Unit := do
   checkSums "gemv" (sumVec cres) (sumVec gres)
   report "gemv" (m * m) p.gpuReps cpu gpu 0 (sumVec cres) (sumVec gres)
 
+/-- `Tensor.matVecMul A x` for a wide `A` (`m` rows of `n` columns, few rows): the GEMV that splits rows over
+work-groups. Not threaded (`A x` has another shape than `x`); every repetition recomputes it. -/
+def benchGemvWide (m n : Nat) (p : Plan) (one : Float) : IO Unit := do
+  let AH : Float32^[m, n] := Tensor.ofFn fun (ij : Fin m × Fin n) => (value (ij.1.val * n + ij.2.val) one).toFloat32
+  let xH := mkVec n one
+  let y0H := mkVec m 0.0
+  let (cpu, cres) ← timeHost p.cpuTrials p.cpuReps y0H (fun _ => Tensor.matVecMul AH xH)
+  let A : Mat m n ← pure (Tensor.ofHost AH)
+  let x : Vec n ← pure (Tensor.ofHost xH)
+  let y0 : Vec m ← pure (Tensor.ofHost y0H)
+  let (gpu, gres) ← timeGpu "gemv wide" p.gpuTrials p.gpuReps y0 (fun _ => Tensor.matVecMul A x)
+    (fun z => inside (fun (t : Vec m) => (Tensor.toHost (X := Float32) t : Float32^[m])) z)
+  checkSums "gemv wide" (sumVec cres) (sumVec gres)
+  report s!"gemv {m}x{n}" (m * n) p.gpuReps cpu gpu 0 (sumVec cres) (sumVec gres)
+
 def benchGemm (m : Nat) (p : Plan) (one : Float) : IO Unit := do
   let AH := householder m
   let ZH := mkMat m one
@@ -411,6 +427,10 @@ def main (args : List String) : IO UInt32 := do
       [(64, ⟨5000, 7, 2000, 7⟩), (1000, ⟨20, 7, 200, 7⟩), (3162, ⟨2, 7, 20, 7⟩)]
       [(64, ⟨50, 3, 20, 3⟩)] do
     benchGemv m p one
+  for (m, n, p) in sel
+      [(1, 10000000, ⟨3, 7, 20, 7⟩), (8, 1000000, ⟨3, 7, 20, 7⟩), (64, 1000000, ⟨1, 5, 20, 7⟩)]
+      [(1, 100000, ⟨20, 3, 20, 3⟩)] do
+    benchGemvWide m n p one
   for (m, p) in sel
       [(256, ⟨1, 5, 50, 7⟩), (1024, ⟨1, 3, 5, 5⟩), (2048, ⟨1, 1, 2, 5⟩)]
       [(256, ⟨1, 1, 5, 3⟩)] do

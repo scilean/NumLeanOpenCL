@@ -66,7 +66,7 @@ section Cases
 
 variable {K KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLType K KCL] [CLScalar K KCL]
   [HasDefaultFlatRepr K (Buffer K)] [HasDefaultFlatRepr KCL (CLBuffer K)] [RingOps K] [Star K]
-  [RingOps KCL] [Star KCL] [CLRingScalar K KCL]
+  [RingOps KCL] [Star KCL] [CLRingScalar K KCL] [CLRoundingSpec K]
 
 /-- The host value of a scalar (1 sync for a pending one). -/
 def hostVal (x : CL K) : IO K := inside OpenCLType.toHost x

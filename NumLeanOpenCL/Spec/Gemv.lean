@@ -5,8 +5,9 @@ public import NumLeanOpenCL.Spec.Reduce
 /-!
 # The GPU specification of `tensorGemv`
 
-`OpenCL.Spec.tensorGemv alpha beta A amap x xmap y ymap hymap` is the logical body of the OpenCL GEMV
-kernels: at every row `i` of `ymap`, `y[ymap i] := alpha * dot i + beta * y[ymap i]`, NumLean's
+`OpenCL.Spec.tensorGemv alpha beta A amap x xmap y ymap hymap` is what the unsplit OpenCL GEMV kernels compute
+(the tests compare against it; the logical body of `CLScalar.tensorGemv` is an admissible value, and wide rows
+are split over work-groups in another order): at every row `i` of `ymap`, `y[ymap i] := alpha * dot i + beta * y[ymap i]`, NumLean's
 `Vector.tensorGemv` with the row dot `dot i` taken in the reduction tree of plan rule 5 restricted to one
 work-group (`treeReduce (gemvLog2Lanes c) 0 c`, `c = cols.numel`):
 

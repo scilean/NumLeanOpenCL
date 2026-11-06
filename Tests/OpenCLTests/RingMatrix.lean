@@ -79,7 +79,7 @@ section Cases
 
 variable {K KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLType K KCL] [CLScalar K KCL]
   [HasDefaultFlatRepr K (Buffer K)] [HasDefaultFlatRepr KCL (CLBuffer K)] [RingOps K] [Star K]
-  [RingOps KCL] [Star KCL] [CLRingScalar K KCL]
+  [RingOps KCL] [Star KCL] [CLRingScalar K KCL] [CLRoundingSpec K]
 
 /-! ### Helpers -/
 
@@ -302,11 +302,15 @@ def gemvCase (ty : GTy K) (tag : String) {an xn yn : Nat} {ra rc : Rank} {rows :
     let (res, d) ← exec mk (fun y => viaGemv (Ks := CLBuffer K) al be AD amap xD xmap y ymap hy)
     traffic s!"{label} {nm}" d
     let got := res.data.toBuffer
-    report s!"{label} {nm}" (← compare ty.toTy s!"{label} {nm}" got expected)
-    if first then
-      first := false
-      let seq := (viaGemv (Ks := Buffer K) alphaBack betaBack AH amap xH xmap yH ymap hy).data
-      OpenCLTests.RingGemv.sanity ty label AH amap xH xmap yH ymap got seq
+    let seq := (viaGemv (Ks := Buffer K) alphaBack betaBack AH amap xH xmap yH ymap hy).data
+    -- a split GEMV (wide rows) does not follow the spec's order: only the sanity bound applies
+    if OpenCLTests.RingGemv.gemvSplitExtra (HTuple.numel rows) (HTuple.numel cols) > 0 then
+      OpenCLTests.RingGemv.sanity ty s!"{label} {nm} (split)" AH amap xH xmap yH ymap got seq
+    else
+      report s!"{label} {nm}" (← compare ty.toTy s!"{label} {nm}" got expected)
+      if first then
+        first := false
+        OpenCLTests.RingGemv.sanity ty label AH amap xH xmap yH ymap got seq
   let f := fun (y : (CL K)^[yn]) => viaGemv (Ks := CLBuffer K) aP bH AD amap xD xmap y ymap hy
   det label mk f (tensorBits ty.toTy)
   if caps then

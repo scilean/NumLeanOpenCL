@@ -5,8 +5,9 @@ public import NumLean
 /-!
 # The fixed reduction tree (plan rule 5)
 
-`treeReduce` is the one Lean definition of the order in which the OpenCL reduction kernels add:
-`tensorSum`, `tensorDot` and the row dots of `tensorGemv` take it as their logical body. It may
+`treeReduce` is the order in which the OpenCL reduction kernels currently add (`tensorSum`, `tensorDot` and
+the unsplit row dots of `tensorGemv`); the tests compare the kernels against it. It is no longer their
+logical body: that is an admissible value (`Data/Ring/Admissible.lean`), so the kernels may change order. It may
 reassociate and permute, but its constants are literals (`reduceLog2Lanes`, `reduceLog2Groups`),
 never queried from the device. A device with smaller work-groups emulates the lanes by loops in the
 same order.

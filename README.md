@@ -62,11 +62,15 @@ The full text with the owner decisions is in `ai/notes/opencl_backend_plan.md`.
    An operation writes into its argument's buffer when that is exclusive (`lean_is_exclusive`) and allocates otherwise.
    Pure-API errors (out of device memory, a failed kernel build) panic with the OpenCL error name.
 5. **Determinism.** Kernels have no floating-point atomics, no dependence on work-group size or scheduling, are compiled with
-   `FP_CONTRACT OFF`, and use no fast-math options. The logical body of every operation is a Lean definition in exactly the
-   order the kernel computes; reductions (`tensorSum`, `tensorDot`, long GEMV rows) use a **fixed tree** (256 lanes × 64
-   groups, then halving; `NumLeanOpenCL.Spec`) whose constants are literals, never queried from the device. Repeated runs
-   give identical bits; agreement with the host is checked and reported (bitwise count, max ulp), within documented
-   tolerances.
+   `FP_CONTRACT OFF`, and use no fast-math options. Every order of operations is a function of the tensor shapes only
+   (never of the device or the work-group size), so repeated runs give identical bits. The elementwise operations and
+   scatter-add have NumLean's generic definitions as logical bodies. The reductions (`tensorSum`, `tensorDot`,
+   `tensorGemv`, `tensorGemm`) promise no order: their logical body is an **admissible value**, what some host kernel
+   satisfying NumLean's rounding laws returns (`Data/Ring/Admissible.lean`), and the backend has the instances
+   `LawfulRoundingTensorRingOps (CLBuffer K) (CL K)` (`Float32`, `Float64`) and `LawfulRoundingComplexTensorRingOps`
+   (`Complex32`, `Complex64`) (`Data/Ring/Rounding.lean`). The kernels choose the order: a fixed tree (256 lanes × 64
+   groups, `NumLeanOpenCL.Spec`) for sums and dots, rows split over work-groups for wide GEMVs, `k` in order for GEMM.
+   Agreement with the host is checked and reported (bitwise count, max ulp), within documented tolerances.
 6. **Embedded generic kernels.** One `.cl` source per kernel family, compiled per scalar type with `-D` macros (`T`, `R`,
    `IS_COMPLEX`; `NUMLEAN_FP64` for `double`, which makes the cache enable `cl_khr_fp64`) and cached per (source, options).
    Scalars are `Float32`, `Complex32`, `Float64` and `Complex64`.
@@ -161,7 +165,7 @@ original is unchanged), `n > 0`; all have 0 syncs, 0 bytes down and 0 scalar tra
 | `RNorm.rnorm x` | 3 | 2 | `sqrt` of the pending dot, in place |
 | `(inner x y) • z + w` / `Axpy.axpy (inner x y) x y` | 4 / 3 | 2 / 2 | the scalar never reaches the host |
 | `(RNorm.rnorm x)⁻¹ • x` | 5 | 2 | normalization on the device |
-| `Tensor.matVecMul`, `vecMatMul`, `matMul` | 2 | 1 | the zero-filled output of NumLean's definition (`fill`) plus the GEMV/GEMM kernel |
+| `Tensor.matVecMul`, `vecMatMul`, `matMul` | 2 | 1 | the zero-filled output of NumLean's definition (`fill`) plus the GEMV/GEMM kernel; a wide GEMV (fewer than 512 rows of at least 4096 columns) splits rows over work-groups: 3 launches, 2 allocations |
 | `Tensor.gather x map` | 1 | 2 | the table is uploaded per call: `8m` bytes up |
 | `Tensor.scatterAdd`, injective destination | 1 | 0 | |
 | `Tensor.scatterAdd`, non-injective destination (row sums, all into one) | 1 | 3 | host-built CSR, `8·(2·ndest + 1 + N)` bytes up; no atomics |
@@ -291,6 +295,7 @@ GEMM sustains about 150 GFLOP/s on the device (tile 16, no register blocking) ag
 | `CLTensor.logSumExp` `n = 10⁶` / `10⁷` | 772 / 26, 1497 / 77 | 53 / 32, 135 / 75 | 84× / 324× |
 | `CLTensor.softmax` `n = 10⁶` / `10⁷` | 935 / 87, 3226 / 722 | 49 / 29, 404 / 178 | 141× / 168× |
 | axpy / dot f64 `n = 10⁷` | — | 783 / 431, 321 / 261 | 7× / 14× |
+| gemv wide `1×10⁷` / `64×10⁶` (rows split over work-groups) | device ≈ 2000 / ≈ 3700 (one work-group per row) | 129 / 122, 597 / 534 | 29× / 40× |
 | gemv f64 `3162²`, gemm f64 `1024³` | — | 228 / 168, 204 GFLOP/s (fp64 rate) | 20×, 470× |
 
 The changes behind these: the layout index split without run-time-indexed private arrays (NVIDIA spilled them to local
@@ -308,11 +313,12 @@ short measurements) are in the plan note, "Settled in Phase 6" (e) and (f).
   as the host CPU does. Hardware deviations are not handled yet. Kernels are built with
   `FP_CONTRACT OFF` and no fast-math options; bitwise comparisons with the host are reported by the
   tests but do not fail. See `ai/notes/opencl_backend_plan.md`, "Settled in Phase 2", (f).
-- **`CLTensor.maxEntry` is NumLean's order; the other reductions are not.** `tensorSum`, `tensorDot`, `inner`, `rnorm` and GEMV rows of 128 or
-  more columns use the fixed tree, so they agree with the host only within the documented tolerances (the Phase 5 sanity
-  bound `2·γ(N+2)·W + (N+2)·2^-126`); the elementwise operations, GEMM, GER, scatter-add and short GEMV rows have NumLean's
-  order and match it bit for bit on the test device. Hence there is no `LawfulTensorRingOps` instance (float sums are not
-  the exact ones); the wrappers have host-image laws (`CLScalar.toHost_*`) instead.
+- **Reductions are specified by NumLean's rounding laws, not by an order.** `tensorSum`, `tensorDot`, `inner`, `rnorm`,
+  `tensorGemv` and `tensorGemm` satisfy `LawfulRoundingTensorRingOps`/`LawfulRoundingComplexTensorRingOps` (bounds valid for
+  every summation order), and nothing more is provable about their values. The current kernels add GEMM terms and short
+  GEMV rows in NumLean's order (bit for bit on the test devices), sums, dots and long rows in other fixed orders (within the
+  bounds). There is no exact `LawfulTensorRingOps` instance (float sums are not the exact ones). `CLTensor.maxEntry` is
+  still exactly `Tensor.maxEntry` (an order-preserving tree).
 - **Scalar types.** `Float32`, `Complex32`, `Float64` and `Complex64` (the last two need `cl_khr_fp64`). The `CLTensor.*` max and
   softmax family is `Float32` only (a `Float64` version needs the binary64 version of `Spec/MaxFloat32.lean`). Data-movement
   kernels work for any `ByteRepr` element.

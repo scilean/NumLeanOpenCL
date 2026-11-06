@@ -48,7 +48,7 @@ section Cases
 
 variable {K KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLType K KCL] [CLScalar K KCL]
   [HasDefaultFlatRepr K (Buffer K)] [HasDefaultFlatRepr KCL (CLBuffer K)] [RingOps K] [Star K]
-  [RingOps KCL] [Star KCL] [CLRingScalar K KCL]
+  [RingOps KCL] [Star KCL] [CLRingScalar K KCL] [CLRoundingSpec K]
 
 /-- The host value of entry `(i, j)` by the fold of the spec. -/
 def specEntry {an bn cn : Nat} {ri rj rk : Rank} {is : Shape ri} {js : Shape rj} {ks : Shape rk}

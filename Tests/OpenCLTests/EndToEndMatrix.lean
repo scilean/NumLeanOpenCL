@@ -6,6 +6,7 @@ import OpenCLTests.RingElementwise
 import OpenCLTests.RingReduce
 import OpenCLTests.TensorTypeKernels
 import OpenCLTests.EndToEnd
+import OpenCLTests.RingGemv
 
 /-!
 # End to end: `matVecMul`, `matMul`, `gather`, `scatterAdd` and slices on `(CL Float32)^[…]`, through NumLean's API
@@ -153,8 +154,12 @@ def colW (A x : Array Float32) (m n : Nat) : Array Float :=
 /-! ### `matVecMul`, `vecMatMul`, `matMul` -/
 
 /-- The zero output of NumLean's `matVecMul`/`vecMatMul`/`matMul` (`Tensor.replicate 0`: a fill launch and an
-allocation) and the one GEMV/GEMM launch. -/
-def gemvCounters (m : Nat) : OpenCL.Counters := if m == 0 then {} else cnt 2 1
+allocation) and the one GEMV/GEMM launch, for `m` rows of `n` terms; a wide GEMV (few long rows) is split over
+work-groups: one more launch and one more allocation (`OpenCLTests.RingGemv.gemvSplitExtra`). -/
+def gemvCounters (m n : Nat) : OpenCL.Counters :=
+  if m == 0 then {} else
+  let x := OpenCLTests.RingGemv.gemvSplitExtra m n
+  cnt (2 + x) (1 + x)
 
 def matVecCase (m n : Nat) : IO Unit := do
   let AH := hostMat m n 0
@@ -162,7 +167,7 @@ def matVecCase (m n : Nat) : IO Unit := do
   let ref := (Tensor.matVecMul AH xH).data.toArray
   let label := s!"matVecMul {m}x{n}"
   let got ← runTensor label (do return (← up AH, ← up xH))
-    (fun (p : Mat m n × Vec n) => Tensor.matVecMul p.1 p.2) (gemvCounters m)
+    (fun (p : Mat m n × Vec n) => Tensor.matVecMul p.1 p.2) (gemvCounters m n)
   if n < OpenCL.Spec.gemvTreeMinCols then exactEq s!"{label} (short rows)" got ref
   else gemvBound label n (rowW AH.data.toArray xH.data.toArray m n) got ref
 
@@ -172,7 +177,7 @@ def vecMatCase (m n : Nat) : IO Unit := do
   let ref := (Tensor.vecMatMul xH AH).data.toArray
   let label := s!"vecMatMul {m}x{n}"
   let got ← runTensor label (do return (← up xH, ← up AH))
-    (fun (p : Vec m × Mat m n) => Tensor.vecMatMul p.1 p.2) (gemvCounters n)
+    (fun (p : Vec m × Mat m n) => Tensor.vecMatMul p.1 p.2) (gemvCounters n m)
   if m < OpenCL.Spec.gemvTreeMinCols then exactEq s!"{label} (short rows)" got ref
   else gemvBound label m (colW AH.data.toArray xH.data.toArray m n) got ref
 
@@ -182,7 +187,7 @@ def matMulCase (m k n : Nat) : IO Unit := do
   let ref := (Tensor.matMul AH BH).data.toArray
   let label := s!"matMul {m}x{k}x{n}"
   let got ← runTensor label (do return (← up AH, ← up BH))
-    (fun (p : Mat m k × Mat k n) => Tensor.matMul p.1 p.2) (gemvCounters (m * n))
+    (fun (p : Mat m k × Mat k n) => Tensor.matMul p.1 p.2) (gemvCounters (m * n) 0)
   ulpEq label 2 got ref
 
 def matrices : IO Unit := do

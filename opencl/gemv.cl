@@ -191,3 +191,67 @@ __kernel void gemv_long(__global const T* A, ulong aoff, __global T* y, ulong yo
         y[yi] = gemv_out(alpha, buf[0], beta, y[yi]);
     }
 }
+
+// Wide rows (few rows, many columns): each row is split into `splits` column slices (chosen on the host from the
+// shape only, `c/numleanopencl_ring.c`), so that enough work-groups run. Stage 1 (`gemv_split_partial`): work-group
+// `g = row·splits + s` sums the columns `j` of slice `s` (`[s·chunk, min((s+1)·chunk, ctotal))`, `chunk =
+// ⌈ctotal / splits⌉`) as `gemv_long` does over a whole row (virtual lane `v` takes `j = start + v, start + v + L, …`
+// from `0`, then the halving tree), into `partials[g]`. Stage 2 (`gemv_split_final`): one work item per row adds
+// the row's partials from `0` in slice order and writes `y(i) = alpha * acc + beta * y(i)`. The order is a function
+// of the shape only (no dependence on the device or the local size). Both kernels take `gemv_long`'s arguments
+// followed by `splits` and `partials`.
+__kernel void gemv_split_partial(__global const T* A, ulong aoff, __global T* y, ulong yoff, ulong rtotal, uint rrank,
+                                 ulong4 rext, ulong4 arstr, ulong4 ystr, __global const T* x, ulong xoff, ulong ctotal,
+                                 uint crank, ulong4 cext, ulong4 acstr, ulong4 xstr, T alpha_val,
+                                 __global const T* alpha_buf, int alpha_on_device, T beta_val,
+                                 __global const T* beta_buf, int beta_on_device, ulong splits,
+                                 __global T* partials) {
+    __local T buf[LANES];
+    uint lid = (uint)get_local_id(0);
+    uint lsz = (uint)get_local_size(0);
+    ulong g = (ulong)get_group_id(0);
+    ulong row = g / splits, s = g - row * splits;
+    ulong chunk = (ctotal + splits - 1) / splits;
+    ulong start = s * chunk;
+    ulong end = start + chunk < ctotal ? start + chunk : ctotal;
+    ulong ai = aoff, yi = yoff;
+    layout_offsets(row, rrank, rext, arstr, ystr, &ai, &yi);
+    for (uint v = lid; v < LANES; v += lsz) {
+        T acc = s_zero();
+        if (crank <= 1) {
+            ulong acs = acstr.s0, xs = xstr.s0;
+            for (ulong j = start + v; j < end; j += LANES) acc = s_add(acc, s_mul(A[ai + j * acs], x[xoff + j * xs]));
+        } else {
+            for (ulong j = start + v; j < end; j += LANES)
+                acc = s_add(acc, gemv_term(A, ai, x, xoff, j, crank, cext, acstr, xstr));
+        }
+        buf[v] = acc;
+    }
+    for (uint h = LANES >> 1; h >= 1; h >>= 1) {
+        barrier(CLK_LOCAL_MEM_FENCE);
+        for (uint v = lid; v < h; v += lsz) {
+            T lo = buf[v];
+            T hi = buf[v + h];
+            buf[v] = s_add(lo, hi);
+        }
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+    if (lid == 0) partials[g] = buf[0];
+}
+
+__kernel void gemv_split_final(__global const T* A, ulong aoff, __global T* y, ulong yoff, ulong rtotal, uint rrank,
+                               ulong4 rext, ulong4 arstr, ulong4 ystr, __global const T* x, ulong xoff, ulong ctotal,
+                               uint crank, ulong4 cext, ulong4 acstr, ulong4 xstr, T alpha_val,
+                               __global const T* alpha_buf, int alpha_on_device, T beta_val,
+                               __global const T* beta_buf, int beta_on_device, ulong splits,
+                               __global const T* partials) {
+    ulong row = (ulong)get_global_id(0);
+    if (row >= rtotal) return;
+    ulong ai = aoff, yi = yoff;
+    layout_offsets(row, rrank, rext, arstr, ystr, &ai, &yi);
+    T acc = s_zero();
+    for (ulong s = 0; s < splits; s++) acc = s_add(acc, partials[row * splits + s]);
+    T alpha = scalar_arg(alpha_val, alpha_buf, alpha_on_device);
+    T beta = scalar_arg(beta_val, beta_buf, beta_on_device);
+    y[yi] = gemv_out(alpha, acc, beta, y[yi]);
+}

@@ -8,18 +8,17 @@ public import NumLeanOpenCL.Spec.Gemv
 
 `CLScalar.tensorGemv alpha beta A amap x xmap y ymap hymap` on `(CL K)^[_]` runs the kernels of
 `opencl/gemv.cl` (`c/numleanopencl_ring.c`): `y[ymap i] := alpha * dot i + beta * y[ymap i]` at every row
-`i`. Its logical body is the GPU specification `OpenCL.Spec.tensorGemv` at `Ks := CLBuffer K`
-(`tensorGemv_eq`): the row dot is the sequential fold for rows of fewer than `gemvTreeMinCols` columns
-(one work item per row, NumLean's order) and the 256-lane tree of one work-group otherwise (one work-group
-per row, independent of the work-group size). The Lean side chooses the kernel with
-`OpenCL.Spec.gemvLog2Lanes`, so the run-time path and the logical body cannot disagree.
+`i`. Its logical body is an admissible value (`Data/Ring/Admissible.lean`): `Tensor.ofHost` of
+`Classical.choose` of "some lawful host kernel's result exists", so the only provable fact is
+`tensorGemv_admissible` and the kernels may use any order of the operations. The current kernels compute
+`OpenCL.Spec.tensorGemv` (the sequential fold for rows of fewer than `gemvTreeMinCols` columns, one work
+item per row; the 256-lane tree of one work-group otherwise), and the tests compare against it.
 
 The layers are those of `Elementwise.lean`: the launcher `tensorGemvRaw`, the safe `tensorGemvBuf` (the
-`data` of the spec) `implemented_by` the descriptor building, and the wrapper rebuilt with
+`data` of the logical value) `implemented_by` the descriptor building, and the wrapper rebuilt with
 `tensorOfBuffer`. The descriptor splits `amap`'s strides into the row and the column part
 (`amap.stride.fst`/`.snd`, as NumLean's `ArrayType.tensorGemvImpl`). `alpha` and `beta` are dual scalars;
 `y` is consumed (in place when exclusive). No row: no OpenCL call; no column: `alpha * 0 + beta * y`.
-`toHost_tensorGemv`: on the host the result is the same spec on the host data.
 -/
 
 public section
@@ -51,13 +50,24 @@ unsafe def tensorGemvRaw {e : @& Nat} [_inst : @& ByteRepr K e] [NeZero e] (_kin
 end Raw
 
 variable {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
-  [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)]
+  [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr K (Buffer K)]
 
 -- As in `Elementwise.lean`, every declaration takes the ring instances explicitly.
 
+/-- The logical value of `tensorGemv`: an admissible host result (`CLRoundingSpec.GemvOK`) on the host data,
+moved to the device. Not run: `tensorGemvBuf` and `tensorGemv` are `implemented_by` the kernel. -/
+noncomputable def tensorGemvSpec {an xn yn : Nat} {ra rc : Rank} {rows : Shape ra} {cols : Shape rc}
+    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)] [CLRoundingSpec K]
+    (alpha beta : CL K) (A : (CL K)^[an]) (amap : Layout (.prod rows cols) h(an))
+    (x : (CL K)^[xn]) (xmap : Layout cols h(xn)) (y : (CL K)^[yn])
+    (ymap : Layout rows h(yn)) (hymap : ymap.Injective) : (CL K)^[yn] :=
+  Tensor.ofHost (Classical.choose (CLRoundingSpec.gemvOK_exists (OpenCLType.toHost alpha)
+    (OpenCLType.toHost beta) (Tensor.toHost (X := K) A) amap (Tensor.toHost (X := K) x) xmap
+    (Tensor.toHost (X := K) y) ymap hymap))
+
 /-- Run-time body of `tensorGemvBuf`: the row and column descriptors and one call of `tensorGemvRaw`. -/
 @[inline] unsafe def tensorGemvBufImpl {an xn yn : Nat} {ra rc : Rank} {rows : Shape ra} {cols : Shape rc}
-    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)]
+    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)] [CLRoundingSpec K]
     (alpha beta : CL K) (A : (CL K)^[an]) (amap : Layout (.prod rows cols) h(an))
     (x : (CL K)^[xn]) (xmap : Layout cols h(xn)) (y : (CL K)^[yn])
     (ymap : Layout rows h(yn)) (_hymap : ymap.Injective) : CLBuffer K :=
@@ -72,14 +82,14 @@ variable {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType
 outer row axes), in place when the storage of `y` is exclusive. -/
 @[implemented_by tensorGemvBufImpl]
 def tensorGemvBuf {an xn yn : Nat} {ra rc : Rank} {rows : Shape ra} {cols : Shape rc}
-    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)]
+    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)] [CLRoundingSpec K]
     (alpha beta : CL K) (A : (CL K)^[an]) (amap : Layout (.prod rows cols) h(an))
     (x : (CL K)^[xn]) (xmap : Layout cols h(xn)) (y : (CL K)^[yn])
     (ymap : Layout rows h(yn)) (hymap : ymap.Injective) : CLBuffer K :=
-  (OpenCL.Spec.tensorGemv alpha beta A amap x xmap y ymap hymap).data
+  (tensorGemvSpec alpha beta A amap x xmap y ymap hymap).data
 
 theorem size_tensorGemvBuf {an xn yn : Nat} {ra rc : Rank} {rows : Shape ra} {cols : Shape rc}
-    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)]
+    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)] [CLRoundingSpec K]
     (alpha beta : CL K) (A : (CL K)^[an]) (amap : Layout (.prod rows cols) h(an))
     (x : (CL K)^[xn]) (xmap : Layout cols h(xn)) (y : (CL K)^[yn])
     (ymap : Layout rows h(yn)) (hymap : ymap.Injective) :
@@ -88,66 +98,35 @@ theorem size_tensorGemvBuf {an xn yn : Nat} {ra rc : Rank} {rows : Shape ra} {co
 
 /-- Run-time body of `tensorGemv`: `tensorGemvBuf` with its size proof. -/
 def tensorGemvImpl {an xn yn : Nat} {ra rc : Rank} {rows : Shape ra} {cols : Shape rc}
-    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)]
+    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)] [CLRoundingSpec K]
     (alpha beta : CL K) (A : (CL K)^[an]) (amap : Layout (.prod rows cols) h(an))
     (x : (CL K)^[xn]) (xmap : Layout cols h(xn)) (y : (CL K)^[yn])
     (ymap : Layout rows h(yn)) (hymap : ymap.Injective) : (CL K)^[yn] :=
   tensorOfBuffer (tensorGemvBuf alpha beta A amap x xmap y ymap hymap)
     (size_tensorGemvBuf alpha beta A amap x xmap y ymap hymap)
 
-/-- `y[ymap i] := alpha * dot i + beta * y[ymap i]` on device tensors, the row dot in the order of
-`OpenCL.Spec.gemvRowDot`. Logically `OpenCL.Spec.tensorGemv` at `Ks := CLBuffer K`; at run time one
-kernel launch (dual `alpha`/`beta`, no sync), in place when `y` is exclusive. -/
+/-- `y[ymap i] := alpha * dot i + beta * y[ymap i]` on device tensors, in an unspecified order: logically
+an admissible value (`tensorGemv_admissible`); at run time one kernel launch (dual `alpha`/`beta`, no sync),
+in place when `y` is exclusive. -/
 @[expose, implemented_by tensorGemvImpl]
 def tensorGemv {an xn yn : Nat} {ra rc : Rank} {rows : Shape ra} {cols : Shape rc}
-    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)]
+    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)] [CLRoundingSpec K]
     (alpha beta : CL K) (A : (CL K)^[an]) (amap : Layout (.prod rows cols) h(an))
     (x : (CL K)^[xn]) (xmap : Layout cols h(xn)) (y : (CL K)^[yn])
     (ymap : Layout rows h(yn)) (hymap : ymap.Injective) : (CL K)^[yn] :=
-  OpenCL.Spec.tensorGemv alpha beta A amap x xmap y ymap hymap
+  tensorGemvSpec alpha beta A amap x xmap y ymap hymap
 
-theorem tensorGemv_eq {an xn yn : Nat} {ra rc : Rank} {rows : Shape ra} {cols : Shape rc}
-    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)]
+/-- `tensorGemv` brought to the host is what some lawful host kernel returns on the host data. -/
+theorem tensorGemv_admissible {an xn yn : Nat} {ra rc : Rank} {rows : Shape ra} {cols : Shape rc}
+    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)] [CLRoundingSpec K]
     (alpha beta : CL K) (A : (CL K)^[an]) (amap : Layout (.prod rows cols) h(an))
     (x : (CL K)^[xn]) (xmap : Layout cols h(xn)) (y : (CL K)^[yn])
     (ymap : Layout rows h(yn)) (hymap : ymap.Injective) :
-    tensorGemv alpha beta A amap x xmap y ymap hymap =
-      OpenCL.Spec.tensorGemv alpha beta A amap x xmap y ymap hymap := rfl
-
-/-- The host value of a row dot is the row dot of the host data. -/
-theorem toHost_gemvRowDot [HasDefaultFlatRepr K (Buffer K)] {an xn : Nat} {ra rc : Rank}
-    {rows : Shape ra} {cols : Shape rc}
-    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)]
-    (A : (CL K)^[an]) (amap : Layout (.prod rows cols) h(an))
-    (x : (CL K)^[xn]) (xmap : Layout cols h(xn)) (i : FinHTuple rows) :
-    (OpenCLType.toHost (OpenCL.Spec.gemvRowDot A amap x xmap i) : K) =
-      OpenCL.Spec.gemvRowDot (Tensor.toHost (X := K) A) amap (Tensor.toHost (X := K) x) xmap i := by
-  unfold OpenCL.Spec.gemvRowDot
-  rw [OpenCL.Spec.map_treeReduce (OpenCLType.toHost : CL K → K)
-    (CLRingScalar.toHost_zero (K := K) (n := e)) (CLRingScalar.toHost_add (K := K) (n := e))]
-  congr 1
-  funext j
-  simp only [Function.comp_apply, CLRingScalar.toHost_mul (K := K) (n := e), atLayout_toHost]
-
-/-- `tensorGemv` on the device, brought to the host, is the same spec on the host data. -/
-theorem toHost_tensorGemv [HasDefaultFlatRepr K (Buffer K)] {an xn yn : Nat} {ra rc : Rank}
-    {rows : Shape ra} {cols : Shape rc}
-    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)]
-    (alpha beta : CL K) (A : (CL K)^[an]) (amap : Layout (.prod rows cols) h(an))
-    (x : (CL K)^[xn]) (xmap : Layout cols h(xn)) (y : (CL K)^[yn])
-    (ymap : Layout rows h(yn)) (hymap : ymap.Injective) :
-    Tensor.toHost (X := K) (tensorGemv alpha beta A amap x xmap y ymap hymap) =
-      OpenCL.Spec.tensorGemv (Ks := Buffer K) (OpenCLType.toHost alpha) (OpenCLType.toHost beta)
-        (Tensor.toHost (X := K) A) amap (Tensor.toHost (X := K) x) xmap (Tensor.toHost (X := K) y) ymap
-        hymap := by
-  apply toHost_eq_of_toVector
-  rw [tensorGemv, OpenCL.Spec.toVector_tensorGemv, OpenCL.Spec.toVector_tensorGemv, toVector_toHost]
-  ext k hk
-  simp only [Vector.getElem_map, Layout.getElem_map _ _ _ hymap]
-  split
-  · simp only [CLRingScalar.toHost_add (K := K) (n := e), CLRingScalar.toHost_mul (K := K) (n := e),
-      toHost_gemvRowDot]
-  · rfl
+    CLRoundingSpec.GemvOK (OpenCLType.toHost alpha) (OpenCLType.toHost beta) (Tensor.toHost (X := K) A) amap
+      (Tensor.toHost (X := K) x) xmap (Tensor.toHost (X := K) y) ymap hymap
+      (Tensor.toHost (X := K) (tensorGemv alpha beta A amap x xmap y ymap hymap)) := by
+  rw [tensorGemv, tensorGemvSpec, Tensor.toHost_ofHost]
+  exact Classical.choose_spec (CLRoundingSpec.gemvOK_exists _ _ _ _ _ _ _ _ _)
 
 end CLScalar
 

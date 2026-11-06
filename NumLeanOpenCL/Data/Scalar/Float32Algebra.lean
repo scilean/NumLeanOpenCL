@@ -216,6 +216,21 @@ instance : ROps CLFloat32 where
   isInf := CLFloat32.isInf
   machinePrec := toDevice 1.1920929e-7
 
+/-- Finiteness is the host value's (no sync in the logic; at run time `isFinite` reads the value). -/
+theorem isFinite_toHost (x : CLFloat32) : ROps.IsFinite x ↔ ROps.IsFinite x.toHost := Iff.rfl
+
+/-- The machine precision is the host type's. -/
+theorem toHost_machinePrec : (ROps.machinePrec : CLFloat32).toHost = (ROps.machinePrec : Float32) := by
+  show (toDevice _).toHost = _
+  rw [toHost_toDevice]
+  rfl
+
+/-- The smallest subnormal is the host type's. -/
+theorem toHost_minSubnormal : (ROps.minSubnormal : CLFloat32).toHost = (ROps.minSubnormal : Float32) := by
+  show (toDevice _).toHost = _
+  rw [toHost_toDevice]
+  rfl
+
 /-- `a * x + y`: two device ops (no fused kernel for scalars). -/
 instance : Axpy CLFloat32 CLFloat32 := Axpy.ofSMulAdd CLFloat32 CLFloat32
 

@@ -1,21 +1,20 @@
 module
 
-public import NumLeanOpenCL.Data.Ring.Basic
+public import NumLeanOpenCL.Data.Ring.Admissible
 
 /-!
 # `tensorGemm` as a tiled local-memory kernel
 
-`CLScalar.tensorGemm alpha beta A amap B bmap C cmap hcmap` on `(CL K)^[_]` runs the kernel
-`gemm_tiled` of `opencl/gemm.cl` (`c/numleanopencl_gemm.c`): `C[cmap (i, j)] := alpha * acc + beta *
-C[cmap (i, j)]`, where `acc` starts at `0` and adds `A[amap (i, k)] * B[bmap (k, j)]` for `k` in index order.
-That is exactly NumLean's `Vector.tensorGemm`, so the logical body is NumLean's generic
-`ArrayType.tensorGemm` at `Ks := CLBuffer K` and no GPU specification is needed
-(`toVector_tensorGemm`). The tiles only stage the operands in local memory: every output still adds its
-terms in increasing `k`, never adding out-of-range tile positions, so the bits do not depend on the tile
-size.
+`CLScalar.tensorGemm alpha beta A amap B bmap C cmap hcmap` on `(CL K)^[_]` runs `gemm_tiled` or the
+register-blocked `gemm_reg` of `opencl/gemm.cl` (`c/numleanopencl_gemm.c`): `C[cmap (i, j)] := alpha * acc +
+beta * C[cmap (i, j)]` with `acc = Σₖ A[amap (i, k)] * B[bmap (k, j)]`. Its logical body is an admissible
+value (`Data/Ring/Admissible.lean`): `Tensor.ofHost` of `Classical.choose` of "some lawful host kernel's
+result exists", so the only provable fact is `tensorGemm_admissible` and the kernels may use any order. The
+current kernels add the terms of each output in increasing `k` (NumLean's `Vector.tensorGemm`), and the
+tests compare bit for bit against it.
 
 The layers are those of `Elementwise.lean`: the launcher `tensorGemmRaw`, the safe `tensorGemmBuf` (the `data`
-of the generic operation) `implemented_by` the descriptor building, and the wrapper rebuilt with
+of the logical value) `implemented_by` the descriptor building, and the wrapper rebuilt with
 `tensorOfBuffer`. The descriptor gives the three axis groups `is`, `js`, `ks` with the strides of each
 operand (`amap.stride.fst`/`.snd` etc., as NumLean's `ArrayType.tensorGemmImpl`); groups that do not
 normalise to one axis are packed in C (data movement only). `alpha`, `beta` are dual scalars; `C` is
@@ -51,13 +50,24 @@ unsafe def tensorGemmRaw {e : @& Nat} [_inst : @& ByteRepr K e] [NeZero e] (_kin
 end Raw
 
 variable {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
-  [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)]
+  [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr K (Buffer K)]
 
 -- As in `Elementwise.lean`, every declaration takes the ring instances explicitly.
 
+/-- The logical value of `tensorGemm`: an admissible host result (`CLRoundingSpec.GemmOK`) on the host data,
+moved to the device. Not run: `tensorGemmBuf` and `tensorGemm` are `implemented_by` the kernel. -/
+noncomputable def tensorGemmSpec {an bn cn : Nat} {ri rj rk : Rank} {is : Shape ri} {js : Shape rj}
+    {ks : Shape rk} [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)] [CLRoundingSpec K]
+    (alpha beta : CL K) (A : (CL K)^[an]) (amap : Layout (.prod is ks) h(an))
+    (B : (CL K)^[bn]) (bmap : Layout (.prod ks js) h(bn))
+    (C : (CL K)^[cn]) (cmap : Layout (.prod is js) h(cn)) (hcmap : cmap.Injective) : (CL K)^[cn] :=
+  Tensor.ofHost (Classical.choose (CLRoundingSpec.gemmOK_exists (OpenCLType.toHost alpha)
+    (OpenCLType.toHost beta) (Tensor.toHost (X := K) A) amap (Tensor.toHost (X := K) B) bmap
+    (Tensor.toHost (X := K) C) cmap hcmap))
+
 /-- Run-time body of `tensorGemmBuf`: the three groups and one call of `tensorGemmRaw`. -/
 @[inline] unsafe def tensorGemmBufImpl {an bn cn : Nat} {ri rj rk : Rank} {is : Shape ri} {js : Shape rj}
-    {ks : Shape rk} [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)]
+    {ks : Shape rk} [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)] [CLRoundingSpec K]
     (alpha beta : CL K) (A : (CL K)^[an]) (amap : Layout (.prod is ks) h(an))
     (B : (CL K)^[bn]) (bmap : Layout (.prod ks js) h(bn))
     (C : (CL K)^[cn]) (cmap : Layout (.prod is js) h(cn)) (_hcmap : cmap.Injective) : CLBuffer K :=
@@ -75,14 +85,14 @@ variable {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType
 operands), in place when the storage of `C` is exclusive. -/
 @[implemented_by tensorGemmBufImpl]
 def tensorGemmBuf {an bn cn : Nat} {ri rj rk : Rank} {is : Shape ri} {js : Shape rj} {ks : Shape rk}
-    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)]
+    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)] [CLRoundingSpec K]
     (alpha beta : CL K) (A : (CL K)^[an]) (amap : Layout (.prod is ks) h(an))
     (B : (CL K)^[bn]) (bmap : Layout (.prod ks js) h(bn))
     (C : (CL K)^[cn]) (cmap : Layout (.prod is js) h(cn)) (hcmap : cmap.Injective) : CLBuffer K :=
-  (ArrayType.tensorGemm alpha beta A amap B bmap C cmap hcmap).data
+  (tensorGemmSpec alpha beta A amap B bmap C cmap hcmap).data
 
 theorem size_tensorGemmBuf {an bn cn : Nat} {ri rj rk : Rank} {is : Shape ri} {js : Shape rj}
-    {ks : Shape rk} [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)]
+    {ks : Shape rk} [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)] [CLRoundingSpec K]
     (alpha beta : CL K) (A : (CL K)^[an]) (amap : Layout (.prod is ks) h(an))
     (B : (CL K)^[bn]) (bmap : Layout (.prod ks js) h(bn))
     (C : (CL K)^[cn]) (cmap : Layout (.prod is js) h(cn)) (hcmap : cmap.Injective) :
@@ -91,7 +101,7 @@ theorem size_tensorGemmBuf {an bn cn : Nat} {ri rj rk : Rank} {is : Shape ri} {j
 
 /-- Run-time body of `tensorGemm`: `tensorGemmBuf` with its size proof. -/
 def tensorGemmImpl {an bn cn : Nat} {ri rj rk : Rank} {is : Shape ri} {js : Shape rj} {ks : Shape rk}
-    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)]
+    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)] [CLRoundingSpec K]
     (alpha beta : CL K) (A : (CL K)^[an]) (amap : Layout (.prod is ks) h(an))
     (B : (CL K)^[bn]) (bmap : Layout (.prod ks js) h(bn))
     (C : (CL K)^[cn]) (cmap : Layout (.prod is js) h(cn)) (hcmap : cmap.Injective) :
@@ -100,27 +110,28 @@ def tensorGemmImpl {an bn cn : Nat} {ri rj rk : Rank} {is : Shape ri} {js : Shap
     (size_tensorGemmBuf alpha beta A amap B bmap C cmap hcmap)
 
 /-- `C[cmap (i, j)] := alpha * ∑ₖ A[amap (i, k)] * B[bmap (k, j)] + beta * C[cmap (i, j)]` on device
-tensors, the sum in index order. Logically NumLean's generic `ArrayType.tensorGemm` at
-`Ks := CLBuffer K`; at run time one launch of the tiled kernel (dual `alpha`/`beta`, no sync), in place when
-`C` is exclusive. -/
+tensors, in an unspecified order: logically an admissible value (`tensorGemm_admissible`); at run time one
+kernel launch (dual `alpha`/`beta`, no sync), in place when `C` is exclusive. -/
 @[expose, implemented_by tensorGemmImpl]
 def tensorGemm {an bn cn : Nat} {ri rj rk : Rank} {is : Shape ri} {js : Shape rj} {ks : Shape rk}
-    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)]
+    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)] [CLRoundingSpec K]
     (alpha beta : CL K) (A : (CL K)^[an]) (amap : Layout (.prod is ks) h(an))
     (B : (CL K)^[bn]) (bmap : Layout (.prod ks js) h(bn))
     (C : (CL K)^[cn]) (cmap : Layout (.prod is js) h(cn)) (hcmap : cmap.Injective) :
     (CL K)^[cn] :=
-  ArrayType.tensorGemm alpha beta A amap B bmap C cmap hcmap
+  tensorGemmSpec alpha beta A amap B bmap C cmap hcmap
 
-/-- The logical body of `tensorGemm` is NumLean's `Vector.tensorGemm` on the specification vectors. -/
-theorem toVector_tensorGemm {an bn cn : Nat} {ri rj rk : Rank} {is : Shape ri} {js : Shape rj}
-    {ks : Shape rk} [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)]
+/-- `tensorGemm` brought to the host is what some lawful host kernel returns on the host data. -/
+theorem tensorGemm_admissible {an bn cn : Nat} {ri rj rk : Rank} {is : Shape ri} {js : Shape rj}
+    {ks : Shape rk} [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)] [CLRoundingSpec K]
     (alpha beta : CL K) (A : (CL K)^[an]) (amap : Layout (.prod is ks) h(an))
     (B : (CL K)^[bn]) (bmap : Layout (.prod ks js) h(bn))
     (C : (CL K)^[cn]) (cmap : Layout (.prod is js) h(cn)) (hcmap : cmap.Injective) :
-    (tensorGemm alpha beta A amap B bmap C cmap hcmap).toVector =
-      Vector.tensorGemm alpha beta A.toVector amap B.toVector bmap C.toVector cmap hcmap :=
-  ArrayType.toVector_tensorGemm alpha beta A amap B bmap C cmap hcmap
+    CLRoundingSpec.GemmOK (OpenCLType.toHost alpha) (OpenCLType.toHost beta) (Tensor.toHost (X := K) A) amap
+      (Tensor.toHost (X := K) B) bmap (Tensor.toHost (X := K) C) cmap hcmap
+      (Tensor.toHost (X := K) (tensorGemm alpha beta A amap B bmap C cmap hcmap)) := by
+  rw [tensorGemm, tensorGemmSpec, Tensor.toHost_ofHost]
+  exact Classical.choose_spec (CLRoundingSpec.gemmOK_exists _ _ _ _ _ _ _ _ _)
 
 end CLScalar
 

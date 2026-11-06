@@ -70,7 +70,7 @@ section Cases
 
 variable {K KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLType K KCL] [CLScalar K KCL]
   [HasDefaultFlatRepr K (Buffer K)] [HasDefaultFlatRepr KCL (CLBuffer K)] [RingOps K] [Star K]
-  [RingOps KCL] [Star KCL] [CLRingScalar K KCL]
+  [RingOps KCL] [Star KCL] [CLRingScalar K KCL] [CLRoundingSpec K]
 
 /-- Bit for bit against the host spec, with the report. -/
 def exact (ty : Ty K) (label : String) (got expected : Buffer K) : IO Unit := do

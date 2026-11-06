@@ -3709,3 +3709,43 @@ dot, gemv and gemm on `(CL Float64)^[…]`. `lake test` passes on the RTX 5070 T
 `Spec/MaxFloat32.lean`'s proofs at binary64 (the IEEE model is generic, the bit lemmas are not), `rops.cl` with `T = double`, and
 the tests' bit patterns. The tolerance bounds of the ring tests could take the unit roundoff from the type (they use `2⁻²⁴`).
 `gemm_reg` is tuned on one NVIDIA GPU; other GPUs fall back to `gemm_tiled` only when it does not build or run.
+
+
+## Phase 8: reductions specified by NumLean's rounding laws, not by an order (2026-11-06) [done]
+
+Owner decision: the order of the floating-point operations need only be fixed for given tensor shapes; it need not be
+NumLean's sequential order, nor one fixed in Lean. Following that, the reductions promise only what NumLean's
+order-agnostic rounding classes state.
+
+### Settled in Phase 8
+
+**(a) Admissible values.** `Data/Ring/Admissible.lean`: `CLRoundingSpec K` gives a predicate `Lawful` on host implementations
+`TensorRingOps (Buffer K) K` (NumLean's `LawfulRoundingTensorRingOps` for `Float32`/`Float64`,
+`LawfulRoundingComplexTensorRingOps` for `Complex32`/`Complex64`) with NumLean's generic kernel lawful
+(`ArrayType.lawfulRounding…`). A value is admissible (`SumOK`, `DotOK`, `GemvOK`, `GemmOK`) when some lawful host kernel
+returns it. The logical bodies of `CLScalar.tensorSum`, `tensorDot`, `tensorGemv`, `tensorGemm` are `toDevice`/`Tensor.ofHost` of
+`Classical.choose` of "an admissible host result exists"; the only facts are `tensorSum_admissible`, …; the kernels stay the
+`implemented_by` targets. (A subtype-returning `opaque` would need `lcProof`/`unsafeCast` in the implementation, which the audit
+forbids; `implemented_by` accepts the `Classical.choose` body, and `Classical.choice` is an allowed axiom.) The definitions are
+`@[expose]` so that other modules can unfold the predicates.
+
+**(b) The instances.** `Data/Ring/Rounding.lean`: `ToReal` on `CLFloat32`/`CLFloat64` (the host value's), the transfer theorems
+`CLScalar.lawfulRoundingTensorRingOps` / `lawfulRoundingComplexTensorRingOps` (one proof for every real / complex `K`, from the
+agreement of `toReal`/`toComplex`, `IsFinite`, `unitRoundoff`, `underflowBound` with the host type), and the four instances. The
+reduction fields come from admissibility, the elementwise fields from NumLean's generic proof through the refinement lemmas
+`toHost_tensorScal`, …. Removed: the exact host-image laws of the reductions (`toHost_tensorSum`, `toHost_tensorDot`,
+`toHost_tensorGemv`, `toHost_gemvRowDot`, `toHost_tensorGemm`, `toVector_tensorGemm`, `tensorSum_eq`, …). Kept: the facts about
+`OpenCL.Spec` (the order the unsplit kernels use, which the tests compare against) and `Vector.map_tensorGemm`. The audit now also
+checks the `CLFloat64`/`CLComplex64` models (missed in Phase 7).
+
+**(c) Wide GEMV.** `gemv_split_partial` / `gemv_split_final` (`opencl/gemv.cl`): with fewer than 512 rows of long columns, each
+row is split into `splits = min(256, ⌈512 / rows⌉, cols / 2048)` slices (`gemv_splits`, a function of the shape only), one
+work-group per (row, slice) with `gemv_long`'s lane tree, then one work item per row adds its partials in slice order and applies
+`alpha`/`beta`. 2 launches and 1 allocation (the partials) instead of 1 launch. Measured (RTX 5070 Ti, device): `1 × 10⁷` 1979 →
+122 µs, `64 × 10⁶` ≈ 3700 → 534 µs; more work-groups did not help (the slow sequential final stage grows, the partial stage is at
+the memory limit counting the reused `x`). Tests: `OpenCLTests.RingGemv.gemvSplits` mirrors the rule; split cases are checked by
+the rounding sanity bound and the exact counters (+1 launch, +1 allocation), unsplit ones against `OpenCL.Spec.tensorGemv` as before.
+
+**Left for later.** The exact "some reassociation" class in NumLean (it would imply the rounding classes, and `Lawful` would become
+it); `CLTensor.maxEntry` with a coalesced tree (its exactness theorem would become a spec of the same kind); split-K GEMM for small
+outputs with a long `k`.

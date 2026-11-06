@@ -62,7 +62,19 @@ section Cases
 
 variable {K KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLType K KCL] [CLScalar K KCL]
   [HasDefaultFlatRepr K (Buffer K)] [HasDefaultFlatRepr KCL (CLBuffer K)] [RingOps K] [Star K]
-  [RingOps KCL] [Star KCL] [CLRingScalar K KCL]
+  [RingOps KCL] [Star KCL] [CLRingScalar K KCL] [CLRoundingSpec K]
+
+/-- The column slices per row that `c/numleanopencl_ring.c` (`gemv_splits`) uses for a GEMV of `rows × cols`
+(a function of the shape only): above 1, the rows are split over several work-groups and combined in a second
+launch (1 more launch and 1 allocation, the partials), in an order other than `OpenCL.Spec.tensorGemv`'s. -/
+def gemvSplits (rows cols : Nat) : Nat :=
+  if cols < OpenCL.Spec.gemvTreeMinCols || rows == 0 || rows ≥ 512 then 1 else
+  let s := min 256 ((512 + rows - 1) / rows)
+  let s := min s (cols / 2048)
+  if s > 1 then s else 1
+
+/-- The extra launch and allocation of a split GEMV. -/
+def gemvSplitExtra (rows cols : Nat) : Nat := if gemvSplits rows cols > 1 then 1 else 0
 
 /-- The sanity check against NumLean's sequential GEMV (see the module docstring). -/
 def sanity (ty : GTy K) (label : String) {an xn yn : Nat} {ra rc : Rank} {rows : Shape ra}
@@ -125,6 +137,13 @@ def gemvCase (ty : GTy K) (tag : String) {an xn yn : Nat} {ra rc : Rank} {rows :
     (OpenCL.Spec.tensorGemv (Ks := Buffer K) alphaBack betaBack ABack amap xBack xmap yBack ymap hymap).data
   let empty := launches == 0
   let alloc := if empty then 0 else 1
+  -- a split GEMV (wide rows): one more launch and the partials; its order is not the spec's, so it is
+  -- checked by the sanity bound only
+  let extra := if empty then 0 else gemvSplitExtra (HTuple.numel rows) (HTuple.numel cols)
+  let launches := launches + extra
+  let extraAllocs := extraAllocs + extra
+  let cmp (l : String) (got : Buffer K) : IO (Nat × Nat) :=
+    if extra > 0 then pure (0, 0) else compare ty.toTy l got expected
   let run (alpha beta : CL K) (A : (CL K)^[an]) (y : (CL K)^[yn]) : (CL K)^[yn] :=
     CLScalar.tensorGemv alpha beta A amap xD xmap y ymap hymap
   -- exclusive `y`, all four combinations of host and pending scalars
@@ -139,7 +158,7 @@ def gemvCase (ty : GTy K) (tag : String) {an xn yn : Nat} {ra rc : Rank} {rows :
     check (d == { kernelLaunches := launches, allocations := extraAllocs })
       s!"{label} {sName}: exclusive counters {repr d}"
     let got := res.data.toBuffer
-    report s!"{label} {sName}" (← compare ty.toTy s!"{label} {sName}" got expected)
+    report s!"{label} {sName}" (← cmp s!"{label} {sName}" got)
     if first.isNone then first := some got
   let some got := first | check false s!"{label}: no result"
   -- NumLean's sequential reference
@@ -150,7 +169,7 @@ def gemvCase (ty : GTy K) (tag : String) {an xn yn : Nat} {ra rc : Rank} {rows :
   let yS : (CL K)^[yn] ← inside Tensor.ofHost yH
   let (res, d) ← OpenCL.withCounters (inside (fun (y : (CL K)^[yn]) => run aP bP AD y) yS)
   check (d == { kernelLaunches := launches, allocations := alloc + extraAllocs }) s!"{label}: shared counters {repr d}"
-  discard <| compare ty.toTy s!"{label} shared" res.data.toBuffer expected
+  discard <| cmp s!"{label} shared" res.data.toBuffer
   check (allBits ty.toTy yS.data.toBuffer == allBits ty.toTy yH.data) s!"{label}: shared original changed"
   -- host-view `y`
   let yV : (CL K)^[yn] ← hostViewTensor yH
@@ -158,7 +177,7 @@ def gemvCase (ty : GTy K) (tag : String) {an xn yn : Nat} {ra rc : Rank} {rows :
   let upY := if empty then 0 else yn * e
   let expY : OpenCL.Counters := { kernelLaunches := launches, allocations := alloc + extraAllocs, bytesUp := upY }
   check (d == expY) s!"{label}: host-view y counters {repr d}"
-  discard <| compare ty.toTy s!"{label} host-view y" res.data.toBuffer expected
+  discard <| cmp s!"{label} host-view y" res.data.toBuffer
   -- host-view `A`, exclusive `y`
   let AV : (CL K)^[an] ← hostViewTensor AH
   let y : (CL K)^[yn] ← inside Tensor.ofHost yH
@@ -169,7 +188,7 @@ def gemvCase (ty : GTy K) (tag : String) {an xn yn : Nat} {ra rc : Rank} {rows :
   let upA := if empty then 0 else an * e
   let expA : OpenCL.Counters := { kernelLaunches := launches, allocations := alloc + extraAllocs, bytesUp := upA }
   check (d == expA) s!"{label}: host-view A counters {repr d}"
-  discard <| compare ty.toTy s!"{label} host-view A" res.data.toBuffer expected
+  discard <| cmp s!"{label} host-view A" res.data.toBuffer
   -- determinism: 10 runs, and the local-size caps
   let bits0 := allBits ty.toTy got
   let fresh : IO (Array UInt64) := do

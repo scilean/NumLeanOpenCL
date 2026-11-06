@@ -125,14 +125,14 @@ def clBufferTarget : Target :=
 
 /-- Device scalar modules: instances and host-data definitions through `toHost` are allowed. -/
 def scalarTarget : Target :=
-  { modPrefix := `NumLeanOpenCL.Data.Scalar, structs := [`NumLean.CLFloat32, `NumLean.CLComplex32],
+  { modPrefix := `NumLeanOpenCL.Data.Scalar, structs := [`NumLean.CLFloat32, `NumLean.CLComplex32, `NumLean.CLFloat64, `NumLean.CLComplex64],
     strict := false, minConstants := 30 }
 
 /-- Tensor storage modules (`ArrayType (CLBuffer K) (CL K)`, `CLScalar`): instances are allowed;
 the runnable definitions (`CLScalar.ofFn`, `ofFnBlocks`) are `@[implemented_by]` loops of externs. -/
 def tensorTarget : Target :=
   { modPrefix := `NumLeanOpenCL.Data.Tensor,
-    structs := [`NumLean.CLBuffer, `NumLean.CLFloat32, `NumLean.CLComplex32], strict := false,
+    structs := [`NumLean.CLBuffer, `NumLean.CLFloat32, `NumLean.CLComplex32, `NumLean.CLFloat64, `NumLean.CLComplex64], strict := false,
     minConstants := 40 }
 
 /-- Ring-kernel modules (`CLRingScalar`, `CLScalar.tensorScal`, …): as `tensorTarget`, the runnable
@@ -141,7 +141,7 @@ depend on `lcProof`, which is not one of the three allowed foundations, so the f
 them). -/
 def ringTarget : Target :=
   { modPrefix := `NumLeanOpenCL.Data.Ring,
-    structs := [`NumLean.CLBuffer, `NumLean.CLFloat32, `NumLean.CLComplex32], strict := false,
+    structs := [`NumLean.CLBuffer, `NumLean.CLFloat32, `NumLean.CLComplex32, `NumLean.CLFloat64, `NumLean.CLComplex64], strict := false,
     minConstants := 20 }
 
 /-- The reduction-tree specification: pure definitions and laws, no structures. -/
@@ -162,7 +162,7 @@ run_cmd audit specTarget
 `@[implemented_by]` bodies that call the externs. -/
 def clTensorTarget : Target :=
   { modPrefix := `NumLeanOpenCL.Data.CLTensor,
-    structs := [`NumLean.CLBuffer, `NumLean.CLFloat32, `NumLean.CLComplex32], strict := false,
+    structs := [`NumLean.CLBuffer, `NumLean.CLFloat32, `NumLean.CLComplex32, `NumLean.CLFloat64, `NumLean.CLComplex64], strict := false,
     minConstants := 5 }
 
 run_cmd audit clTensorTarget

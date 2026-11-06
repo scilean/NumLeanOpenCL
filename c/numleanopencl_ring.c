@@ -569,6 +569,22 @@ static cl_int gemv_pack(numleanopencl_layout* R, numleanopencl_layout* C, size_t
 //   (2 allocations and the launches of `copy_layout`). More than `MAX_RANK` row axes: one launch per index
 //   of the outer row axes.
 // * `alpha`, `beta` by `numleanopencl_scalar_set_args` (host: by value, pending: their `cl_mem`, no sync).
+// The column slices per row of a wide GEMV (`gemv_split_partial`): enough work-groups for a GPU (about
+// GEMV_SPLIT_GROUPS over all rows) while every slice keeps at least GEMV_SPLIT_MIN_COLS columns, at most
+// GEMV_SPLIT_MAX. A function of the shape only, so the order of the additions is the same on every device.
+// 1 (no split) for rows that already give enough work-groups or are too short.
+#define GEMV_SPLIT_GROUPS 512
+#define GEMV_SPLIT_MIN_COLS 2048
+#define GEMV_SPLIT_MAX 256
+static size_t gemv_splits(size_t rows, size_t cols) {
+    if (rows == 0 || rows >= GEMV_SPLIT_GROUPS) return 1;
+    size_t s = (GEMV_SPLIT_GROUPS + rows - 1) / rows;
+    if (s > GEMV_SPLIT_MAX) s = GEMV_SPLIT_MAX;
+    size_t bycols = cols / GEMV_SPLIT_MIN_COLS;
+    if (s > bycols) s = bycols;
+    return s > 1 ? s : 1;
+}
+
 LEAN_EXPORT lean_obj_res numleanopencl_ring_gemv(b_lean_obj_arg n, b_lean_obj_arg inst, uint32_t kind, uint32_t lgl,
                                                  b_lean_obj_arg alpha, b_lean_obj_arg beta, b_lean_obj_arg a,
                                                  b_lean_obj_arg x, lean_obj_arg y, b_lean_obj_arg row_extents,
@@ -600,10 +616,20 @@ LEAN_EXPORT lean_obj_res numleanopencl_ring_gemv(b_lean_obj_arg n, b_lean_obj_ar
             lean_internal_panic("NumLeanOpenCL: tensorGemv: A or x layout out of bounds");
     }
     if (!numleanopencl_ensure_init()) return numleanopencl_panic_init(y);
+    // Wide rows: split each row into `splits` column slices (a function of the shape only), so that about
+    // GEMV_SPLIT_GROUPS work-groups run; one launch over all rows (no outer row axes).
+    size_t router0 = R.rank > NUMLEANOPENCL_MAX_RANK ? R.rank - NUMLEANOPENCL_MAX_RANK : 0;
+    size_t splits = lgl != 0 && router0 == 0 ? gemv_splits(R.total, C.total) : 1;
     // Build every program before allocating anything.
     char err[4096];
-    numleanopencl_kernel* k = numleanopencl_get_kernel("gemv", opts, lgl == 0 ? "gemv_short" : "gemv_long", err, sizeof err);
+    numleanopencl_kernel* k = numleanopencl_get_kernel(
+        "gemv", opts, lgl == 0 ? "gemv_short" : splits > 1 ? "gemv_split_partial" : "gemv_long", err, sizeof err);
     if (!k) return numleanopencl_panic_msg(y, err);
+    numleanopencl_kernel* kfin = NULL;
+    if (splits > 1) {
+        kfin = numleanopencl_get_kernel("gemv", opts, "gemv_split_final", err, sizeof err);
+        if (!kfin) return numleanopencl_panic_msg(y, err);
+    }
     int pack = C.rank > NUMLEANOPENCL_MAX_RANK;
     if (pack) {
         char lopts[64];
@@ -628,6 +654,11 @@ LEAN_EXPORT lean_obj_res numleanopencl_ring_gemv(b_lean_obj_arg n, b_lean_obj_ar
         what = "copy_layout kernel";
         amem = pa;
         xmem = px;
+    }
+    cl_mem partials = NULL;
+    if (e == CL_SUCCESS && splits > 1) {
+        partials = numleanopencl_alloc(R.total * splits * eb, CL_MEM_READ_WRITE, NULL, &e);
+        what = "clCreateBuffer";
     }
     if (e == CL_SUCCESS) {
         // `(A, aoff, y, yoff, rtotal, rrank, rext, arstr, ystr, x, xoff, ctotal, crank, cext, acstr, xstr,
@@ -664,7 +695,7 @@ LEAN_EXPORT lean_obj_res numleanopencl_ring_gemv(b_lean_obj_arg n, b_lean_obj_ar
             }
         } else {
             local = numleanopencl_local_size(k, (size_t)1 << NUMLEANOPENCL_REDUCE_LOG2_LANES);
-            global = (size_t)rinner * local;
+            global = (size_t)rinner * splits * local;
             plocal = &local;
         }
         size_t idx[NUMLEANOPENCL_LAYOUT_AXES] = {0};
@@ -682,6 +713,27 @@ LEAN_EXPORT lean_obj_res numleanopencl_ring_gemv(b_lean_obj_arg n, b_lean_obj_ar
                 alpha_args[0],          alpha_args[1],            alpha_args[2],          beta_args[0],
                 beta_args[1],           beta_args[2],
             };
+            if (splits > 1) {
+                // stage 1 into the partials, stage 2 one work item per row
+                cl_ulong sp = splits;
+                numleanopencl_arg args2[24];
+                for (int q = 0; q < 22; q++) args2[q] = args[q];
+                args2[22] = (numleanopencl_arg){sizeof sp, &sp};
+                args2[23] = (numleanopencl_arg){sizeof partials, &partials};
+                e = numleanopencl_launch(k, 24, args2, 1, &global, plocal);
+                what = "gemv_split_partial kernel";
+                if (e != CL_SUCCESS) break;
+                size_t gfin = (size_t)rinner, lfin;
+                size_t* plfin = NULL;
+                if (numleanopencl_local_size_cap() > 0) {
+                    lfin = numleanopencl_local_size(kfin, numleanopencl_local_size_cap());
+                    gfin = (gfin + lfin - 1) / lfin * lfin;
+                    plfin = &lfin;
+                }
+                e = numleanopencl_launch(kfin, 24, args2, 1, &gfin, plfin);
+                what = "gemv_split_final kernel";
+                break;  // splits > 1 only without outer row axes: one pass
+            }
             e = numleanopencl_launch(k, 22, args, 1, &global, plocal);
             what = lgl == 0 ? "gemv_short kernel" : "gemv_long kernel";
             if (e != CL_SUCCESS) break;
@@ -691,6 +743,7 @@ LEAN_EXPORT lean_obj_res numleanopencl_ring_gemv(b_lean_obj_arg n, b_lean_obj_ar
         }
     }
     // Temporaries are released after the enqueue (safe with pending commands).
+    if (partials) numleanopencl_release_mem(partials);
     if (pa) numleanopencl_release_mem(pa);
     if (px) numleanopencl_release_mem(px);
     if (got_a) numleanopencl_view_release(&va);

@@ -132,9 +132,13 @@ cannot be used on `CLBuffer`.
 proved equal to the sum over an `AddCommMonoid` (`treeReduce_eq_sum`).
 
 **NumLean side.** `LawfulRoundingTensorRingOps` and `LawfulRoundingComplexTensorRingOps`
-(`NumLean/Interfaces/Rounding/`) state a-priori bounds valid for every summation order, which the tree meets. That
-closes the gap for code stated with rounding bounds. This backend has no such instance yet; that is work here, not
-in NumLean.
+(`NumLean/Interfaces/Rounding/`) state a-priori bounds valid for every summation order. **Done here:** the backend has
+both instances (`Data/Ring/Rounding.lean`), with the reductions' logical bodies as admissible values (any order;
+`Data/Ring/Admissible.lean`). Generic code stated with rounding bounds runs on `CLBuffer`.
+
+**Suggested API (later).** A NumLean class stating that a reduction's result is *some* reassociation of its terms
+(every permutation and parenthesization, zero padding allowed), with a generic proof that it implies the rounding
+classes. Backends would prove only membership in that set; the device's `CLRoundingSpec.Lawful` would become it.
 
 ## The class methods do not elaborate at a concrete storage without binders
 

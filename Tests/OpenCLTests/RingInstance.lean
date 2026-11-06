@@ -63,6 +63,17 @@ run_cmd liftTermElabM do
 #synth NumLean.TensorScatterAddOps (NumLean.CLBuffer NumLean.Complex32) NumLean.CLComplex32
 #synth NumLean.TensorRingOps (NumLean.Buffer Float32) Float32
 
+-- NumLean's rounding laws hold on device tensors (any summation order: `Data/Ring/Rounding.lean`)
+#synth NumLean.LawfulRoundingTensorRingOps (NumLean.CLBuffer Float32) NumLean.CLFloat32
+#synth NumLean.LawfulRoundingTensorRingOps (NumLean.CLBuffer NumLean.Float64) NumLean.CLFloat64
+#synth NumLean.LawfulRoundingComplexTensorRingOps (NumLean.CLBuffer NumLean.Complex32) NumLean.CLComplex32
+#synth NumLean.LawfulRoundingComplexTensorRingOps (NumLean.CLBuffer NumLean.Complex64) NumLean.CLComplex64
+
+open NumLean in
+/-- NumLean's generic dot-product bound, used at device vectors. -/
+example {N : Nat} (xs ys : (CL Float32)^[N]) :=
+  LawfulRoundingTensorRingOps.tensorDot_id_error_le (Ks := CLBuffer Float32) xs ys
+
 namespace OpenCLTests.RingInstance
 
 open NumLean Tensor Interfaces.Algebra
@@ -143,7 +154,7 @@ section Cases
 
 variable {K KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLType K KCL] [CLScalar K KCL]
   [HasDefaultFlatRepr K (Buffer K)] [HasDefaultFlatRepr KCL (CLBuffer K)] [RingOps K] [Star K]
-  [RingOps KCL] [Star KCL] [CLRingScalar K KCL]
+  [RingOps KCL] [Star KCL] [CLRingScalar K KCL] [CLRoundingSpec K]
 
 /-- Runs `viaClass` and `viaWrapper` on fresh operands made by `mk` (consumed, so exclusive): the bits
 of the results must be equal and both runs must have the counters `want`. -/
