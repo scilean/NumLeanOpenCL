@@ -54,7 +54,7 @@ public section
 
 namespace NumLean
 
-namespace CLTensor
+namespace CLTensor.F32
 
 open Tensor
 
@@ -226,7 +226,7 @@ theorem toHost_softmax {n : Nat} (x : (CL Float32)^[n + 1]) :
   rw [CLFloat32.toHost_exp, CLFloat32.toHost_sub, hm, hs, Tensor.getElem_toHost]
   rfl
 
-end CLTensor
+end CLTensor.F32
 
 end NumLean
 

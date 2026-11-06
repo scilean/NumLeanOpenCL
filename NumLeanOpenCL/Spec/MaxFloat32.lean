@@ -246,6 +246,13 @@ theorem rmax_negInf_left (a : CLFloat32) : ROps.max negInf a = a :=
 theorem rmax_negInf_right (a : CLFloat32) : ROps.max a negInf = a :=
   CLFloat32.ext (by rw [rmax_toHost, negInf_toHost, Float32.rmax_negInf_right])
 
+/-- The tree the max kernel evaluates, with any number of groups, is the logical body `maxTree` (bit for bit:
+`ROps.max` on `CLFloat32` is associative with identity `-∞`). -/
+theorem maxTreeAt_eq_maxTree (lgG N : Nat) (f : Fin N → CLFloat32) :
+    maxTreeAt (fun a b : CLFloat32 => ROps.max a b) negInf lgG N f =
+      maxTree (fun a b : CLFloat32 => ROps.max a b) negInf N f :=
+  Spec.maxTreeAt_eq_maxTree rmax_assoc rmax_negInf_left rmax_negInf_right lgG N f
+
 end CLFloat32
 
 /-! ### The tree max is `Tensor.maxEntry` -/

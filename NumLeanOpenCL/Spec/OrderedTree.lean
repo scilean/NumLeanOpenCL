@@ -81,6 +81,13 @@ def maxLog2Groups : Nat := 6
 def maxTree (N : Nat) (f : Fin N → K) : K :=
   orderedTree op e maxLog2Lanes maxLog2Groups N f
 
+/-- The tree the max kernel evaluates (`opencl/rops.cl`): stage 1 with `2 ^ lgG` groups, `lgG` chosen by the host
+from `N` (`c/numleanopencl_rops.c`), then the order-preserving tree of one group of `2 ^ maxLog2Lanes` lanes over
+the group values. For an associative `op` with identity `e` it is the sequential fold whatever `lgG` is
+(`maxTreeAt_eq_foldl`), so it equals `maxTree`. -/
+def maxTreeAt (lgG N : Nat) (f : Fin N → K) : K :=
+  orderedTree op e maxLog2Lanes 0 (2 ^ lgG) (orderedGroup op e maxLog2Lanes lgG N f)
+
 end Tree
 
 section Laws
@@ -287,6 +294,21 @@ theorem maxTree_eq_foldl (hassoc : ∀ a b c, op (op a b) c = op a (op b c))
     (hleft : ∀ a, op e a = a) (hright : ∀ a, op a e = a) (N : Nat) (f : Fin N → K) :
     maxTree op e N f = Fin.foldl N (fun acc i => op acc (f i)) e :=
   orderedTree_eq_foldl hassoc hleft hright _ _ N f
+
+/-- The kernel's two-level tree is the sequential fold, for every number of groups. -/
+theorem maxTreeAt_eq_foldl (hassoc : ∀ a b c, op (op a b) c = op a (op b c))
+    (hleft : ∀ a, op e a = a) (hright : ∀ a, op a e = a) (lgG N : Nat) (f : Fin N → K) :
+    maxTreeAt op e lgG N f = Fin.foldl N (fun acc i => op acc (f i)) e := by
+  unfold maxTreeAt
+  rw [orderedTree_eq_foldl hassoc hleft hright, ← orderedTree_eq_foldl hassoc hleft hright maxLog2Lanes lgG N f,
+    orderedTree_def, pairTree_eq_foldl hassoc hleft hright]
+  exact fin_foldl_eq_foldl_ofFn _ _ op e
+
+/-- The kernel's tree equals the logical body `maxTree`, for every number of groups. -/
+theorem maxTreeAt_eq_maxTree (hassoc : ∀ a b c, op (op a b) c = op a (op b c))
+    (hleft : ∀ a, op e a = a) (hright : ∀ a, op a e = a) (lgG N : Nat) (f : Fin N → K) :
+    maxTreeAt op e lgG N f = maxTree op e N f := by
+  rw [maxTreeAt_eq_foldl hassoc hleft hright, maxTree_eq_foldl hassoc hleft hright]
 
 end Fold
 

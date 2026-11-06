@@ -109,10 +109,13 @@ All names are in namespace `NumLean` (the runtime in `NumLean.OpenCL`).
   `inner (CL Float32) x y`, `RNorm.rnorm x`, `Tensor.matVecMul A x`, `Tensor.vecMatMul x A`, `Tensor.matMul A B`,
   `Tensor.gather x map`, `Tensor.scatterAdd`, `Tensor.View.scatterAdd`, slices `x[2:7]&`, `A[1:5, 2:7]&`, `A[:, 3]&`,
   `A[2, :]&` with `InjectiveView.set`/`fill`, `reshape`, `reindex`. The scalar `a` may be a host scalar or a pending one.
-- **The max and softmax family, as backend functions** (namespace `NumLean.CLTensor`, on `(CL Float32)^[n + 1]`), a constant
-  number of kernels with 0 syncs, 0 bytes up and 0 bytes down:
+- **The max and softmax family, as backend functions** (namespace `NumLean.CLTensor`, on `(CL Float32)^[n + 1]` and
+  `(CL Float64)^[n + 1]`; the per-type definitions and host-image theorems are `CLTensor.F32.*` / `CLTensor.F64.*`, picked by
+  the class `CLRealTensorOps`), a constant number of kernels with 0 syncs, 0 bytes up and 0 bytes down:
   - `CLTensor.maxEntry x : CL Float32` (2 launches, 2 allocations): **equal to `Tensor.maxEntry x` bit for bit**, NaN payloads
-    and signed zeros included (`maxEntry_eq`, `Spec.tensorMax_eq_maxEntry_cl`: the order-preserving tree equals the sequential fold).
+    and signed zeros included (`maxEntry_eq`, `Spec.tensorMax_eq_maxEntry_cl`: the order-preserving tree equals the sequential fold). The kernel picks the
+    number of work-groups from the length (more for longer vectors, about 800 GB/s at 10⁸ elements on an RTX 5070 Ti), every
+    choice being the same tree up to associativity (`Spec.maxTreeAt_eq_maxTree`), so the bits do not change.
   - `CLTensor.sumExpSub x m` (`Σ exp (x[i] - m)`, `m` host or pending; 2 launches, 2 allocations),
     `CLTensor.logSumExp x` (`m + log (sumExpSub x m)`, `m = maxEntry x`; 6 launches, 4 allocations) and `CLTensor.softmax x`
     (`exp (x[i] - m) / s`; 5 launches, 4 allocations for an exclusive `x`, 5 for a shared one): a tree sum and the device

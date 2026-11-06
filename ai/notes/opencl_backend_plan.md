@@ -3749,3 +3749,23 @@ the rounding sanity bound and the exact counters (+1 launch, +1 allocation), uns
 **Left for later.** The exact "some reassociation" class in NumLean (it would imply the rounding classes, and `Lawful` would become
 it); `CLTensor.maxEntry` with a coalesced tree (its exactness theorem would become a spec of the same kind); split-K GEMM for small
 outputs with a long `k`.
+
+## Phase 9: owner's list of 2026-11-06 (max tree, Float64 softmax family, lookup tables, split-K, FMA, transfer overlap)
+
+### Settled in Phase 9
+
+**(a) A faster exact max.** `ROps.max` is associative with identity `-∞` (proved), so every *order-preserving* tree (contiguous
+chunks combined left to right) is the sequential fold. The max kernel now picks its group count from the length (a power of two,
+64 to 16384, about 16 elements per lane, `rmax_groups`), and stage 2 folds the partials in contiguous runs before the pair tree;
+`OpenCL.Spec.maxTreeAt` is that tree and `maxTreeAt_eq_maxTree` (`CLFloat32`, `CLFloat64`) shows it equals the logical body for
+every group count. Bits unchanged (`CLTensorMax`: 77 cases under the caps). RTX 5070 Ti, stage 1 at 10⁸ elements: 409 → 843 GB/s
+(16384 groups); at 10⁷ (L2): 1414 → ~2000 GB/s. A staged variant (coalesced loads through local memory, same 64 groups) was
+slower (2.0 ms vs 1.0 ms at 10⁸): occupancy, not coalescing, was the limit.
+
+**(b) The family on `Float64`.** `Spec/MaxFloat64.lean` (the `binary64` proofs: associativity and identity of `ROps.max`, the
+only bit pattern of `-∞`; the precision-independent lemmas are reused), `CLTensor/MaxEntry64.lean`, `SoftMax64.lean` (generated from
+the `Float32` files), `rops.cl`/`numleanopencl_rops.c` dispatch on the element size. The per-type definitions are `CLTensor.F32.*`
+and `CLTensor.F64.*`; `CLTensor.maxEntry`, `sumExpSub`, `logSumExp`, `softmax`, `maxEntry_eq` are the class `CLRealTensorOps KCL`
+(`CLTensor/Real.lean`), chosen by the device type (`maxEntry_float32 : maxEntry x = F32.maxEntry x := rfl`, …). NumLean defines
+these functions only over real scalars, so there are no complex versions. Test group `CLTensor64`: max bit for bit against
+`Tensor.maxEntry` (random, signed zeros, ±∞, NaN; caps), `logSumExp`/`softmax` within `1e-12` of NumLean's host versions.

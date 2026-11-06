@@ -3,10 +3,12 @@
 // (`NumLeanOpenCL/Data/CLTensor/SoftMax.lean`), the strided lane/halving tree of `reduce.cl`, each in two
 // launches; and the element-wise `CLTensor.softmax` (`rsoftmax`), one launch.
 //
-// Build options (all required): -D T=float -D R=float -D IS_COMPLEX=0. The source stays generic in the
+// Build options (all required): -D T=float -D R=float -D IS_COMPLEX=0, or the same with `double` and NUMLEAN_FP64
+// (`Float64`). The source stays generic in the
 // real scalar `T`; complex scalars have no `ROps` and are rejected.
 //
-// The tree (`orderedTree`), with `L = 2^LOG2_LANES` lanes per group, `G = 2^LOG2_GROUPS` groups, `P = L·G`
+// The tree (`maxTreeAt` in `Spec/OrderedTree.lean`), with `L = 2^LOG2_LANES` lanes per group and `G` groups, a
+// power of two between 64 and 16384 that the host chooses from `total` (about 16 elements per lane), `P = L·G`
 // lanes and the chunk size `C = ⌈total / P⌉` (`chunkSize`):
 // * stage 1 (`rmax_stage1`), `G` work-groups: lane `v` of group `g` is lane `q = g·L + v`; it computes
 //   `acc = -∞; acc = s_max(acc, x[xmap i])` for `i = q·C, q·C + 1, …` below `min((q + 1)·C, total)`, in
@@ -15,16 +17,18 @@
 //   `for s = 1, 2, …, L/2: buf[2·s·v] = s_max(buf[2·s·v], buf[2·s·v + s])` (a barrier per level) gives the
 //   group value (`orderedGroup`, `pairTree`), written to `partials[g]`. The left operand always covers the
 //   lower indices;
-// * stage 2 (`rmax_stage2`), one work-group: the same adjacent-pair tree over the `G` partials
-//   (`orderedTree`), written to `out[0]`.
+// * stage 2 (`rmax_stage2`), one work-group of `L` lanes: lane `v` folds the partials `[v·C₂, (v+1)·C₂)`,
+//   `C₂ = ⌈G / L⌉`, in order, then the adjacent-pair tree (`orderedTree … maxLog2Lanes 0`), written to `out[0]`.
 // `s_max(a, b) = isnan(b) ? b : (a < b ? b : a)` is NumLean's `ROps.max` (the `SCALAR_OP_MAX` of
-// `scalar.cl`), a selection, not `fmax`: it is associative with the identity `-∞` but not commutative, so
-// the order above is the whole specification.
-// The constants are literals and must equal `maxLog2Lanes`/`maxLog2Groups` in Lean. A work-group of `lsz`
-// work items (any `lsz ≥ 1`, chosen by the host) runs the virtual lanes `v = lid, lid + lsz, …` in loops,
-// at every level of the pair tree too: what is combined with what is a function of the lane numbers only,
-// so the result does not depend on the local size or the schedule. No atomics, no communication between
-// work-groups within a launch (the two stages are two launches of the in-order queue).
+// `scalar.cl`), a selection, not `fmax`: associative with the identity `-∞` but not commutative. Every
+// order-preserving tree (contiguous chunks combined left to right) is therefore the sequential fold
+// (`maxTreeAt_eq_foldl`), so the result is `Tensor.maxEntry` bit for bit whatever `G` is; the logical body
+// `maxTree` (`G = 64`) and this tree agree (`maxTreeAt_eq_maxTree`).
+// A work-group of `lsz` work items (any `lsz ≥ 1`, chosen by the host) runs the virtual lanes
+// `v = lid, lid + lsz, …` in loops, at every level of the pair tree too: what is combined with what is a
+// function of the lane numbers only, so the result does not depend on the local size or the schedule. No
+// atomics, no communication between work-groups within a launch (the two stages are two launches of the
+// in-order queue).
 //
 // `sumExpSub` (`rsumexp_stage1`, then `reduce_stage2` of `reduce.cl`): `Σ exp (x[i] - m)` in the tree of
 // `Spec.treeSum` (the same as `reduce_sum_stage1`: `L = 256` lanes, `G = 64` groups, lane `p = g·L + v`
@@ -134,13 +138,17 @@ static void pair_tree(__local T* buf, uint n, uint lid, uint lsz) {
 }
 
 // Stage 1 of `maxEntry`: `partials[g]` is the value of group `g` (`orderedGroup`).
+// Stage 1 of `maxEntry`: `partials[g]` is the value of group `g` (`orderedGroup`) of the order-preserving tree with
+// `ngroups` groups (a power of two chosen by the host from the length, `c/numleanopencl_rops.c`): lane `q = g·L + v`
+// folds its contiguous chunk `[q·C, (q+1)·C)`, `C = ⌈total / (L·ngroups)⌉`, in order. More groups mean shorter
+// chunks, which neighbouring work items read close together (`OpenCL.Spec.maxTreeAt` in Lean).
 __kernel void rmax_stage1(__global const T* x, ulong xoff, ulong total, uint rank, ulong4 ext, ulong4 xstr,
-                          __global T* partials) {
+                          __global T* partials, ulong ngroups) {
     __local T buf[LANES];
     uint lid = (uint)get_local_id(0);
     uint lsz = (uint)get_local_size(0);
     ulong g = (ulong)get_group_id(0);
-    ulong lanes = (ulong)LANES * (ulong)GROUPS;
+    ulong lanes = (ulong)LANES * ngroups;
     // `chunkSize P total = (total + P - 1) / P`
     ulong chunk = (total + lanes - 1) / lanes;
     for (uint v = lid; v < LANES; v += lsz) {
@@ -165,13 +173,21 @@ __kernel void rmax_stage1(__global const T* x, ulong xoff, ulong total, uint ran
     if (lid == 0) partials[g] = buf[0];
 }
 
-// Stage 2, one work-group: `out[0]` is the adjacent-pair tree of the `G` group values (`orderedTree`).
-__kernel void rmax_stage2(__global const T* partials, __global T* out) {
-    __local T buf[GROUPS];
+// Stage 2, one work-group: `out[0]` is the order-preserving tree of the `ngroups` group values with one group of
+// `L` lanes (lane `v` folds the partials `[v·C₂, (v+1)·C₂)`, `C₂ = ⌈ngroups / L⌉`, then the pair tree).
+__kernel void rmax_stage2(__global const T* partials, __global T* out, ulong ngroups) {
+    __local T buf[LANES];
     uint lid = (uint)get_local_id(0);
     uint lsz = (uint)get_local_size(0);
-    for (uint v = lid; v < GROUPS; v += lsz) buf[v] = partials[v];
-    pair_tree(buf, GROUPS, lid, lsz);
+    ulong c2 = (ngroups + LANES - 1) / LANES;
+    for (uint v = lid; v < LANES; v += lsz) {
+        ulong start = (ulong)v * c2;
+        ulong end = start + c2 < ngroups ? start + c2 : ngroups;
+        T acc = s_neg_inf();
+        for (ulong i = start; i < end; i++) acc = s_max(acc, partials[i]);
+        buf[v] = acc;
+    }
+    pair_tree(buf, LANES, lid, lsz);
     if (lid == 0) out[0] = buf[0];
 }
 

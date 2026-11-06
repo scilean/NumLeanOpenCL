@@ -11,7 +11,9 @@ public import NumLeanOpenCL.Spec.MaxFloat32
 `NumLeanOpenCL/Spec/OrderedTree.lean`, `OpenCL.Spec.tensorMaxWith ROps.max negInf` at the identity layout:
 `L = 256` lanes per group and `G = 64` groups, each lane folding a contiguous chunk of `⌈N / (L·G)⌉`
 entries from `-∞` in increasing index, then the adjacent-pair trees over the lanes of a group and over
-the groups. The kernels compute exactly this order for every work-group size.
+the groups. The kernels evaluate the same kind of tree with a group count `G` chosen from `N` (64 to 16384,
+about 16 entries per lane: shorter chunks read faster), `OpenCL.Spec.maxTreeAt`, which equals the logical body
+bit for bit for every `G` (`OpenCL.Spec.CLFloat32.maxTreeAt_eq_maxTree`), and for every work-group size.
 
 Because `ROps.max` on `Float32` is a selection that is associative with the identity `-∞`
 (`OpenCL.Spec.Float32.rmax_assoc`, `rmax_negInf_left/right`), the tree **equals** NumLean's sequential
@@ -32,7 +34,7 @@ public section
 
 namespace NumLean
 
-namespace CLTensor
+namespace CLTensor.F32
 
 open Tensor
 
@@ -84,6 +86,6 @@ theorem toHost_maxEntry {n : Nat} (x : (CL Float32)^[n + 1]) :
     OpenCL.Spec.CLFloat32.negInf_toHost OpenCL.Spec.CLFloat32.rmax_toHost x _ _ _
     fun _ => (CLScalar.atLayout_toHost x _ _)
 
-end CLTensor
+end CLTensor.F32
 
 end NumLean

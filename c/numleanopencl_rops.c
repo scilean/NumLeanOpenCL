@@ -8,30 +8,41 @@
 #include <stdio.h>
 
 #define ROPS_LANES ((size_t)1 << NUMLEANOPENCL_ROPS_LOG2_LANES)
-#define ROPS_GROUPS ((size_t)1 << NUMLEANOPENCL_ROPS_LOG2_GROUPS)
 // The lanes and groups of the `sumExpSub` tree (`Spec.reduceLog2Lanes` / `reduceLog2Groups`, those of
 // `reduce.cl`).
 #define SUM_LANES ((size_t)1 << NUMLEANOPENCL_REDUCE_LOG2_LANES)
 #define SUM_GROUPS ((size_t)1 << NUMLEANOPENCL_REDUCE_LOG2_GROUPS)
 
 // The program options of `rops.cl`: real `float` only.
-#define ROPS_FLOAT32_OPTIONS "-DT=float -DR=float -DIS_COMPLEX=0"
-
-// A host scalar of the 4 bytes `bytes` (little-endian): the value of the tree on no terms.
-static lean_obj_res rops_host_scalar(const uint8_t bytes[4]) {
-    return numleanopencl_scalar_host(bytes, 4);
+// The real programs: `Float32` (4-byte elements) and `Float64` (8 bytes, needs double precision).
+static const char* rops_options(size_t eb) {
+    return eb == 8 ? NUMLEANOPENCL_F64_OPTIONS : NUMLEANOPENCL_F32_OPTIONS;
 }
 
-// `-∞` (`0xff800000`): the value of the max tree on no terms.
-static lean_obj_res rops_neg_inf(void) {
-    static const uint8_t neg_inf[4] = {0x00, 0x00, 0x80, 0xff};
-    return rops_host_scalar(neg_inf);
+// Host scalars of `eb` bytes (4: `Float32`, 8: `Float64`): `-∞`, the value of the max tree on no terms, and `+0`,
+// the value of the sum tree on no terms.
+static lean_obj_res rops_neg_inf(size_t eb) {
+    if (eb == 8) {
+        double v = -__builtin_inf();
+        return numleanopencl_scalar_host(&v, 8);
+    }
+    float v = -__builtin_inff();
+    return numleanopencl_scalar_host(&v, 4);
 }
 
-// `+0`: the value of the sum tree on no terms.
-static lean_obj_res rops_zero(void) {
-    static const uint8_t zero[4] = {0x00, 0x00, 0x00, 0x00};
-    return rops_host_scalar(zero);
+static lean_obj_res rops_zero(size_t eb) {
+    static const uint8_t zero[8] = {0};
+    return numleanopencl_scalar_host(zero, eb);
+}
+
+// The element size of a real `rops` operand: 4 (`Float32`) or 8 (`Float64`); anything else is an internal panic.
+static size_t rops_elem(const char* fname, size_t eb) {
+    if (eb != 4 && eb != 8) {
+        char msg[160];
+        snprintf(msg, sizeof msg, "NumLeanOpenCL: %s: the element size is neither that of Float32 nor of Float64", fname);
+        lean_internal_panic(msg);
+    }
+    return eb;
 }
 
 // The two-stage reduction behind `numleanopencl_rops_max` and `numleanopencl_rops_sumexpsub`: the stage-1
@@ -39,40 +50,49 @@ static lean_obj_res rops_zero(void) {
 // `stage2` of the program `prog2` in one work-group of `groups` lanes. If `m` is not NULL it is the
 // (borrowed) scalar argument of stage 1, set by `numleanopencl_scalar_set_args` after the 7 layout
 // arguments. `empty` is the result for no index, `fname` names the function in panic messages.
+// The groups of the max tree for `total` elements: a power of two with about MAX_CHUNK contiguous elements per lane,
+// between 64 and 16384 (measured on an RTX 5070 Ti: short chunks are read close together by neighbouring work
+// items). A function of the length only; every choice gives the same bits (`OpenCL.Spec.maxTreeAt_eq_foldl`:
+// `ROps.max` is associative with identity `-∞`).
+#define MAX_CHUNK 16
+static size_t rmax_groups(size_t total) {
+    size_t want = total / (ROPS_LANES * MAX_CHUNK);
+    size_t g = 64;
+    while (g < want && g < 16384) g *= 2;
+    return g;
+}
+
 static lean_obj_res rops_run(const char* fname, b_lean_obj_arg n, b_lean_obj_arg xs, b_lean_obj_arg extents,
                              size_t off, b_lean_obj_arg strides, const char* stage1, const char* prog2,
                              const char* stage2, size_t lanes, size_t groups, b_lean_obj_arg m,
-                             lean_obj_res (*empty)(void)) {
+                             lean_obj_res (*empty)(size_t)) {
     numleanopencl_view v;
     numleanopencl_view_of(n, xs, &v);
-    const size_t eb = 4;
+    const size_t eb = rops_elem(fname, v.elem_bytes);
+    const char* opts = rops_options(eb);
     char msg[160];
-    if (v.elem_bytes != eb) {
-        snprintf(msg, sizeof msg, "NumLeanOpenCL: %s: the element size is not that of Float32", fname);
-        lean_internal_panic(msg);
-    }
     numleanopencl_layout L;
     size_t offs[1] = {off};
     b_lean_obj_arg strs[1] = {strides};
     numleanopencl_layout_read(&L, extents, 1, offs, strs);
-    if (L.total == 0) return empty();
+    if (L.total == 0) return empty(eb);
     if (!numleanopencl_layout_in_bounds(&L, 0, v.count)) {
         snprintf(msg, sizeof msg, "NumLeanOpenCL: %s: layout out of bounds", fname);
         lean_internal_panic(msg);
     }
-    if (!numleanopencl_ensure_init()) return numleanopencl_panic_init(empty());
+    if (!numleanopencl_ensure_init()) return numleanopencl_panic_init(empty(eb));
     // Build every program before allocating anything.
     char err[4096];
-    numleanopencl_kernel* k1 = numleanopencl_get_kernel("rops", ROPS_FLOAT32_OPTIONS, stage1, err, sizeof err);
-    if (!k1) return numleanopencl_panic_msg(empty(), err);
-    numleanopencl_kernel* k2 = numleanopencl_get_kernel(prog2, ROPS_FLOAT32_OPTIONS, stage2, err, sizeof err);
-    if (!k2) return numleanopencl_panic_msg(empty(), err);
+    numleanopencl_kernel* k1 = numleanopencl_get_kernel("rops", opts, stage1, err, sizeof err);
+    if (!k1) return numleanopencl_panic_msg(empty(eb), err);
+    numleanopencl_kernel* k2 = numleanopencl_get_kernel(prog2, opts, stage2, err, sizeof err);
+    if (!k2) return numleanopencl_panic_msg(empty(eb), err);
     int pack = L.rank > NUMLEANOPENCL_MAX_RANK;
     if (pack) {
         char lopts[64];
         snprintf(lopts, sizeof lopts, "-DELEM_BYTES=%zu", eb);
         if (!numleanopencl_get_kernel("layout", lopts, "copy_layout", err, sizeof err))
-            return numleanopencl_panic_msg(empty(), err);
+            return numleanopencl_panic_msg(empty(eb), err);
     }
     cl_mem mem = NULL, packed = NULL, partials = NULL, out = NULL;
     const char* what = "clCreateBuffer";
@@ -90,6 +110,10 @@ static lean_obj_res rops_run(const char* fname, b_lean_obj_arg n, b_lean_obj_arg
             L.ext[0] = L.total;
         }
     }
+    // `groups == 0`: the max tree, whose group count depends on the length and is a kernel argument
+    int dyn = groups == 0;
+    cl_ulong ngroups = dyn ? (cl_ulong)rmax_groups(L.total) : (cl_ulong)groups;
+    if (dyn) groups = (size_t)ngroups;
     if (e == CL_SUCCESS) partials = numleanopencl_alloc(groups * eb, CL_MEM_READ_WRITE, NULL, &e);
     if (e == CL_SUCCESS) out = numleanopencl_alloc(eb, CL_MEM_READ_WRITE, NULL, &e);
     if (e == CL_SUCCESS) {
@@ -112,14 +136,15 @@ static lean_obj_res rops_run(const char* fname, b_lean_obj_arg n, b_lean_obj_arg
             numleanopencl_scalar_set_args(m, eb, &st, args + 7);
             nargs = 10;
         }
+        if (dyn) args[nargs++] = (numleanopencl_arg){sizeof ngroups, &ngroups};
         size_t local1 = numleanopencl_local_size(k1, lanes), global1 = groups * local1;
         e = numleanopencl_launch(k1, nargs, args, 1, &global1, &local1);
         what = "stage 1 kernel";
         if (e == CL_SUCCESS) {
             // Stage 2: `(partials, out)`, one work-group.
-            numleanopencl_arg args2[2] = {{sizeof partials, &partials}, {sizeof out, &out}};
-            size_t local2 = numleanopencl_local_size(k2, groups), global2 = local2;
-            e = numleanopencl_launch(k2, 2, args2, 1, &global2, &local2);
+            numleanopencl_arg args2[3] = {{sizeof partials, &partials}, {sizeof out, &out}, {sizeof ngroups, &ngroups}};
+            size_t local2 = numleanopencl_local_size(k2, dyn ? lanes : groups), global2 = local2;
+            e = numleanopencl_launch(k2, dyn ? 3 : 2, args2, 1, &global2, &local2);
             what = "stage 2 kernel";
         }
     }
@@ -129,10 +154,10 @@ static lean_obj_res rops_run(const char* fname, b_lean_obj_arg n, b_lean_obj_arg
     if (got) numleanopencl_view_release(&v);
     if (e != CL_SUCCESS) {
         if (out) numleanopencl_release_mem(out);
-        if (e == CL_BUILD_PROGRAM_FAILURE) return numleanopencl_panic_msg(empty(), err);
+        if (e == CL_BUILD_PROGRAM_FAILURE) return numleanopencl_panic_msg(empty(eb), err);
         char w[96];
         snprintf(w, sizeof w, "%s %s", fname, what);
-        return numleanopencl_panic_cl(empty(), w, e);
+        return numleanopencl_panic_cl(empty(eb), w, e);
     }
     return numleanopencl_buffer_box(out, eb, 1, eb);
 }
@@ -158,7 +183,7 @@ LEAN_EXPORT lean_obj_res numleanopencl_rops_max(b_lean_obj_arg n, b_lean_obj_arg
     (void)inst;
     (void)dflt;
     return rops_run("maxEntry", n, xs, extents, off, strides, "rmax_stage1", "rops", "rmax_stage2", ROPS_LANES,
-                    ROPS_GROUPS, NULL, rops_neg_inf);
+                    0, NULL, rops_neg_inf);
 }
 
 // `CLTensor.sumExpSubRaw [Inhabited CLFloat32] (m : @& CLFloat32) (xs : @& CLBuffer Float32) (extents :
@@ -200,8 +225,7 @@ LEAN_EXPORT lean_obj_res numleanopencl_rops_softmax(b_lean_obj_arg n, b_lean_obj
     (void)inst;
     numleanopencl_view v;
     numleanopencl_view_of(n, xs, &v);
-    const size_t eb = 4;
-    if (v.elem_bytes != eb) lean_internal_panic("NumLeanOpenCL: softmax: the element size is not that of Float32");
+    const size_t eb = rops_elem("softmax", v.elem_bytes);
     numleanopencl_layout L;
     size_t offs[2] = {off, off};
     b_lean_obj_arg strs[2] = {strides, strides};
@@ -211,7 +235,7 @@ LEAN_EXPORT lean_obj_res numleanopencl_rops_softmax(b_lean_obj_arg n, b_lean_obj
     if (!numleanopencl_ensure_init()) return numleanopencl_panic_init(xs);
     // Build the program before allocating anything.
     char err[4096];
-    numleanopencl_kernel* k = numleanopencl_get_kernel("rops", ROPS_FLOAT32_OPTIONS, "rsoftmax", err, sizeof err);
+    numleanopencl_kernel* k = numleanopencl_get_kernel("rops", rops_options(eb), "rsoftmax", err, sizeof err);
     if (!k) return numleanopencl_panic_msg(xs, err);
     cl_int e;
     const char* what;
