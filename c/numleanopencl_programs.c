@@ -226,7 +226,8 @@ cl_int numleanopencl_launch(numleanopencl_kernel* k, cl_uint nargs, const numlea
     for (cl_uint i = 0; i < nargs && e == CL_SUCCESS; i++)
         e = clSetKernelArg(k->kernel, i, args[i].size, args[i].value);
     if (e == CL_SUCCESS)
-        e = clEnqueueNDRangeKernel(queue, k->kernel, work_dim, NULL, global, local, 0, NULL, prof ? &ev : NULL);
+        NUMLEANOPENCL_ENQUEUE(e, clEnqueueNDRangeKernel(queue, k->kernel, work_dim, NULL, global, local, 0, NULL,
+                                                        prof ? &ev : NULL));
     pthread_mutex_unlock(&k->launch_mutex);
     if (e == CL_SUCCESS) {
         numleanopencl_count_kernel_launch();

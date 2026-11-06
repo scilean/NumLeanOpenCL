@@ -224,7 +224,9 @@ LEAN_EXPORT lean_obj_res numleanopencl_buffer_to_buffer(b_lean_obj_arg n, b_lean
     lean_object* r = lean_alloc_sarray(1, bytes, bytes);
     if (bytes == 0) return r;
     // A non-empty buffer object exists only after a successful init.
-    cl_int err = clEnqueueReadBuffer(numleanopencl_queue(), v.mem, CL_TRUE, 0, bytes, lean_sarray_cptr(r), 0, NULL, NULL);
+    cl_int err;
+    NUMLEANOPENCL_ENQUEUE(err, clEnqueueReadBuffer(numleanopencl_queue(), v.mem, CL_TRUE, 0, bytes, lean_sarray_cptr(r), 0,
+                                                   NULL, NULL));
     if (err != CL_SUCCESS) {
         memset(lean_sarray_cptr(r), 0, bytes);
         return numleanopencl_panic_cl(r, "clEnqueueReadBuffer", err);
@@ -371,7 +373,8 @@ static cl_int write_staged_uncounted(cl_mem mem, size_t offset, const void* src,
     if (!staging) lean_internal_panic_out_of_memory();
     memcpy(staging, src, len);
     cl_event ev;
-    cl_int e = clEnqueueWriteBuffer(numleanopencl_queue(), mem, CL_FALSE, offset, len, staging, 0, NULL, &ev);
+    cl_int e;
+    NUMLEANOPENCL_ENQUEUE(e, clEnqueueWriteBuffer(numleanopencl_queue(), mem, CL_FALSE, offset, len, staging, 0, NULL, &ev));
     if (e != CL_SUCCESS) {
         free(staging);
         return e;
@@ -392,7 +395,9 @@ cl_int numleanopencl_write_staged(cl_mem mem, size_t offset, const void* src, si
 }
 
 static cl_int copy_buffer(cl_mem src, cl_mem dst, size_t bytes) {
-    return clEnqueueCopyBuffer(numleanopencl_queue(), src, dst, 0, 0, bytes, 0, NULL, NULL);
+    cl_int e;
+    NUMLEANOPENCL_ENQUEUE(e, clEnqueueCopyBuffer(numleanopencl_queue(), src, dst, 0, 0, bytes, 0, NULL, NULL));
+    return e;
 }
 
 // The capacity, in elements, of a buffer grown to hold `count + 1` elements: see the plan note.
@@ -408,7 +413,9 @@ static size_t grown_capacity(size_t count) {
 // in-order queue orders it after the command that wrote the source).
 static cl_int place_elem(const numleanopencl_view* e, cl_mem dst, size_t off) {
     if (e->is_host) return numleanopencl_write_staged(dst, off, e->host, e->elem_bytes);
-    return clEnqueueCopyBuffer(numleanopencl_queue(), e->mem, dst, 0, off, e->elem_bytes, 0, NULL, NULL);
+    cl_int r;
+    NUMLEANOPENCL_ENQUEUE(r, clEnqueueCopyBuffer(numleanopencl_queue(), e->mem, dst, 0, off, e->elem_bytes, 0, NULL, NULL));
+    return r;
 }
 
 // The view of a (borrowed) scalar object `x` of element size `eb`: a host `ByteArray` of exactly
@@ -528,7 +535,9 @@ LEAN_EXPORT lean_obj_res numleanopencl_buffer_pop(b_lean_obj_arg n, b_lean_obj_a
 // ---------------------------------------------------------------------------------------------
 
 static cl_int copy_range(cl_mem src, size_t src_off, cl_mem dst, size_t dst_off, size_t bytes) {
-    return clEnqueueCopyBuffer(numleanopencl_queue(), src, dst, src_off, dst_off, bytes, 0, NULL, NULL);
+    cl_int e;
+    NUMLEANOPENCL_ENQUEUE(e, clEnqueueCopyBuffer(numleanopencl_queue(), src, dst, src_off, dst_off, bytes, 0, NULL, NULL));
+    return e;
 }
 
 // Writes the elements of `v` (`count * elem_bytes` bytes) to `dst` at byte offset `dst_off`: a
@@ -691,9 +700,9 @@ LEAN_EXPORT lean_obj_res numleanopencl_buffer_swap(b_lean_obj_arg n, b_lean_obj_
     cl_mem tmp = numleanopencl_alloc(eb, CL_MEM_READ_WRITE, NULL, &e);
     if (!tmp) return numleanopencl_panic_cl(r, "clCreateBuffer", e);
     cl_command_queue q = numleanopencl_queue();
-    e = clEnqueueCopyBuffer(q, dst, tmp, a * eb, 0, eb, 0, NULL, NULL);
-    if (e == CL_SUCCESS) e = clEnqueueCopyBuffer(q, dst, dst, c * eb, a * eb, eb, 0, NULL, NULL);
-    if (e == CL_SUCCESS) e = clEnqueueCopyBuffer(q, tmp, dst, 0, c * eb, eb, 0, NULL, NULL);
+    NUMLEANOPENCL_ENQUEUE(e, clEnqueueCopyBuffer(q, dst, tmp, a * eb, 0, eb, 0, NULL, NULL));
+    if (e == CL_SUCCESS) NUMLEANOPENCL_ENQUEUE(e, clEnqueueCopyBuffer(q, dst, dst, c * eb, a * eb, eb, 0, NULL, NULL));
+    if (e == CL_SUCCESS) NUMLEANOPENCL_ENQUEUE(e, clEnqueueCopyBuffer(q, tmp, dst, 0, c * eb, eb, 0, NULL, NULL));
     numleanopencl_release_mem(tmp);
     if (e != CL_SUCCESS) return numleanopencl_panic_cl(r, "clEnqueueCopyBuffer", e);
     return r;

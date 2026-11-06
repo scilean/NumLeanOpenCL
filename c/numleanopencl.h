@@ -200,6 +200,21 @@ size_t numleanopencl_pool_class(size_t bytes);
 cl_mem numleanopencl_pool_take(size_t class_size);
 void numleanopencl_release_mem(cl_mem m);
 void numleanopencl_pool_drain(void);
+// Frees the pooled buffers and staging blocks; 1 if there was any (then a failed command may be retried).
+int numleanopencl_pool_relieve(void);
+
+// Out of device memory. Drivers that defer allocations (NVIDIA: `clCreateBuffer` succeeds for any size up to
+// the global memory) report it when a command first uses a buffer, not at `clCreateBuffer`.
+#define NUMLEANOPENCL_IS_OOM(e) ((e) == CL_MEM_OBJECT_ALLOCATION_FAILURE || (e) == CL_OUT_OF_RESOURCES)
+
+// `e = call`, and when that failed for lack of device memory while the pool held buffers: free the pool and
+// run `call` once more. Every enqueue that can be the first use of a buffer goes through it, so the memory
+// kept by the pool is always given back before an operation fails for lack of memory.
+#define NUMLEANOPENCL_ENQUEUE(e, call)                                                  \
+    do {                                                                               \
+        (e) = (call);                                                                  \
+        if (NUMLEANOPENCL_IS_OOM(e) && numleanopencl_pool_relieve()) (e) = (call);     \
+    } while (0)
 // A non-blocking upload of `len` host bytes to the start of `dst` through a page-locked staging block (copied
 // before the call returns). `CL_OUT_OF_RESOURCES` when no block is available (the caller takes another path).
 // Counts nothing.

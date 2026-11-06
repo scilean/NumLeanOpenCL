@@ -211,8 +211,12 @@ sync (`4n` bytes down for a tensor; one sync, 4 bytes and one scalar transfer fo
 **The buffer pool.** Plain device buffers are allocated in size classes, and a released buffer is kept for the next
 allocation of its class (on some drivers the first use of a fresh buffer costs 100–250 µs, see the plan note, "Settled in
 Phase 7" (f)); uploads go to such buffers by non-blocking writes, large ones through page-locked staging. The pool holds at
-most an eighth of the device memory; `OpenCL.trimBufferPool : IO Unit` frees it and `OpenCL.bufferPoolBytes : IO Nat` reports
-it. It changes no counter: `allocations` counts the buffers requested, pooled or not.
+most a sixteenth of the device memory, or `NUMLEAN_OPENCL_POOL_BYTES` (bytes, suffix `K`/`M`/`G` allowed; `0` disables it).
+Running out of device memory empties it first: an allocation or a command that fails for lack of memory frees the pool and is
+retried once (drivers such as NVIDIA's report the failure at the first command that uses a buffer, not at its creation).
+Requests above 1 MiB are rounded to a multiple of 64 KiB, smaller ones by at most 25%. `OpenCL.trimBufferPool : IO Unit`
+frees the pool and `OpenCL.bufferPoolBytes : IO Nat` reports it. It changes no counter: `allocations` counts the buffers
+requested, pooled or not.
 
 `OpenCL.Counters` has the fields `kernelLaunches`, `hostSyncs`, `bytesUp`, `bytesDown`, `scalarTransfers` (transfers of a
 single element) and `allocations` (device buffers allocated). `OpenCL.counters : IO Counters` reads them,

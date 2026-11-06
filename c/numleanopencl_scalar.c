@@ -30,7 +30,8 @@ void numleanopencl_scalar_read(b_lean_obj_arg x, size_t eb, void* out) {
     }
     if (v.count != 1) lean_internal_panic("NumLeanOpenCL: a device scalar buffer does not have exactly one element");
     // A buffer object with one element exists only after a successful init.
-    cl_int err = clEnqueueReadBuffer(numleanopencl_queue(), v.mem, CL_TRUE, 0, eb, out, 0, NULL, NULL);
+    cl_int err;
+    NUMLEANOPENCL_ENQUEUE(err, clEnqueueReadBuffer(numleanopencl_queue(), v.mem, CL_TRUE, 0, eb, out, 0, NULL, NULL));
     if (err != CL_SUCCESS) {
         memset(out, 0, eb);
         lean_dec(numleanopencl_panic_cl(lean_box(0), "clEnqueueReadBuffer", err));
@@ -56,7 +57,7 @@ lean_obj_res numleanopencl_scalar_of_elem(b_lean_obj_arg xs, b_lean_obj_arg i, s
     cl_int e;
     cl_mem mem = numleanopencl_alloc(eb, CL_MEM_READ_WRITE, NULL, &e);
     if (!mem) return numleanopencl_panic_cl(zero_scalar(eb), "clCreateBuffer", e);
-    e = clEnqueueCopyBuffer(numleanopencl_queue(), v.mem, mem, idx * eb, 0, eb, 0, NULL, NULL);
+    NUMLEANOPENCL_ENQUEUE(e, clEnqueueCopyBuffer(numleanopencl_queue(), v.mem, mem, idx * eb, 0, eb, 0, NULL, NULL));
     if (e != CL_SUCCESS) {
         numleanopencl_release_mem(mem);
         return numleanopencl_panic_cl(zero_scalar(eb), "clEnqueueCopyBuffer", e);

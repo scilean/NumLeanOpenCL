@@ -9,8 +9,14 @@
 // of a new buffer are unspecified in OpenCL anyway. Nothing observable changes: the counters count requests
 // (`allocations` is the same with or without the pool), results and syncs are the same.
 //
-// The pool holds at most `global memory / 8` bytes (and 64 buffers per class); beyond that, released buffers
-// are freed. A failed allocation drains the pool and is retried once. `OpenCL.trimBufferPool` frees it all.
+// The pool holds at most `global memory / 16` bytes by default (`NUMLEAN_OPENCL_POOL_BYTES` overrides it; 0
+// disables the pool) and 64 buffers per class; beyond that, released buffers are freed. Size classes round
+// small requests up by at most 25% and requests above 1 MiB to a multiple of 64 KiB.
+//
+// Running out of device memory gives the pool back: a failed `clCreateBuffer` drains it and is retried once,
+// and so is every enqueue that fails with CL_MEM_OBJECT_ALLOCATION_FAILURE / CL_OUT_OF_RESOURCES
+// (`NUMLEANOPENCL_ENQUEUE`), which is where drivers that defer allocations (NVIDIA) report it.
+// `OpenCL.trimBufferPool` frees everything.
 #include "numleanopencl.h"
 
 #include <pthread.h>
@@ -32,16 +38,37 @@ static size_t g_pooled_bytes = 0;
 
 size_t numleanopencl_pool_class(size_t bytes) {
     if (bytes <= 256) return 256;
-    // Steps of a quarter of the largest power of two below `bytes`: at most 25% more than requested.
+    // Large buffers: a multiple of 64 KiB, so a big tensor wastes at most 64 KiB of device memory (an
+    // iterative computation requests the same sizes again, which is what the pool serves).
+    if (bytes > ((size_t)1 << 20)) return (bytes + 0xFFFF) & ~(size_t)0xFFFF;
+    // Small buffers: steps of a quarter of the largest power of two below `bytes` (at most 25% more).
     size_t b = bytes - 1;
     size_t hp = (size_t)1 << (63 - __builtin_clzll((unsigned long long)b));
     size_t step = hp / 4;
     return (bytes + step - 1) / step * step;
 }
 
+// The most bytes the pool keeps: `NUMLEAN_OPENCL_POOL_BYTES` (a decimal byte count, optionally with a suffix
+// K, M or G; 0 disables the pool), else a sixteenth of the device's global memory. Read once.
 static size_t pool_budget(void) {
-    const numleanopencl_runtime* rt = numleanopencl_rt();
-    return rt && rt->global_mem_size > 0 ? (size_t)(rt->global_mem_size / 8) : ((size_t)256 << 20);
+    static _Atomic long long budget = -1;
+    long long b = atomic_load_explicit(&budget, memory_order_relaxed);
+    if (b >= 0) return (size_t)b;
+    const char* env = getenv("NUMLEAN_OPENCL_POOL_BYTES");
+    if (env && *env) {
+        char* end = NULL;
+        unsigned long long v = strtoull(env, &end, 10);
+        if (end && (*end == 'K' || *end == 'k')) v <<= 10;
+        else if (end && (*end == 'M' || *end == 'm')) v <<= 20;
+        else if (end && (*end == 'G' || *end == 'g')) v <<= 30;
+        b = (long long)v;
+    } else {
+        const numleanopencl_runtime* rt = numleanopencl_rt();
+        if (!rt) return (size_t)256 << 20;  // before init: not cached
+        b = rt->global_mem_size > 0 ? (long long)(rt->global_mem_size / 16) : (256LL << 20);
+    }
+    atomic_store_explicit(&budget, b, memory_order_relaxed);
+    return (size_t)b;
 }
 
 static pool_bucket* find_bucket_locked(size_t size, int create) {
@@ -176,7 +203,8 @@ cl_int numleanopencl_upload_pinned(cl_mem dst, const void* src, size_t len) {
     if (!b) return CL_OUT_OF_RESOURCES;
     memcpy(b->ptr, src, len);
     cl_event ev;
-    cl_int e = clEnqueueWriteBuffer(numleanopencl_queue(), dst, CL_FALSE, 0, len, b->ptr, 0, NULL, &ev);
+    cl_int e;
+    NUMLEANOPENCL_ENQUEUE(e, clEnqueueWriteBuffer(numleanopencl_queue(), dst, CL_FALSE, 0, len, b->ptr, 0, NULL, &ev));
     if (e != CL_SUCCESS) {
         pin_give_back(b);
         return e;
@@ -188,6 +216,14 @@ cl_int numleanopencl_upload_pinned(cl_mem dst, const void* src, size_t len) {
     }
     clReleaseEvent(ev);
     return CL_SUCCESS;
+}
+
+int numleanopencl_pool_relieve(void) {
+    pthread_mutex_lock(&g_pool_mutex);
+    int any = g_pooled_bytes > 0 || g_pin_free != NULL;
+    pthread_mutex_unlock(&g_pool_mutex);
+    if (any) numleanopencl_pool_drain();
+    return any;
 }
 
 void numleanopencl_pool_drain(void) {

@@ -3667,8 +3667,13 @@ is half the FMA peak.
 **(f) The buffer pool.** On this driver the first use of a fresh `clCreateBuffer` costs 90–240 µs (3 µs for a kernel on an
 existing buffer), and the library allocates per operation. `c/numleanopencl_pool.c`: plain read-write buffers are allocated in
 size classes (quarter-octave steps, at most 25% larger) and every `cl_mem` of the library is released with
-`numleanopencl_release_mem`, which keeps such buffers for the next request of their class (at most an eighth of the device
-memory, 64 per class; a failed allocation drains the pool and retries once). It is safe because there is one in-order queue:
+`numleanopencl_release_mem`, which keeps such buffers for the next request of their class (at most a sixteenth of the device
+memory or `NUMLEAN_OPENCL_POOL_BYTES`, 64 per class; classes above 1 MiB are multiples of 64 KiB). Out of memory gives the pool
+back: NVIDIA defers allocations (`clCreateBuffer` succeeds; the first command on the buffer fails with
+`CL_MEM_OBJECT_ALLOCATION_FAILURE`), so besides a failed `clCreateBuffer`, every enqueue that can be a buffer's first use goes
+through `NUMLEANOPENCL_ENQUEUE`, which on that error (or `CL_OUT_OF_RESOURCES`) frees the pool and retries once. Checked by a
+stress run against the native library: with 4.3 GB pooled, 13 live 1 GB buffers fit, as many as with the pool disabled (a first
+version drained only on a failed `clCreateBuffer`, which never happens on this driver). It is safe because there is one in-order queue:
 a later owner's commands run after the earlier owner's, and new buffer contents are unspecified anyway. `allocations` counts
 requests, pooled or not, so every count of the tests is unchanged. `OpenCL.trimBufferPool` frees the pool,
 `OpenCL.bufferPoolBytes` reports it.
