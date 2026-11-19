@@ -288,7 +288,8 @@ theorem tensorMaxWith_id_eq_maxEntry {e : R}
     (hleft : ∀ a : R, ROps.max e a = a) (hright : ∀ a : R, ROps.max a e = a) {n : Nat}
     (x : Tensor R (Fin (n + 1))) :
     tensorMaxWith ROps.max e x (Layout.id h(n + 1)) = Tensor.maxEntry x := by
-  rw [tensorMaxWith_eq_foldl hassoc hleft hright, foldl_entryAt_id, Fin.foldl_succ, hleft]
+  rw [tensorMaxWith_eq_foldl hassoc hleft hright, foldl_entryAt_id, Fin.foldl_succ, hleft,
+    Tensor.maxEntry_eq_foldl]
   rfl
 
 /-- **The max kernel's logical body is `Tensor.maxEntry`, bit for bit**, on host `Float32` vectors. -/

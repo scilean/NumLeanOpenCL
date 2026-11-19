@@ -1,7 +1,8 @@
 module
 
 public import NumLeanOpenCL.Data.CLBuffer.Basic
-public import NumLean.Data.Buffer.InPlace
+public import NumLean.Storage.BufferBuild
+public import NumLean.Storage.BufferBuildLemmas
 
 /-!
 # `CLBuffer`: `append`, `extract` and `swap` by device copies

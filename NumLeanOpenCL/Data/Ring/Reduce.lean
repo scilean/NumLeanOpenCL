@@ -35,7 +35,7 @@ namespace NumLean
 
 namespace CLScalar
 
-open Tensor Interfaces.Algebra
+open Tensor
 
 section Raw
 

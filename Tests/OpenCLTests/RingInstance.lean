@@ -76,7 +76,7 @@ example {N : Nat} (xs ys : (CL Float32)^[N]) :=
 
 namespace OpenCLTests.RingInstance
 
-open NumLean Tensor Interfaces.Algebra
+open NumLean Tensor
 open OpenCLTests.CLBuffer (inside)
 open OpenCLTests.TensorTypeKernels (rowMajorAt injective_rowMajorAt disjoint_contiguous1D)
 open OpenCLTests.RingElementwise (Ty allBits hostTensor)
@@ -118,10 +118,15 @@ def viaMul [TensorRingOps Ks K] {m n : Nat} {r : Rank} {shape : Shape r} (xs : T
   TensorRingOps.tensorMul (Ks := Ks) xs xmap ys ymap h
 
 def viaGemv [TensorRingOps Ks K] {an xn yn : Nat} {ra rc : Rank} {rows : Shape ra} {cols : Shape rc}
-    (alpha beta : K) (A : Tensor K (Fin an)) (amap : Layout (.prod rows cols) h(an))
+    (conjA : Bool) (alpha : K) (beta : Option K) (A : Tensor K (Fin an)) (amap : Layout (.prod rows cols) h(an))
     (x : Tensor K (Fin xn)) (xmap : Layout cols h(xn)) (y : Tensor K (Fin yn)) (ymap : Layout rows h(yn))
     (h : ymap.Injective) : Tensor K (Fin yn) :=
-  TensorRingOps.tensorGemv (Ks := Ks) alpha beta A amap x xmap y ymap h
+  TensorRingOps.tensorGemv (Ks := Ks) conjA alpha beta A amap x xmap y ymap h
+
+def viaGemvNew [TensorRingOps Ks K] {an xn : Nat} {ra rc : Rank} {rows : Shape ra} {cols : Shape rc}
+    (conjA : Bool) (alpha : K) (A : Tensor K (Fin an)) (amap : Layout (.prod rows cols) h(an))
+    (x : Tensor K (Fin xn)) (xmap : Layout cols h(xn)) : Tensor K (Fin rows.numel) :=
+  TensorRingOps.tensorGemvNew (Ks := Ks) conjA alpha A amap x xmap
 
 def viaGer [TensorRingOps Ks K] {an xn yn : Nat} {rr rc : Rank} {rows : Shape rr} {cols : Shape rc}
     (alpha : K) (x : Tensor K (Fin xn)) (xmap : Layout rows h(xn)) (y : Tensor K (Fin yn))
@@ -129,11 +134,18 @@ def viaGer [TensorRingOps Ks K] {an xn yn : Nat} {rr rc : Rank} {rows : Shape rr
     (h : amap.Injective) : Tensor K (Fin an) :=
   TensorRingOps.tensorGer (Ks := Ks) alpha x xmap y ymap A amap h
 
-def viaGemm [TensorRingOps Ks K] {an bn cn : Nat} {ri rj rk : Rank} {is : Shape ri} {js : Shape rj}
-    {ks : Shape rk} (alpha beta : K) (A : Tensor K (Fin an)) (amap : Layout (.prod is ks) h(an))
-    (B : Tensor K (Fin bn)) (bmap : Layout (.prod ks js) h(bn)) (C : Tensor K (Fin cn))
-    (cmap : Layout (.prod is js) h(cn)) (h : cmap.Injective) : Tensor K (Fin cn) :=
-  TensorRingOps.tensorGemm (Ks := Ks) alpha beta A amap B bmap C cmap h
+def viaGemm [TensorRingOps Ks K] {an bn cn : Nat} {rb ri rj rk : Rank} {bs : Shape rb} {is : Shape ri}
+    {js : Shape rj} {ks : Shape rk} (conjA conjB : Bool) (alpha : K) (beta : Option K) (A : Tensor K (Fin an))
+    (amap : Layout (.prod bs (.prod is ks)) h(an)) (B : Tensor K (Fin bn))
+    (bmap : Layout (.prod bs (.prod ks js)) h(bn)) (C : Tensor K (Fin cn))
+    (cmap : Layout (.prod bs (.prod is js)) h(cn)) (h : cmap.Injective) : Tensor K (Fin cn) :=
+  TensorRingOps.tensorGemm (Ks := Ks) conjA conjB alpha beta A amap B bmap C cmap h
+
+def viaGemmNew [TensorRingOps Ks K] {an bn : Nat} {rb ri rj rk : Rank} {bs : Shape rb} {is : Shape ri}
+    {js : Shape rj} {ks : Shape rk} (conjA conjB : Bool) (alpha : K) (A : Tensor K (Fin an))
+    (amap : Layout (.prod bs (.prod is ks)) h(an)) (B : Tensor K (Fin bn))
+    (bmap : Layout (.prod bs (.prod ks js)) h(bn)) : Tensor K (Fin (bs.prod (is.prod js)).numel) :=
+  TensorRingOps.tensorGemmNew (Ks := Ks) conjA conjB alpha A amap B bmap
 
 end ViaClass
 
@@ -229,9 +241,14 @@ def runType (ty : Ty K) : IO Unit := do
   let ha1733 : a1733.Injective := injective_rowMajorAt _ _ _ _
   both (lab "tensorGemv") (do return (← dev (KCL := KCL) (N := 561) ty 0, ← dev (KCL := KCL) (N := 33) ty 5,
       ← dev (KCL := KCL) (N := 17) ty 9))
-    (fun p => viaGemv (Ks := CLBuffer K) a b p.1 a1733 p.2.1 c33 p.2.2 r17 (FinHTupleMap.injective_id _))
-    (fun p => CLScalar.tensorGemv a b p.1 a1733 p.2.1 c33 p.2.2 r17 (FinHTupleMap.injective_id _))
+    (fun p => viaGemv (Ks := CLBuffer K) false a (some b) p.1 a1733 p.2.1 c33 p.2.2 r17
+      (FinHTupleMap.injective_id _))
+    (fun p => CLScalar.tensorGemv false a (some b) p.1 a1733 p.2.1 c33 p.2.2 r17 (FinHTupleMap.injective_id _))
     (tensorBits ty) one
+  both (lab "tensorGemvNew") (do return (← dev (KCL := KCL) (N := 561) ty 0, ← dev (KCL := KCL) (N := 33) ty 5))
+    (fun p => viaGemvNew (Ks := CLBuffer K) true a p.1 a1733 p.2 c33)
+    (fun p => CLScalar.tensorGemvNew true a p.1 a1733 p.2 c33) (tensorBits ty)
+    { kernelLaunches := 1, allocations := 1 }
   both (lab "tensorGer") (do return (← dev (KCL := KCL) (N := 17) ty 5, ← dev (KCL := KCL) (N := 33) ty 9,
       ← dev (KCL := KCL) (N := 561) ty 0))
     (fun p => viaGer (Ks := CLBuffer K) a p.1 r17 p.2.1 c33 p.2.2 a1733 ha1733)
@@ -241,10 +258,17 @@ def runType (ty : Ty K) : IO Unit := do
   let c179 : Layout (h(17).prod h(9)) h(153) := rowMajorAt (h(17).prod h(9)) 153 0 (by decide)
   let hc179 : c179.Injective := injective_rowMajorAt _ _ _ _
   have _ := c9
+  -- unbatched calls: the rank-0 batch (`FinHTupleMap.unitBatch`)
   both (lab "tensorGemm") (do return (← dev (KCL := KCL) (N := 561) ty 0, ← dev (KCL := KCL) (N := 297) ty 5,
       ← dev (KCL := KCL) (N := 153) ty 9))
-    (fun p => viaGemm (Ks := CLBuffer K) a b p.1 a1733 p.2.1 b339 p.2.2 c179 hc179)
-    (fun p => CLScalar.tensorGemm a b p.1 a1733 p.2.1 b339 p.2.2 c179 hc179) (tensorBits ty) one
+    (fun p => viaGemm (Ks := CLBuffer K) false false a (some b) p.1 a1733.unitBatch p.2.1 b339.unitBatch p.2.2
+      c179.unitBatch (FinHTupleMap.injective_unitBatch hc179))
+    (fun p => CLScalar.tensorGemm false false a (some b) p.1 a1733.unitBatch p.2.1 b339.unitBatch p.2.2
+      c179.unitBatch (FinHTupleMap.injective_unitBatch hc179)) (tensorBits ty) one
+  both (lab "tensorGemmNew") (do return (← dev (KCL := KCL) (N := 561) ty 0, ← dev (KCL := KCL) (N := 297) ty 5))
+    (fun p => viaGemmNew (Ks := CLBuffer K) true false a p.1 a1733.unitBatch p.2 b339.unitBatch)
+    (fun p => CLScalar.tensorGemmNew true false a p.1 a1733.unitBatch p.2 b339.unitBatch) (tensorBits ty)
+    { kernelLaunches := 1, allocations := 1 }
 
 end Cases
 

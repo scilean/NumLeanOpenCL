@@ -1,5 +1,5 @@
 import NumLean
-import NumLean.Data.Tensor.SliceNotation
+import NumLean.Tensor.Notation
 import NumLeanOpenCL
 import OpenCLTests.CLBuffer
 import OpenCLTests.TensorTransfer

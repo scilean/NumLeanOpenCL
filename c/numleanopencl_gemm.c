@@ -24,12 +24,13 @@ static int gemm_max_offset(const numleanopencl_layout* G, size_t l, size_t* hi) 
     return 1;
 }
 
-// Whether `off + max(G1, l1) + max(G2, l2) < count`.
-static int gemm_in_bounds(size_t off, const numleanopencl_layout* G1, size_t l1, const numleanopencl_layout* G2,
-                          size_t l2, size_t count) {
-    size_t h1, h2, h;
-    if (!gemm_max_offset(G1, l1, &h1) || !gemm_max_offset(G2, l2, &h2)) return 0;
-    if (__builtin_add_overflow(off, h1, &h) || __builtin_add_overflow(h, h2, &h)) return 0;
+// Whether `off + max(G0, l0) + max(G1, l1) + max(G2, l2) < count` (`G0` the batch group, maybe of rank 0).
+static int gemm_in_bounds(size_t off, const numleanopencl_layout* G0, size_t l0, const numleanopencl_layout* G1,
+                          size_t l1, const numleanopencl_layout* G2, size_t l2, size_t count) {
+    size_t h0, h1, h2, h;
+    if (!gemm_max_offset(G0, l0, &h0) || !gemm_max_offset(G1, l1, &h1) || !gemm_max_offset(G2, l2, &h2)) return 0;
+    if (__builtin_add_overflow(off, h0, &h) || __builtin_add_overflow(h, h1, &h) || __builtin_add_overflow(h, h2, &h))
+        return 0;
     return h < count;
 }
 
@@ -43,7 +44,7 @@ static numleanopencl_kernel* gemm_kernel(const char* opts, size_t* ts, char* err
     size_t t = NUMLEANOPENCL_GEMM_TS;
     while (t > 1 && t * t > maxwg) t /= 2;
     for (;;) {
-        char o[256];
+        char o[384];
         snprintf(o, sizeof o, "%s -DTS=%zu", opts, t);
         numleanopencl_kernel* k = numleanopencl_get_kernel("gemm", o, "gemm_tiled", err, errlen);
         if (!k) return NULL;
@@ -108,7 +109,7 @@ static numleanopencl_kernel* gemm_reg_kernel(uint32_t kind, const char* opts, si
         if (groups < want_groups) continue;
         size_t wg = (size_t)(g->bn / g->tn) * (g->bm / g->tm);
         if (wg > rt->max_work_group_size || atomic_load_explicit(&g_reg_unusable[kind][c], memory_order_relaxed)) continue;
-        char o[256], err[4096];
+        char o[384], err[4096];
         snprintf(o, sizeof o, "%s -DTS=16 -DBM=%u -DBN=%u -DBK=%u -DTM=%u -DTN=%u", opts, g->bm, g->bn, g->bk, g->tm,
                  g->tn);
         // A device that cannot build or run it falls back to `gemm_tiled` (no error).
@@ -159,48 +160,72 @@ static size_t gemm_stride(const numleanopencl_layout* G, size_t l) {
     return G->rank == 0 ? 0 : G->str[l][0];
 }
 
-// `CLScalar.tensorGemmRaw (kind : UInt32) (alpha beta : @& KCL) (A B : @& CLBuffer K) (C : CLBuffer K)
-// (isExtents jsExtents ksExtents : @& Array USize) (aOff : USize) (aIs aKs : @& Array USize) (bOff : USize)
-// (bKs bJs : @& Array USize) (cOff : USize) (cIs cJs : @& Array USize)`: for every `(i, j)` below
-// `isExtents × jsExtents`, `C[cOff + i·cIs + j·cJs] := alpha * acc + beta * C[…]` with `acc` the fold from `0`
-// of `A[aOff + i·aIs + k·aKs] * B[bOff + k·bKs + j·bJs]` over `k` below `ksExtents` in row-major order.
-// `alpha`, `beta`, `A`, `B` are borrowed, `C` owned.
-// * The groups `is` (A, C), `js` (B, C) and `ks` (A, B) are each normalised by `numleanopencl_layout_read`.
-//   A group that keeps more than one axis makes its operands packed: `A` into a row-major `[I, K]`
-//   temporary, `B` into `[K, J]` (1 allocation and the `copy_layout` launches each); `C` into an `[I, J]`
-//   temporary initialised from `C`, computed there and copied back (1 allocation, two copies).
-// * No output (`I·J = 0`): `C` itself, no OpenCL call. `K = 0`: still one launch writing `alpha * 0 + beta * C`.
+// The offset of batch index `b` (row-major over `G->ext`) in layout `l` of the batch group `G`.
+static size_t gemm_batch_offset(const numleanopencl_layout* G, size_t l, size_t b) {
+    size_t o = 0;
+    for (size_t d = G->rank; d-- > 0;) {
+        size_t e = G->ext[d];
+        o += (b % e) * G->str[l][d];
+        b /= e;
+    }
+    return o;
+}
+
+// `CLScalar.tensorGemmRaw (kind : UInt32) (conjA conjB hasBeta : UInt8) (alpha beta : @& KCL) (A B : @& CLBuffer K)
+// (C : CLBuffer K) (bsExtents isExtents jsExtents ksExtents : @& Array USize) (aOff : USize)
+// (aBs aIs aKs : @& Array USize) (bOff : USize) (bBs bKs bJs : @& Array USize) (cOff : USize)
+// (cBs cIs cJs : @& Array USize)`: for every batch index `b` below `bsExtents` and `(i, j)` below
+// `isExtents × jsExtents`, `C[cOff + b·cBs + i·cIs + j·cJs] := alpha * acc + beta * C[…]` (`hasBeta = 0`:
+// `alpha * acc`, `C` not read) with `acc` the fold from `0` of `op(A)[b, i, k] * op(B)[b, k, j]` over `k` below
+// `ksExtents` in row-major order; `op` conjugates the entries under `conjA`/`conjB` (complex kinds only; on a real
+// scalar `star` is the identity). `alpha`, `beta`, `A`, `B` are borrowed, `C` owned.
+// * The groups `bs` (A, B, C), `is` (A, C), `js` (B, C) and `ks` (A, B) are each normalised by
+//   `numleanopencl_layout_read`. A group of `is`, `js`, `ks` that keeps more than one axis makes its operands
+//   packed (per batch index): `A` into a row-major `[I, K]` temporary, `B` into `[K, J]`; `C` into an `[I, J]`
+//   temporary initialised from `C`, computed there and copied back.
+// * The batch: one launch over grid dimension 2 when `bs` normalises to at most one axis, nothing is packed and
+//   split-K is not used; otherwise the host loops over the batch indices in row-major order, one product each,
+//   with the offsets shifted (still asynchronous, no sync). The temporaries are allocated once.
+// * No output (`B·I·J = 0`): `C` itself, no OpenCL call. `K = 0`: still writes `alpha * 0 (+ beta * C)`.
 // * The layouts must stay in their buffers (an internal panic otherwise); `C`'s is trusted to be injective.
 // * `C` an exclusive buffer object other than `A` and `B`: written in place; shared: copied on the device
 //   first (1 allocation); a host view: uploaded. Host-view `A`/`B` are uploaded to temporaries.
 // * `alpha`, `beta` by `numleanopencl_scalar_set_args` (host: by value, pending: their `cl_mem`, no sync).
-// * One launch, no sync: `gemm_reg` (register-blocked, `gemm_reg_kernel`) for large outputs on GPUs, else
-//   `gemm_tiled` with `TS×TS` work-groups (`TS` from the device, the kernel and the test cap). The bits do not
-//   depend on the kernel or its tile sizes.
-LEAN_EXPORT lean_obj_res numleanopencl_ring_gemm(b_lean_obj_arg n, b_lean_obj_arg inst, uint32_t kind,
-                                                 b_lean_obj_arg alpha, b_lean_obj_arg beta, b_lean_obj_arg a,
-                                                 b_lean_obj_arg b, lean_obj_arg c, b_lean_obj_arg is_ext,
+// * `gemm_reg` (register-blocked, `gemm_reg_kernel`) for large outputs on GPUs, else `gemm_tiled` with `TS×TS`
+//   work-groups. The bits do not depend on the kernel, its tile sizes or the batch path.
+LEAN_EXPORT lean_obj_res numleanopencl_ring_gemm(b_lean_obj_arg n, b_lean_obj_arg inst, uint32_t kind, uint8_t conj_a,
+                                                 uint8_t conj_b, uint8_t has_beta, b_lean_obj_arg alpha,
+                                                 b_lean_obj_arg beta, b_lean_obj_arg a, b_lean_obj_arg b,
+                                                 lean_obj_arg c, b_lean_obj_arg bs_ext, b_lean_obj_arg is_ext,
                                                  b_lean_obj_arg js_ext, b_lean_obj_arg ks_ext, size_t a_off,
-                                                 b_lean_obj_arg a_is, b_lean_obj_arg a_ks, size_t b_off,
-                                                 b_lean_obj_arg b_ks, b_lean_obj_arg b_js, size_t c_off,
+                                                 b_lean_obj_arg a_bs, b_lean_obj_arg a_is, b_lean_obj_arg a_ks,
+                                                 size_t b_off, b_lean_obj_arg b_bs, b_lean_obj_arg b_ks,
+                                                 b_lean_obj_arg b_js, size_t c_off, b_lean_obj_arg c_bs,
                                                  b_lean_obj_arg c_is, b_lean_obj_arg c_js) {
     (void)inst;
     numleanopencl_view va, vb, vc;
     numleanopencl_view_of(n, a, &va);
     numleanopencl_view_of(n, b, &vb);
     numleanopencl_view_of(n, c, &vc);
-    const char* opts;
-    size_t eb = gemm_check_elem(kind, &vc, &opts);
-    numleanopencl_layout Gi, Gj, Gk;
-    size_t zero[2] = {0, 0};
-    b_lean_obj_arg si[2] = {a_is, c_is}, sj[2] = {b_js, c_js}, sk[2] = {a_ks, b_ks};
+    const char* base_opts;
+    size_t eb = gemm_check_elem(kind, &vc, &base_opts);
+    int complex = kind == NUMLEANOPENCL_RING_COMPLEX32 || kind == NUMLEANOPENCL_RING_COMPLEX64;
+    char opts[320];
+    snprintf(opts, sizeof opts, "%s -DHAS_BETA=%d%s%s", base_opts, has_beta ? 1 : 0,
+             complex && conj_a ? " -DCONJ_A=1" : "", complex && conj_b ? " -DCONJ_B=1" : "");
+    numleanopencl_layout Gb, Gi, Gj, Gk;
+    size_t zero[3] = {0, 0, 0};
+    b_lean_obj_arg sb[3] = {a_bs, b_bs, c_bs}, si[2] = {a_is, c_is}, sj[2] = {b_js, c_js}, sk[2] = {a_ks, b_ks};
+    numleanopencl_layout_read(&Gb, bs_ext, 3, zero, sb);
     numleanopencl_layout_read(&Gi, is_ext, 2, zero, si);
     numleanopencl_layout_read(&Gj, js_ext, 2, zero, sj);
     numleanopencl_layout_read(&Gk, ks_ext, 2, zero, sk);
-    size_t I = Gi.total, J = Gj.total, Kn = Gk.total;
-    if (I == 0 || J == 0) return c;
-    if (!gemm_in_bounds(c_off, &Gi, 1, &Gj, 1, vc.count)) lean_internal_panic("NumLeanOpenCL: tensorGemm: C layout out of bounds");
-    if (Kn > 0 && (!gemm_in_bounds(a_off, &Gi, 0, &Gk, 0, va.count) || !gemm_in_bounds(b_off, &Gk, 1, &Gj, 0, vb.count)))
+    size_t NB = Gb.total, I = Gi.total, J = Gj.total, Kn = Gk.total;
+    if (NB == 0 || I == 0 || J == 0) return c;
+    if (!gemm_in_bounds(c_off, &Gb, 2, &Gi, 1, &Gj, 1, vc.count))
+        lean_internal_panic("NumLeanOpenCL: tensorGemm: C layout out of bounds");
+    if (Kn > 0 && (!gemm_in_bounds(a_off, &Gb, 0, &Gi, 0, &Gk, 0, va.count) ||
+                   !gemm_in_bounds(b_off, &Gb, 1, &Gk, 1, &Gj, 0, vb.count)))
         lean_internal_panic("NumLeanOpenCL: tensorGemm: A or B layout out of bounds");
     int mi = Gi.rank > 1, mj = Gj.rank > 1, mk = Gk.rank > 1;
     int pack_a = Kn > 0 && (mi || mk), pack_b = Kn > 0 && (mk || mj), pack_c = mi || mj;
@@ -216,7 +241,7 @@ LEAN_EXPORT lean_obj_res numleanopencl_ring_gemm(b_lean_obj_arg n, b_lean_obj_ar
     if (!k) return numleanopencl_panic_msg(c, err);
     numleanopencl_kernel *kpart = NULL, *kfin = NULL;
     if (splits > 1) {
-        char o[256];
+        char o[384];
         snprintf(o, sizeof o, "%s -DTS=%zu", opts, ts);
         kpart = numleanopencl_get_kernel("gemm", o, "gemm_splitk_partial", err, sizeof err);
         if (kpart) kfin = numleanopencl_get_kernel("gemm", o, "gemm_splitk_final", err, sizeof err);
@@ -227,11 +252,15 @@ LEAN_EXPORT lean_obj_res numleanopencl_ring_gemm(b_lean_obj_arg n, b_lean_obj_ar
         snprintf(lopts, sizeof lopts, "-DELEM_BYTES=%zu", eb);
         if (!numleanopencl_get_kernel("layout", lopts, "copy_layout", err, sizeof err)) return numleanopencl_panic_msg(c, err);
     }
+    // One launch for the whole batch, or a host loop over it.
+    int batch_grid = Gb.rank <= 1 && !pack_a && !pack_b && !pack_c && splits <= 1;
+    size_t nloop = batch_grid ? 1 : NB;
     cl_int e;
     const char* what;
     lean_object* r = numleanopencl_buffer_unshare(c, &vc, c != a && c != b, &e, &what);
     if (!r) return numleanopencl_panic_cl(c, what, e);
     cl_mem amem = NULL, bmem = NULL, cmem = numleanopencl_buffer_mem(r), pa = NULL, pb = NULL, pc = NULL;
+    cl_mem partials = NULL;
     int got_a = 0, got_b = 0;
     what = "clCreateBuffer";
     e = numleanopencl_view_device_mem(&va, &amem);
@@ -240,97 +269,98 @@ LEAN_EXPORT lean_obj_res numleanopencl_ring_gemm(b_lean_obj_arg n, b_lean_obj_ar
         e = numleanopencl_view_device_mem(&vb, &bmem);
         if (e == CL_SUCCESS) got_b = 1;
     }
-    // The kernel's strides: one axis per group, or the row-major strides of a packed operand.
-    cl_ulong aoff = a_off, ai = gemm_stride(&Gi, 0), ak = gemm_stride(&Gk, 0);
-    cl_ulong boff = b_off, bk = gemm_stride(&Gk, 1), bj = gemm_stride(&Gj, 0);
-    cl_ulong coff = c_off, ci = gemm_stride(&Gi, 1), cj = gemm_stride(&Gj, 1);
-    if (e == CL_SUCCESS && pack_a) {
-        pa = numleanopencl_alloc(I * Kn * eb, CL_MEM_READ_WRITE, NULL, &e);
+    if (e == CL_SUCCESS && pack_a) pa = numleanopencl_alloc(I * Kn * eb, CL_MEM_READ_WRITE, NULL, &e);
+    if (e == CL_SUCCESS && pack_b) pb = numleanopencl_alloc(Kn * J * eb, CL_MEM_READ_WRITE, NULL, &e);
+    if (e == CL_SUCCESS && pack_c) pc = numleanopencl_alloc(I * J * eb, CL_MEM_READ_WRITE, NULL, &e);
+    if (e == CL_SUCCESS && splits > 1) partials = numleanopencl_alloc(splits * I * J * eb, CL_MEM_READ_WRITE, NULL, &e);
+    numleanopencl_scalar_arg sa, sbeta;
+    numleanopencl_arg alpha_args[3], beta_args[3];
+    numleanopencl_scalar_set_args(alpha, eb, &sa, alpha_args);
+    // `beta = none`: the kernel never reads it; the arguments are `alpha`'s, valid values of the right type.
+    numleanopencl_scalar_set_args(has_beta ? beta : alpha, eb, &sbeta, beta_args);
+    for (size_t q = 0; e == CL_SUCCESS && q < nloop; q++) {
+        // The offsets of this batch index (the grid path: index 0, the batch strides go to the kernel).
+        size_t qa = a_off + (batch_grid ? 0 : gemm_batch_offset(&Gb, 0, q));
+        size_t qb = b_off + (batch_grid ? 0 : gemm_batch_offset(&Gb, 1, q));
+        size_t qc = c_off + (batch_grid ? 0 : gemm_batch_offset(&Gb, 2, q));
+        cl_ulong ab = batch_grid ? gemm_stride(&Gb, 0) : 0, bb = batch_grid ? gemm_stride(&Gb, 1) : 0,
+                 cb = batch_grid ? gemm_stride(&Gb, 2) : 0;
+        // The kernel's strides: one axis per group, or the row-major strides of a packed operand.
+        cl_ulong aoff = qa, ai = gemm_stride(&Gi, 0), ak = gemm_stride(&Gk, 0);
+        cl_ulong boff = qb, bk = gemm_stride(&Gk, 1), bj = gemm_stride(&Gj, 0);
+        cl_ulong coff = qc, ci = gemm_stride(&Gi, 1), cj = gemm_stride(&Gj, 1);
         if (pa) {
-            e = gemm_copy(&Gi, 0, &Gk, 0, a_off, eb, amem, pa, 0, err, sizeof err);
+            e = gemm_copy(&Gi, 0, &Gk, 0, qa, eb, amem, pa, 0, err, sizeof err);
             what = "copy_layout kernel";
             aoff = 0, ai = Kn, ak = 1;
         }
-    }
-    if (e == CL_SUCCESS && pack_b) {
-        pb = numleanopencl_alloc(Kn * J * eb, CL_MEM_READ_WRITE, NULL, &e);
-        if (pb) {
-            e = gemm_copy(&Gk, 1, &Gj, 0, b_off, eb, bmem, pb, 0, err, sizeof err);
+        if (e == CL_SUCCESS && pb) {
+            e = gemm_copy(&Gk, 1, &Gj, 0, qb, eb, bmem, pb, 0, err, sizeof err);
             what = "copy_layout kernel";
             boff = 0, bk = J, bj = 1;
         }
-    }
-    if (e == CL_SUCCESS && pack_c) {
-        pc = numleanopencl_alloc(I * J * eb, CL_MEM_READ_WRITE, NULL, &e);
-        if (pc) {
-            e = gemm_copy(&Gi, 1, &Gj, 1, c_off, eb, cmem, pc, 0, err, sizeof err);
+        if (e == CL_SUCCESS && pc) {
+            // `C` is read only with `beta`; without it the temporary is written whole.
+            if (has_beta) e = gemm_copy(&Gi, 1, &Gj, 1, qc, eb, cmem, pc, 0, err, sizeof err);
             what = "copy_layout kernel";
             coff = 0, ci = J, cj = 1;
         }
-    }
-    if (e == CL_SUCCESS) {
+        if (e != CL_SUCCESS) break;
         cl_mem ka = pa ? pa : amem, kb = pb ? pb : bmem, kc = pc ? pc : cmem;
         cl_ulong ci_ = I, cj_ = J, ck_ = Kn;
-        numleanopencl_scalar_arg sa, sb;
-        numleanopencl_arg alpha_args[3], beta_args[3];
-        numleanopencl_scalar_set_args(alpha, eb, &sa, alpha_args);
-        numleanopencl_scalar_set_args(beta, eb, &sb, beta_args);
-        numleanopencl_arg args[21] = {
+        numleanopencl_arg args[24] = {
             {sizeof ka, &ka},     {sizeof aoff, &aoff}, {sizeof ai, &ai},   {sizeof ak, &ak},   {sizeof kb, &kb},
             {sizeof boff, &boff}, {sizeof bk, &bk},     {sizeof bj, &bj},   {sizeof kc, &kc},   {sizeof coff, &coff},
             {sizeof ci, &ci},     {sizeof cj, &cj},     {sizeof ci_, &ci_}, {sizeof cj_, &cj_}, {sizeof ck_, &ck_},
-            alpha_args[0],        alpha_args[1],        alpha_args[2],      beta_args[0],       beta_args[1],
-            beta_args[2],
+            {sizeof ab, &ab},     {sizeof bb, &bb},     {sizeof cb, &cb},   alpha_args[0],      alpha_args[1],
+            alpha_args[2],        beta_args[0],         beta_args[1],       beta_args[2],
         };
-        size_t local[2], global[2];
-        cl_mem partials = NULL;
         if (splits > 1) {
             // stage 1 over (j tiles, i tiles, slices), stage 2 one work item per output
-            partials = numleanopencl_alloc(splits * I * J * eb, CL_MEM_READ_WRITE, NULL, &e);
-            what = "clCreateBuffer";
-            if (partials) {
-                cl_ulong sp = splits;
-                numleanopencl_arg args3[23];
-                for (int q = 0; q < 21; q++) args3[q] = args[q];
-                args3[21] = (numleanopencl_arg){sizeof sp, &sp};
-                args3[22] = (numleanopencl_arg){sizeof partials, &partials};
-                size_t l3[3] = {ts, ts, 1};
-                size_t g3[3] = {(J + ts - 1) / ts * ts, (I + ts - 1) / ts * ts, splits};
-                e = numleanopencl_launch(kpart, 23, args3, 3, g3, l3);
-                what = "gemm_splitk_partial kernel";
-                if (e == CL_SUCCESS) {
-                    size_t gfin = I * J, lfin;
-                    size_t* plfin = NULL;
-                    if (numleanopencl_local_size_cap() > 0) {
-                        lfin = numleanopencl_local_size(kfin, numleanopencl_local_size_cap());
-                        gfin = (gfin + lfin - 1) / lfin * lfin;
-                        plfin = &lfin;
-                    }
-                    e = numleanopencl_launch(kfin, 23, args3, 1, &gfin, plfin);
-                    what = "gemm_splitk_final kernel";
+            cl_ulong sp = splits;
+            numleanopencl_arg args3[26];
+            for (int t = 0; t < 24; t++) args3[t] = args[t];
+            args3[24] = (numleanopencl_arg){sizeof sp, &sp};
+            args3[25] = (numleanopencl_arg){sizeof partials, &partials};
+            size_t l3[3] = {ts, ts, 1};
+            size_t g3[3] = {(J + ts - 1) / ts * ts, (I + ts - 1) / ts * ts, splits};
+            e = numleanopencl_launch(kpart, 26, args3, 3, g3, l3);
+            what = "gemm_splitk_partial kernel";
+            if (e == CL_SUCCESS) {
+                size_t gfin = I * J, lfin;
+                size_t* plfin = NULL;
+                if (numleanopencl_local_size_cap() > 0) {
+                    lfin = numleanopencl_local_size(kfin, numleanopencl_local_size_cap());
+                    gfin = (gfin + lfin - 1) / lfin * lfin;
+                    plfin = &lfin;
                 }
-                numleanopencl_release_mem(partials);
+                e = numleanopencl_launch(kfin, 26, args3, 1, &gfin, plfin);
+                what = "gemm_splitk_final kernel";
             }
-        } else if (reg) {
-            local[0] = cfg.bn / cfg.tn;
-            local[1] = cfg.bm / cfg.tm;
-            global[0] = (J + cfg.bn - 1) / cfg.bn * local[0];
-            global[1] = (I + cfg.bm - 1) / cfg.bm * local[1];
         } else {
-            local[0] = local[1] = ts;
-            global[0] = (J + ts - 1) / ts * ts;
-            global[1] = (I + ts - 1) / ts * ts;
-        }
-        if (splits <= 1) {
-            e = numleanopencl_launch(k, 21, args, 2, global, local);
+            size_t local[3], global[3];
+            if (reg) {
+                local[0] = cfg.bn / cfg.tn;
+                local[1] = cfg.bm / cfg.tm;
+                global[0] = (J + cfg.bn - 1) / cfg.bn * local[0];
+                global[1] = (I + cfg.bm - 1) / cfg.bm * local[1];
+            } else {
+                local[0] = local[1] = ts;
+                global[0] = (J + ts - 1) / ts * ts;
+                global[1] = (I + ts - 1) / ts * ts;
+            }
+            local[2] = 1;
+            global[2] = batch_grid ? NB : 1;
+            e = numleanopencl_launch(k, 24, args, 3, global, local);
             what = reg ? "gemm_reg kernel" : "gemm_tiled kernel";
         }
         if (e == CL_SUCCESS && pc) {
-            e = gemm_copy(&Gi, 1, &Gj, 1, c_off, eb, cmem, pc, 1, err, sizeof err);
+            e = gemm_copy(&Gi, 1, &Gj, 1, qc, eb, cmem, pc, 1, err, sizeof err);
             what = "copy_layout kernel";
         }
     }
     // Temporaries are released after the enqueue (safe with pending commands).
+    if (partials) numleanopencl_release_mem(partials);
     if (pa) numleanopencl_release_mem(pa);
     if (pb) numleanopencl_release_mem(pb);
     if (pc) numleanopencl_release_mem(pc);
@@ -339,4 +369,36 @@ LEAN_EXPORT lean_obj_res numleanopencl_ring_gemm(b_lean_obj_arg n, b_lean_obj_ar
     if (e == CL_BUILD_PROGRAM_FAILURE) return numleanopencl_panic_msg(r, err);
     if (e != CL_SUCCESS) return numleanopencl_panic_cl(r, what, e);
     return r;
+}
+
+// A fresh device buffer of `count` elements of `eb` bytes, not written (the destination of a `New` product,
+// which overwrites every entry). 1 allocation; none for `count = 0`.
+lean_obj_res numleanopencl_ring_fresh_output(size_t eb, size_t count) {
+    if (count == 0) return numleanopencl_buffer_box(NULL, eb, 0, 0);
+    if (count > SIZE_MAX / eb) lean_internal_panic_out_of_memory();
+    if (!numleanopencl_ensure_init()) return numleanopencl_panic_init(numleanopencl_buffer_box(NULL, eb, 0, 0));
+    cl_int e;
+    cl_mem mem = numleanopencl_alloc(count * eb, CL_MEM_READ_WRITE, NULL, &e);
+    if (!mem) return numleanopencl_panic_cl(numleanopencl_buffer_box(NULL, eb, 0, 0), "clCreateBuffer", e);
+    return numleanopencl_buffer_box(mem, eb, count, count * eb);
+}
+
+// `CLScalar.tensorGemmNewRaw (kind : UInt32) (conjA conjB : UInt8) (alpha : @& KCL) (A B : @& CLBuffer K)
+// (count : USize) (bsExtents isExtents jsExtents ksExtents : @& Array USize) (aOff : USize)
+// (aBs aIs aKs : @& Array USize) (bOff : USize) (bBs bKs bJs : @& Array USize) (cBs cIs cJs : @& Array USize)`:
+// `numleanopencl_ring_gemm` with `beta = none` into a fresh buffer of `count` elements whose layout (offset `0`,
+// the strides `cBs`, `cIs`, `cJs`) is the dense row-major one the Lean side computes: no fill, no read of the
+// destination. 1 allocation more than the product itself.
+LEAN_EXPORT lean_obj_res numleanopencl_ring_gemm_new(b_lean_obj_arg n, b_lean_obj_arg inst, uint32_t kind,
+                                                     uint8_t conj_a, uint8_t conj_b, b_lean_obj_arg alpha,
+                                                     b_lean_obj_arg a, b_lean_obj_arg b, size_t count,
+                                                     b_lean_obj_arg bs_ext, b_lean_obj_arg is_ext,
+                                                     b_lean_obj_arg js_ext, b_lean_obj_arg ks_ext, size_t a_off,
+                                                     b_lean_obj_arg a_bs, b_lean_obj_arg a_is, b_lean_obj_arg a_ks,
+                                                     size_t b_off, b_lean_obj_arg b_bs, b_lean_obj_arg b_ks,
+                                                     b_lean_obj_arg b_js, b_lean_obj_arg c_bs, b_lean_obj_arg c_is,
+                                                     b_lean_obj_arg c_js) {
+    lean_object* c = numleanopencl_ring_fresh_output(numleanopencl_elem_bytes(n), count);
+    return numleanopencl_ring_gemm(n, inst, kind, conj_a, conj_b, 0, alpha, alpha, a, b, c, bs_ext, is_ext, js_ext,
+                                   ks_ext, a_off, a_bs, a_is, a_ks, b_off, b_bs, b_ks, b_js, 0, c_bs, c_is, c_js);
 }

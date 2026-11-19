@@ -133,8 +133,9 @@ def gemvCase (ty : GTy K) (tag : String) {an xn yn : Nat} {ra rc : Rank} {rows :
   let yBack : Tensor K (Fin yn) ← inside Tensor.toHost y0
   let alphaBack : K ← inside OpenCLType.toHost aP
   let betaBack : K ← inside OpenCLType.toHost bP
-  let expected :=
-    (OpenCL.Spec.tensorGemv (Ks := Buffer K) alphaBack betaBack ABack amap xBack xmap yBack ymap hymap).data
+  let specWith (conjA : Bool) (beta : Option K) : Buffer K :=
+    (OpenCL.Spec.tensorGemv (Ks := Buffer K) conjA alphaBack beta ABack amap xBack xmap yBack ymap hymap).data
+  let expected := specWith false (some betaBack)
   let empty := launches == 0
   let alloc := if empty then 0 else 1
   -- a split GEMV (wide rows): one more launch and the partials; its order is not the spec's, so it is
@@ -142,10 +143,14 @@ def gemvCase (ty : GTy K) (tag : String) {an xn yn : Nat} {ra rc : Rank} {rows :
   let extra := if empty then 0 else gemvSplitExtra (HTuple.numel rows) (HTuple.numel cols)
   let launches := launches + extra
   let extraAllocs := extraAllocs + extra
-  let cmp (l : String) (got : Buffer K) : IO (Nat × Nat) :=
-    if extra > 0 then pure (0, 0) else compare ty.toTy l got expected
+  let cmpWith (exp : Buffer K) (l : String) (got : Buffer K) : IO (Nat × Nat) :=
+    if extra > 0 then pure (0, 0) else compare ty.toTy l got exp
+  let cmp := cmpWith expected
+  let runWith (conjA : Bool) (alpha : CL K) (beta : Option (CL K)) (A : (CL K)^[an]) (y : (CL K)^[yn]) :
+      (CL K)^[yn] :=
+    CLScalar.tensorGemv conjA alpha beta A amap xD xmap y ymap hymap
   let run (alpha beta : CL K) (A : (CL K)^[an]) (y : (CL K)^[yn]) : (CL K)^[yn] :=
-    CLScalar.tensorGemv alpha beta A amap xD xmap y ymap hymap
+    runWith false alpha (some beta) A y
   -- exclusive `y`, all four combinations of host and pending scalars
   let mut first : Option (Buffer K) := none
   for (sName, alpha, beta) in [("host/host", aH, bH), ("host/pending", aH, bP), ("pending/host", aP, bH),
@@ -161,8 +166,19 @@ def gemvCase (ty : GTy K) (tag : String) {an xn yn : Nat} {ra rc : Rank} {rows :
     report s!"{label} {sName}" (← cmp s!"{label} {sName}" got)
     if first.isNone then first := some got
   let some got := first | check false s!"{label}: no result"
+  -- `conjA` (a no-op on real scalars) and `beta = none` (`y` not read): against the spec with the same flags
+  for (fName, conjA, beta, betaH) in [("conjA", true, some bP, some betaBack), ("beta none", false, none, none),
+      ("conjA, beta none", true, none, none)] do
+    let y : (CL K)^[yn] ← inside Tensor.ofHost yH
+    let ref ← IO.mkRef (some y)
+    let (res?, d) ← OpenCL.withCounters do
+      ref.modifyGet fun o => (o.map fun y => runWith conjA aP beta AD y, none)
+    let some res := res? | check false s!"{label} {fName}: lost"
+    check (d == { kernelLaunches := launches, allocations := extraAllocs })
+      s!"{label} {fName}: counters {repr d}"
+    report s!"{label} {fName}" (← cmpWith (specWith conjA betaH) s!"{label} {fName}" res.data.toBuffer)
   -- NumLean's sequential reference
-  let seq := (ArrayType.tensorGemv (Ks := Buffer K) alphaBack betaBack ABack amap xBack xmap yBack ymap
+  let seq := (ArrayType.tensorGemv (Ks := Buffer K) false alphaBack (some betaBack) ABack amap xBack xmap yBack ymap
     hymap).data
   sanity ty label ABack amap xBack xmap yBack ymap got seq
   -- shared `y`
@@ -264,7 +280,7 @@ for the threshold measurement only. -/
 unsafe def gemvForced (lgL : UInt32) {m n : Nat} (A : Tensor CLFloat32 (Fin (m * n)))
     (x : Tensor CLFloat32 (Fin n)) (y : Tensor CLFloat32 (Fin m)) : CLBuffer Float32 :=
   let amap := rowMajorAt (h(m).prod h(n)) (m * n) 0 (by simp [HTuple.numel])
-  CLScalar.tensorGemvRaw 0 lgL (1 : CLFloat32) (0 : CLFloat32) A.data x.data y.data
+  CLScalar.tensorGemvRaw 0 lgL 0 1 (1 : CLFloat32) (0 : CLFloat32) A.data x.data y.data
     (CLScalar.layoutExtents h(m)) (CLScalar.layoutExtents h(n)) (CLScalar.layoutOffset amap)
     (loopStrides (amap.stride.fst.toVector.map (·.toScalar.toUSize))).toArray
     (loopStrides (amap.stride.snd.toVector.map (·.toScalar.toUSize))).toArray

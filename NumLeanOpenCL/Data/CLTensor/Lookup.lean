@@ -2,7 +2,7 @@ module
 
 public import NumLeanOpenCL.Data.Ring.Basic
 public import NumLeanOpenCL.Data.CLBuffer.Gather
-public import NumLean.Data.Tensor.Gather
+public import NumLean.Tensor.Gather
 
 /-!
 # Device-resident lookup maps: `CLLookupMap`, `CLTensor.gather`, `CLTensor.scatterAdd`

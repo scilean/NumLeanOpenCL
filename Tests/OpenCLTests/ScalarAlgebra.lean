@@ -16,7 +16,7 @@ launch on host scalars and one launch per operation with a pending operand (no u
 for a host one; `RCOps.re`/`make`/`im` launch nothing.
 -/
 
-open NumLean NumLean.Interfaces.Algebra
+open NumLean
 
 section Instances
 

@@ -554,7 +554,8 @@ static cl_int gemv_pack(numleanopencl_layout* R, numleanopencl_layout* C, size_t
     return CL_SUCCESS;
 }
 
-// `CLScalar.tensorGemvRaw (kind lgL : UInt32) (alpha beta : @& KCL) (A x : @& CLBuffer K) (y : CLBuffer K)
+// `CLScalar.tensorGemvRaw (kind lgL : UInt32) (conjA hasBeta : UInt8) (alpha beta : @& KCL) (A x : @& CLBuffer K)
+// (y : CLBuffer K)
 // (rowExtents colExtents : @& Array USize) (aOff : USize) (aRowStrides aColStrides : @& Array USize)
 // (xOff : USize) (xStrides : @& Array USize) (yOff : USize) (yStrides : @& Array USize)`:
 // `y[yOff + Σ i·yStride] := alpha * dot i + beta * y[…]` for every row `i` below `rowExtents`, where `dot i`
@@ -589,6 +590,7 @@ static size_t gemv_splits(size_t rows, size_t cols) {
 }
 
 LEAN_EXPORT lean_obj_res numleanopencl_ring_gemv(b_lean_obj_arg n, b_lean_obj_arg inst, uint32_t kind, uint32_t lgl,
+                                                 uint8_t conj_a, uint8_t has_beta,
                                                  b_lean_obj_arg alpha, b_lean_obj_arg beta, b_lean_obj_arg a,
                                                  b_lean_obj_arg x, lean_obj_arg y, b_lean_obj_arg row_extents,
                                                  b_lean_obj_arg col_extents, size_t a_off, b_lean_obj_arg a_row_strides,
@@ -599,9 +601,14 @@ LEAN_EXPORT lean_obj_res numleanopencl_ring_gemv(b_lean_obj_arg n, b_lean_obj_ar
     numleanopencl_view_of(n, a, &va);
     numleanopencl_view_of(n, x, &vx);
     numleanopencl_view_of(n, y, &vy);
-    const char* opts;
-    size_t eb = ring_check_elem(kind, &vy, &opts);
+    const char* base_opts;
+    size_t eb = ring_check_elem(kind, &vy, &base_opts);
     if (lgl != 0 && lgl != NUMLEANOPENCL_REDUCE_LOG2_LANES) lean_internal_panic("NumLeanOpenCL: tensorGemv: bad lane count");
+    // `conjA` (complex kinds only: on a real scalar `star` is the identity) and `beta = none` are build options.
+    int complex = kind == NUMLEANOPENCL_RING_COMPLEX32 || kind == NUMLEANOPENCL_RING_COMPLEX64;
+    char opts[320];
+    snprintf(opts, sizeof opts, "%s -DHAS_BETA=%d%s", base_opts, has_beta ? 1 : 0,
+             complex && conj_a ? " -DCONJ_A=1" : "");
     // Rows `(A rows, y)` and columns `(A columns relative to the row offset, x)`.
     numleanopencl_layout R, C;
     size_t roffs[2] = {a_off, y_off};
@@ -685,7 +692,7 @@ LEAN_EXPORT lean_obj_res numleanopencl_ring_gemv(b_lean_obj_arg n, b_lean_obj_ar
         numleanopencl_scalar_arg sa, sb;
         numleanopencl_arg alpha_args[3], beta_args[3];
         numleanopencl_scalar_set_args(alpha, eb, &sa, alpha_args);
-        numleanopencl_scalar_set_args(beta, eb, &sb, beta_args);
+        numleanopencl_scalar_set_args(has_beta ? beta : alpha, eb, &sb, beta_args);  // `none`: never read
         size_t local, global;
         size_t* plocal;
         if (lgl == 0) {
@@ -820,4 +827,21 @@ LEAN_EXPORT lean_obj_res numleanopencl_ring_ger(b_lean_obj_arg n, b_lean_obj_arg
     numleanopencl_view_release(&vy);
     if (e != CL_SUCCESS) return numleanopencl_panic_cl(r, "ring_ger kernel", e);
     return r;
+}
+
+// `CLScalar.tensorGemvNewRaw (kind lgL : UInt32) (conjA : UInt8) (alpha : @& KCL) (A x : @& CLBuffer K)
+// (count : USize) (rowExtents colExtents : @& Array USize) (aOff : USize) (aRowStrides aColStrides : @& Array USize)
+// (xOff : USize) (xStrides yStrides : @& Array USize)`: `numleanopencl_ring_gemv` with `beta = none` into a fresh
+// buffer of `count` elements (offset `0`, the dense row-major strides `yStrides` from the Lean side): no fill, no
+// read of the destination.
+LEAN_EXPORT lean_obj_res numleanopencl_ring_gemv_new(b_lean_obj_arg n, b_lean_obj_arg inst, uint32_t kind, uint32_t lgl,
+                                                     uint8_t conj_a, b_lean_obj_arg alpha, b_lean_obj_arg a,
+                                                     b_lean_obj_arg x, size_t count, b_lean_obj_arg row_extents,
+                                                     b_lean_obj_arg col_extents, size_t a_off,
+                                                     b_lean_obj_arg a_row_strides, b_lean_obj_arg a_col_strides,
+                                                     size_t x_off, b_lean_obj_arg x_strides,
+                                                     b_lean_obj_arg y_strides) {
+    lean_object* y = numleanopencl_ring_fresh_output(numleanopencl_elem_bytes(n), count);
+    return numleanopencl_ring_gemv(n, inst, kind, lgl, conj_a, 0, alpha, alpha, a, x, y, row_extents, col_extents,
+                                   a_off, a_row_strides, a_col_strides, x_off, x_strides, 0, y_strides);
 }

@@ -381,6 +381,25 @@ cl_int numleanopencl_reduce_pack(const numleanopencl_layout* L, size_t l, size_t
 // `*eb`. An unknown kind is an internal panic.
 const char* numleanopencl_ring_options(uint32_t kind, size_t* eb);
 
+// The products of `numleanopencl_gemm.c` and `numleanopencl_ring.c` (also called by the `New` forms).
+lean_obj_res numleanopencl_ring_fresh_output(size_t eb, size_t count);
+LEAN_EXPORT lean_obj_res numleanopencl_ring_gemm(b_lean_obj_arg n, b_lean_obj_arg inst, uint32_t kind, uint8_t conj_a,
+                                                 uint8_t conj_b, uint8_t has_beta, b_lean_obj_arg alpha,
+                                                 b_lean_obj_arg beta, b_lean_obj_arg a, b_lean_obj_arg b,
+                                                 lean_obj_arg c, b_lean_obj_arg bs_ext, b_lean_obj_arg is_ext,
+                                                 b_lean_obj_arg js_ext, b_lean_obj_arg ks_ext, size_t a_off,
+                                                 b_lean_obj_arg a_bs, b_lean_obj_arg a_is, b_lean_obj_arg a_ks,
+                                                 size_t b_off, b_lean_obj_arg b_bs, b_lean_obj_arg b_ks,
+                                                 b_lean_obj_arg b_js, size_t c_off, b_lean_obj_arg c_bs,
+                                                 b_lean_obj_arg c_is, b_lean_obj_arg c_js);
+LEAN_EXPORT lean_obj_res numleanopencl_ring_gemv(b_lean_obj_arg n, b_lean_obj_arg inst, uint32_t kind, uint32_t lgl,
+                                                 uint8_t conj_a, uint8_t has_beta,
+                                                 b_lean_obj_arg alpha, b_lean_obj_arg beta, b_lean_obj_arg a,
+                                                 b_lean_obj_arg x, lean_obj_arg y, b_lean_obj_arg row_extents,
+                                                 b_lean_obj_arg col_extents, size_t a_off, b_lean_obj_arg a_row_strides,
+                                                 b_lean_obj_arg a_col_strides, size_t x_off, b_lean_obj_arg x_strides,
+                                                 size_t y_off, b_lean_obj_arg y_strides);
+
 // Launches the ring kernel `k` once per index of the outer axes of the descriptor `L` (`total > 0`;
 // all asynchronous, global size the inner element count, local size NULL unless capped), with the arguments
 // `(mems[0], off_0, …, mems[nl-1], off_{nl-1}, inner, rank, ext, str_0, …, str_{nl-1}, extra…)`:

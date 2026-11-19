@@ -53,12 +53,14 @@ def gemmCheck (ty : OpenCLTests.RingElementwise.Ty K) (label : String) (I Kn J :
   let one : CL K := OpenCLType.toDevice ty.scalar
   let runOnce : IO (Buffer K) := do
     let C : (CL K)^[I * J] ← inside Tensor.ofHost CH
-    let r ← inside (fun C : (CL K)^[I * J] => CLScalar.tensorGemm one one AD amap BD bmap C cmap hc) C
+    let r ← inside (fun C : (CL K)^[I * J] => CLScalar.tensorGemm false false one (some one) AD amap.unitBatch BD bmap.unitBatch C
+      cmap.unitBatch (FinHTupleMap.injective_unitBatch hc)) C
     return r.data.toBuffer
   let got ← runOnce
   check (OpenCLTests.RingElementwise.allBits ty (← runOnce) == OpenCLTests.RingElementwise.allBits ty got)
     s!"{label}: repeated runs differ"
-  let seq := (ArrayType.tensorGemm (Ks := Buffer K) ty.scalar ty.scalar AH amap BH bmap CH cmap hc).data
+  let seq := (ArrayType.tensorGemm (Ks := Buffer K) false false ty.scalar (some ty.scalar) AH amap.unitBatch BH
+    bmap.unitBatch CH cmap.unitBatch (FinHTupleMap.injective_unitBatch hc)).data
   let g := got.toArray
   let q := seq.toArray
   let a := AH.data.toArray

@@ -1,5 +1,5 @@
 import NumLean
-import NumLean.Data.Tensor.SliceNotation
+import NumLean.Tensor.Notation
 import NumLeanOpenCL
 import OpenCLTests.CLBuffer
 import OpenCLTests.RingElementwise
@@ -153,13 +153,13 @@ def colW (A x : Array Float32) (m n : Nat) : Array Float :=
 
 /-! ### `matVecMul`, `vecMatMul`, `matMul` -/
 
-/-- The zero output of NumLean's `matVecMul`/`vecMatMul`/`matMul` (`Tensor.replicate 0`: a fill launch and an
-allocation) and the one GEMV/GEMM launch, for `m` rows of `n` terms; a wide GEMV (few long rows) is split over
-work-groups: one more launch and one more allocation (`OpenCLTests.RingGemv.gemvSplitExtra`). -/
+/-- NumLean's `matVecMul`/`vecMatMul`/`matMul` write a fresh output (`tensorGemvNew`/`tensorGemmNew`): one
+allocation, not filled, and the one GEMV/GEMM launch, for `m` rows of `n` terms; a wide GEMV (few long rows) is
+split over work-groups: one more launch and one more allocation (`OpenCLTests.RingGemv.gemvSplitExtra`). -/
 def gemvCounters (m n : Nat) : OpenCL.Counters :=
   if m == 0 then {} else
   let x := OpenCLTests.RingGemv.gemvSplitExtra m n
-  cnt (2 + x) (1 + x)
+  cnt (1 + x) (1 + x)
 
 def matVecCase (m n : Nat) : IO Unit := do
   let AH := hostMat m n 0
@@ -316,14 +316,14 @@ def algebra : IO Unit := do
   let got ← runTensor "B[2, :]& := A x (matVecMul into a row slice)"
     (do return (← up AH, ← up xH, ← up BH))
     (fun (p : Mat 17 33 × Vec 33 × Mat 5 17) =>
-      (InjectiveView.set (p.2.2[2, :]&) (Tensor.matVecMul p.1 p.2.1).toView.toView).data) (cnt 3 1)
+      (InjectiveView.set (p.2.2[2, :]&) (Tensor.matVecMul p.1 p.2.1).asView).data) (cnt 2 1)
   exactEq "B[2, :]& := A x" got
-    (InjectiveView.set (BH[2, :]&) (Tensor.matVecMul AH xH).toView.toView).data.data.toArray
+    (InjectiveView.set (BH[2, :]&) (Tensor.matVecMul AH xH).asView).data.data.toArray
   -- `matVecMul` of a submatrix view with a vector slice: short rows (5 terms), bit for bit
   let A2 := hostMat 6 8 500
   let x2 := hostVec 8 11
   let got ← runTensor "View.matVecMul A[1:5, 2:7]& x[0:5]& (short rows)" (do return (← up A2, ← up x2))
-    (fun (p : Mat 6 8 × Vec 8) => View.matVecMul (p.1[1:5, 2:7]&).toView (p.2[0:5]&).toView) (cnt 2 1)
+    (fun (p : Mat 6 8 × Vec 8) => View.matVecMul (p.1[1:5, 2:7]&).toView (p.2[0:5]&).toView) (cnt 1 1)
   exactEq "View.matVecMul A[1:5, 2:7]& x[0:5]&" got
     (View.matVecMul (A2[1:5, 2:7]&).toView (x2[0:5]&).toView).data.toArray
   -- the same with 270 terms per row: the tree, within the GEMV bound
@@ -331,7 +331,7 @@ def algebra : IO Unit := do
   let x3 := hostVec 300 3
   let got ← runTensor "View.matVecMul A[2:34, 10:280]& x[5:275]& (long rows)" (do return (← up A3, ← up x3))
     (fun (p : Mat 40 300 × Vec 300) => View.matVecMul (p.1[2:34, 10:280]&).toView (p.2[5:275]&).toView)
-    (cnt 2 1)
+    (cnt 1 1)
   let subA := (A3[2:34, 10:280]&).toView.extract
   let subx := (x3[5:275]&).toView.extract
   gemvBound "View.matVecMul A[2:34, 10:280]& x[5:275]&" 270

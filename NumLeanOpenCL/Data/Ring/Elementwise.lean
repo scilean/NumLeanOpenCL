@@ -53,7 +53,7 @@ namespace NumLean
 
 namespace CLScalar
 
-open Tensor Interfaces.Algebra
+open Tensor
 open OpenCL (loopShape loopStrides)
 
 section Raw

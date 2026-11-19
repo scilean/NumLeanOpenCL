@@ -298,11 +298,11 @@ def gemvCase (ty : GTy K) (tag : String) {an xn yn : Nat} {ra rc : Rank} {rows :
     let alphaBack ← scalarVal (K := K) al
     let betaBack ← scalarVal (K := K) be
     let expected :=
-      (OpenCL.Spec.tensorGemv (Ks := Buffer K) alphaBack betaBack AH amap xH xmap yH ymap hy).data
-    let (res, d) ← exec mk (fun y => viaGemv (Ks := CLBuffer K) al be AD amap xD xmap y ymap hy)
+      (OpenCL.Spec.tensorGemv (Ks := Buffer K) false alphaBack (some betaBack) AH amap xH xmap yH ymap hy).data
+    let (res, d) ← exec mk (fun y => viaGemv (Ks := CLBuffer K) false al (some be) AD amap xD xmap y ymap hy)
     traffic s!"{label} {nm}" d
     let got := res.data.toBuffer
-    let seq := (viaGemv (Ks := Buffer K) alphaBack betaBack AH amap xH xmap yH ymap hy).data
+    let seq := (viaGemv (Ks := Buffer K) false alphaBack (some betaBack) AH amap xH xmap yH ymap hy).data
     -- a split GEMV (wide rows) does not follow the spec's order: only the sanity bound applies
     if OpenCLTests.RingGemv.gemvSplitExtra (HTuple.numel rows) (HTuple.numel cols) > 0 then
       OpenCLTests.RingGemv.sanity ty s!"{label} {nm} (split)" AH amap xH xmap yH ymap got seq
@@ -311,7 +311,7 @@ def gemvCase (ty : GTy K) (tag : String) {an xn yn : Nat} {ra rc : Rank} {rows :
       if first then
         first := false
         OpenCLTests.RingGemv.sanity ty label AH amap xH xmap yH ymap got seq
-  let f := fun (y : (CL K)^[yn]) => viaGemv (Ks := CLBuffer K) aP bH AD amap xD xmap y ymap hy
+  let f := fun (y : (CL K)^[yn]) => viaGemv (Ks := CLBuffer K) false aP (some bH) AD amap xD xmap y ymap hy
   det label mk f (tensorBits ty.toTy)
   if caps then
     withCaps label do
@@ -357,11 +357,14 @@ def gemmCase (ty : GTy K) (tag : String) {an bn cn : Nat} {ri rj rk : Rank} {is 
       ("pending/pending", aP, bP)] do
     let alphaBack ← scalarVal (K := K) al
     let betaBack ← scalarVal (K := K) be
-    let expected := (viaGemm (Ks := Buffer K) alphaBack betaBack AH amap BH bmap CH cmap hc).data
-    let (res, d) ← exec mk (fun C => viaGemm (Ks := CLBuffer K) al be AD amap BD bmap C cmap hc)
+    let expected := (viaGemm (Ks := Buffer K) false false alphaBack (some betaBack) AH amap.unitBatch BH bmap.unitBatch CH cmap.unitBatch
+      (FinHTupleMap.injective_unitBatch hc)).data
+    let (res, d) ← exec mk (fun C => viaGemm (Ks := CLBuffer K) false false al (some be) AD amap.unitBatch BD bmap.unitBatch C cmap.unitBatch
+      (FinHTupleMap.injective_unitBatch hc))
     traffic s!"{label} {nm}" d
     report s!"{label} {nm}" (← compare ty.toTy s!"{label} {nm}" res.data.toBuffer expected)
-  let f := fun (C : (CL K)^[cn]) => viaGemm (Ks := CLBuffer K) aP bH AD amap BD bmap C cmap hc
+  let f := fun (C : (CL K)^[cn]) => viaGemm (Ks := CLBuffer K) false false aP (some bH) AD amap.unitBatch BD bmap.unitBatch C
+    cmap.unitBatch (FinHTupleMap.injective_unitBatch hc)
   det label mk f (tensorBits ty.toTy)
   if caps then
     withCaps label do
@@ -383,7 +386,8 @@ def gemmLarge (ty : GTy K) : IO Unit := do
   let mk : IO ((CL K)^[(N * N)]) := inside Tensor.ofHost CH
   let al : CL K := OpenCLType.toDevice ty.alpha
   let be : CL K := OpenCLType.toDevice ty.beta
-  let f := fun (C : (CL K)^[(N * N)]) => viaGemm (Ks := CLBuffer K) al be AD amap BD amap C amap hc
+  let f := fun (C : (CL K)^[(N * N)]) => viaGemm (Ks := CLBuffer K) false false al (some be) AD amap.unitBatch BD amap.unitBatch C
+    amap.unitBatch (FinHTupleMap.injective_unitBatch hc)
   let (res, d) ← exec mk f
   traffic label d (some 1)
   let got := res.data.toBuffer.toArray

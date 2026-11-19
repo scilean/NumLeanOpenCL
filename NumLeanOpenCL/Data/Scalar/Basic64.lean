@@ -1,8 +1,12 @@
 module
 
 public import NumLeanOpenCL.Data.Scalar.Basic
-public import NumLean.Data.Scalars.Float64
-public import NumLean.Data.Scalars.Complex64
+public import NumLean.Scalar.Float64
+public import NumLean.Scalar.Complex64
+public import NumLean.Interface.Host.Internal.Complex64.NativeKernels
+public import NumLean.Interface.Host.Internal.Complex64.TensorAlgebra
+public import NumLean.Interface.Host.Internal.Complex64.NativeTensorAlgebra
+public import NumLean.Interface.Host.Internal.Complex64.RealAction
 
 /-!
 # Double-precision device scalars: `CLFloat64` and `CLComplex64`

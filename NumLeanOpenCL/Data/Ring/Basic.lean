@@ -1,7 +1,7 @@
 module
 
 public import NumLeanOpenCL.Data.Tensor
-public import NumLean.Data.ArrayType.TensorAlgebra
+public import NumLean.Interface.Host.Internal.TensorAlgebra
 
 /-!
 # The ring-kernel layer: `CLRingScalar` and the layout descriptor
@@ -24,7 +24,7 @@ public section
 
 namespace NumLean
 
-open Tensor Interfaces.Algebra
+open Tensor
 open OpenCL (loopShape loopStrides)
 
 /-- The device scalar `CL K` of `K` has a ring program (`opencl/ring.cl`), selected by `kind`, and
@@ -88,6 +88,16 @@ extent 1 (as NumLean's `ArrayType.copySliceImpl`). -/
 @[inline] def layoutStrides {r : Rank} {shape : Shape r} {m : Nat} (map : Layout shape h(m)) :
     Array USize :=
   (loopStrides (map.stride.toVector.map (·.toScalar.toUSize))).toArray
+
+/-- The dense row-major strides of the axes `exts` (the last axis fastest). -/
+def rowMajorStrides (exts : Array USize) : Array USize :=
+  (exts.foldr (fun ext (acc : Array USize × USize) => (acc.1.push acc.2, acc.2 * ext)) (#[], 1)).1.reverse
+
+/-- `rowMajorStrides` of `g₁ ++ g₂ ++ g₃`, cut back into the three groups: the strides of the output
+`(b, i, j)` of a dense row-major product. -/
+def rowMajorStrides₃ (g₁ g₂ g₃ : Array USize) : Array USize × Array USize × Array USize :=
+  let s := rowMajorStrides (g₁ ++ g₂ ++ g₃)
+  (s.extract 0 g₁.size, s.extract g₁.size (g₁.size + g₂.size), s.extract (g₁.size + g₂.size) s.size)
 
 variable {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
   [CLScalar K (CL K)] [HasDefaultFlatRepr K (Buffer K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)]

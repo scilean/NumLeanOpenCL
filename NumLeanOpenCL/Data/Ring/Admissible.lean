@@ -1,17 +1,15 @@
 module
 
 public import NumLeanOpenCL.Data.Ring.Basic
-public import NumLean.Data.ArrayType.TensorRounding
-public import NumLean.Data.ArrayType.ComplexTensorRounding
-public import NumLean.Data.Scalars.Float32.TensorRounding
-public import NumLean.Data.Scalars.Float64.TensorRounding
-public import NumLean.Data.Scalars.Complex32.TensorRounding
-public import NumLean.Data.Scalars.Complex64.TensorRounding
+public import NumLean.Rounding.Internal.Host
+public import NumLean.Rounding.Internal.ComplexHost
+public import NumLean.Rounding.Instances
 
 /-!
 # Admissible results of the reductions: any order, as NumLean's rounding laws allow
 
-The reductions on device tensors (`tensorSum`, `tensorDot`, `tensorGemv`, `tensorGemm`) do not promise one
+The reductions on device tensors (`tensorSum`, `tensorDot`, `tensorGemv`, `tensorGemm` and the fresh-output
+`tensorGemvNew`, `tensorGemmNew`) do not promise one
 order of the floating-point operations. Their logical bodies (`Data/Ring/Reduce.lean`, `Gemv.lean`,
 `Gemm.lean`) are an *unspecified admissible value*: `Classical.choose` of the statement that one exists, so
 the only provable fact about the result is that it is admissible, and the kernels are free to pick any
@@ -34,7 +32,7 @@ imply the rounding laws) changes nothing here but the instances below.
 
 namespace NumLean
 
-open Tensor Interfaces.Algebra
+open Tensor
 
 /-- The host implementations whose results a device reduction may return: `Lawful inst` for
 `inst : TensorRingOps (Buffer K) K`, with NumLean's generic kernel among them. -/
@@ -61,20 +59,36 @@ def DotOK {r : Rank} {m n : Nat} {shape : Shape r} (xs : Tensor K (Fin n)) (xmap
   ∃ inst : TensorRingOps (Buffer K) K, Lawful inst ∧ s = inst.tensorDot xs xmap ys ymap
 
 /-- `out` is what some lawful host kernel returns for `tensorGemv …`. -/
-def GemvOK {an xn yn : Nat} {ra rc : Rank} {rows : Shape ra} {cols : Shape rc} (alpha beta : K)
-    (A : Tensor K (Fin an)) (amap : Layout (.prod rows cols) h(an)) (x : Tensor K (Fin xn))
+def GemvOK {an xn yn : Nat} {ra rc : Rank} {rows : Shape ra} {cols : Shape rc} (conjA : Bool) (alpha : K)
+    (beta : Option K) (A : Tensor K (Fin an)) (amap : Layout (.prod rows cols) h(an)) (x : Tensor K (Fin xn))
     (xmap : Layout cols h(xn)) (y : Tensor K (Fin yn)) (ymap : Layout rows h(yn))
     (hymap : ymap.Injective) (out : Tensor K (Fin yn)) : Prop :=
   ∃ inst : TensorRingOps (Buffer K) K, Lawful inst ∧
-    out = inst.tensorGemv alpha beta A amap x xmap y ymap hymap
+    out = inst.tensorGemv conjA alpha beta A amap x xmap y ymap hymap
 
 /-- `out` is what some lawful host kernel returns for `tensorGemm …`. -/
-def GemmOK {an bn cn : Nat} {ri rj rk : Rank} {is : Shape ri} {js : Shape rj} {ks : Shape rk}
-    (alpha beta : K) (A : Tensor K (Fin an)) (amap : Layout (.prod is ks) h(an))
-    (B : Tensor K (Fin bn)) (bmap : Layout (.prod ks js) h(bn)) (C : Tensor K (Fin cn))
-    (cmap : Layout (.prod is js) h(cn)) (hcmap : cmap.Injective) (out : Tensor K (Fin cn)) : Prop :=
+def GemmOK {an bn cn : Nat} {rb ri rj rk : Rank} {bs : Shape rb} {is : Shape ri} {js : Shape rj}
+    {ks : Shape rk} (conjA conjB : Bool) (alpha : K) (beta : Option K) (A : Tensor K (Fin an))
+    (amap : Layout (.prod bs (.prod is ks)) h(an)) (B : Tensor K (Fin bn))
+    (bmap : Layout (.prod bs (.prod ks js)) h(bn)) (C : Tensor K (Fin cn))
+    (cmap : Layout (.prod bs (.prod is js)) h(cn)) (hcmap : cmap.Injective) (out : Tensor K (Fin cn)) : Prop :=
   ∃ inst : TensorRingOps (Buffer K) K, Lawful inst ∧
-    out = inst.tensorGemm alpha beta A amap B bmap C cmap hcmap
+    out = inst.tensorGemm conjA conjB alpha beta A amap B bmap C cmap hcmap
+
+/-- `out` is what some lawful host kernel returns for `tensorGemvNew …`. -/
+def GemvNewOK {an xn : Nat} {ra rc : Rank} {rows : Shape ra} {cols : Shape rc} (conjA : Bool) (alpha : K)
+    (A : Tensor K (Fin an)) (amap : Layout (.prod rows cols) h(an)) (x : Tensor K (Fin xn))
+    (xmap : Layout cols h(xn)) (out : Tensor K (Fin rows.numel)) : Prop :=
+  ∃ inst : TensorRingOps (Buffer K) K, Lawful inst ∧
+    out = inst.tensorGemvNew conjA alpha A amap x xmap
+
+/-- `out` is what some lawful host kernel returns for `tensorGemmNew …`. -/
+def GemmNewOK {an bn : Nat} {rb ri rj rk : Rank} {bs : Shape rb} {is : Shape ri} {js : Shape rj}
+    {ks : Shape rk} (conjA conjB : Bool) (alpha : K) (A : Tensor K (Fin an))
+    (amap : Layout (.prod bs (.prod is ks)) h(an)) (B : Tensor K (Fin bn))
+    (bmap : Layout (.prod bs (.prod ks js)) h(bn)) (out : Tensor K (Fin (bs.prod (is.prod js)).numel)) : Prop :=
+  ∃ inst : TensorRingOps (Buffer K) K, Lawful inst ∧
+    out = inst.tensorGemmNew conjA conjB alpha A amap B bmap
 
 theorem sumOK_exists {r : Rank} {n : Nat} {shape : Shape r} (xs : Tensor K (Fin n))
     (xmap : Layout shape h(n)) : ∃ s, SumOK xs xmap s :=
@@ -86,17 +100,31 @@ theorem dotOK_exists {r : Rank} {m n : Nat} {shape : Shape r} (xs : Tensor K (Fi
   ⟨_, _, generic_lawful, rfl⟩
 
 theorem gemvOK_exists {an xn yn : Nat} {ra rc : Rank} {rows : Shape ra} {cols : Shape rc}
-    (alpha beta : K) (A : Tensor K (Fin an)) (amap : Layout (.prod rows cols) h(an))
-    (x : Tensor K (Fin xn)) (xmap : Layout cols h(xn)) (y : Tensor K (Fin yn))
-    (ymap : Layout rows h(yn)) (hymap : ymap.Injective) :
-    ∃ out, GemvOK alpha beta A amap x xmap y ymap hymap out :=
+    (conjA : Bool) (alpha : K) (beta : Option K) (A : Tensor K (Fin an))
+    (amap : Layout (.prod rows cols) h(an)) (x : Tensor K (Fin xn)) (xmap : Layout cols h(xn))
+    (y : Tensor K (Fin yn)) (ymap : Layout rows h(yn)) (hymap : ymap.Injective) :
+    ∃ out, GemvOK conjA alpha beta A amap x xmap y ymap hymap out :=
   ⟨_, _, generic_lawful, rfl⟩
 
-theorem gemmOK_exists {an bn cn : Nat} {ri rj rk : Rank} {is : Shape ri} {js : Shape rj} {ks : Shape rk}
-    (alpha beta : K) (A : Tensor K (Fin an)) (amap : Layout (.prod is ks) h(an))
-    (B : Tensor K (Fin bn)) (bmap : Layout (.prod ks js) h(bn)) (C : Tensor K (Fin cn))
-    (cmap : Layout (.prod is js) h(cn)) (hcmap : cmap.Injective) :
-    ∃ out, GemmOK alpha beta A amap B bmap C cmap hcmap out :=
+theorem gemmOK_exists {an bn cn : Nat} {rb ri rj rk : Rank} {bs : Shape rb} {is : Shape ri} {js : Shape rj}
+    {ks : Shape rk} (conjA conjB : Bool) (alpha : K) (beta : Option K) (A : Tensor K (Fin an))
+    (amap : Layout (.prod bs (.prod is ks)) h(an)) (B : Tensor K (Fin bn))
+    (bmap : Layout (.prod bs (.prod ks js)) h(bn)) (C : Tensor K (Fin cn))
+    (cmap : Layout (.prod bs (.prod is js)) h(cn)) (hcmap : cmap.Injective) :
+    ∃ out, GemmOK conjA conjB alpha beta A amap B bmap C cmap hcmap out :=
+  ⟨_, _, generic_lawful, rfl⟩
+
+theorem gemvNewOK_exists {an xn : Nat} {ra rc : Rank} {rows : Shape ra} {cols : Shape rc}
+    (conjA : Bool) (alpha : K) (A : Tensor K (Fin an)) (amap : Layout (.prod rows cols) h(an))
+    (x : Tensor K (Fin xn)) (xmap : Layout cols h(xn)) :
+    ∃ out, GemvNewOK conjA alpha A amap x xmap out :=
+  ⟨_, _, generic_lawful, rfl⟩
+
+theorem gemmNewOK_exists {an bn : Nat} {rb ri rj rk : Rank} {bs : Shape rb} {is : Shape ri} {js : Shape rj}
+    {ks : Shape rk} (conjA conjB : Bool) (alpha : K) (A : Tensor K (Fin an))
+    (amap : Layout (.prod bs (.prod is ks)) h(an)) (B : Tensor K (Fin bn))
+    (bmap : Layout (.prod bs (.prod ks js)) h(bn)) :
+    ∃ out, GemmNewOK conjA conjB alpha A amap B bmap out :=
   ⟨_, _, generic_lawful, rfl⟩
 
 end CLRoundingSpec

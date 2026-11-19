@@ -5,11 +5,12 @@ public import NumLeanOpenCL.Spec.Reduce
 /-!
 # The GPU specification of `tensorGemv`
 
-`OpenCL.Spec.tensorGemv alpha beta A amap x xmap y ymap hymap` is what the unsplit OpenCL GEMV kernels compute
+`OpenCL.Spec.tensorGemv conjA alpha beta A amap x xmap y ymap hymap` is what the unsplit OpenCL GEMV kernels compute
 (the tests compare against it; the logical body of `CLScalar.tensorGemv` is an admissible value, and wide rows
 are split over work-groups in another order): at every row `i` of `ymap`, `y[ymap i] := alpha * dot i + beta * y[ymap i]`, NumLean's
 `Vector.tensorGemv` with the row dot `dot i` taken in the reduction tree of plan rule 5 restricted to one
-work-group (`treeReduce (gemvLog2Lanes c) 0 c`, `c = cols.numel`):
+work-group (`treeReduce (gemvLog2Lanes c) 0 c`, `c = cols.numel`), the entries of `A` read as
+`starIf conjA a` and `beta = none` writing `alpha * dot i` (NumLean's signature):
 
 * short rows (`c < gemvTreeMinCols`): one lane, `treeReduce 0 0`, the sequential left fold from `0`
   over the columns in row-major order (`treeReduce_zero_zero`), which is NumLean's order; one work item
@@ -43,21 +44,29 @@ def gemvCol {rc : Rank} {cols : Shape rc} (j : Fin (HTuple.numel cols)) : FinHTu
 variable {Ks : Type} {K : Type} [ArrayType Ks K] [HasDefaultFlatRepr K Ks]
 
 /-- The row dot of row `i`: the tree of `gemvLog2Lanes c` lanes in one group over
-`A[amap (i, col j)] * x[xmap (col j)]`, `j` in row-major order. -/
-def gemvRowDot [Add K] [Zero K] [Mul K] {an xn : Nat} {ra rc : Rank} {rows : Shape ra}
-    {cols : Shape rc} (A : Tensor K (Fin an)) (amap : Layout (.prod rows cols) h(an))
+`op(A)[amap (i, col j)] * x[xmap (col j)]`, `j` in row-major order, `op` = `starIf conjA`. -/
+def gemvRowDot [Add K] [Zero K] [Mul K] [Star K] {an xn : Nat} {ra rc : Rank} {rows : Shape ra}
+    {cols : Shape rc} (conjA : Bool) (A : Tensor K (Fin an)) (amap : Layout (.prod rows cols) h(an))
     (x : Tensor K (Fin xn)) (xmap : Layout cols h(xn)) (i : FinHTuple rows) : K :=
   treeReduce (gemvLog2Lanes (HTuple.numel cols)) 0 (HTuple.numel cols) fun j =>
-    A.atLayout amap (i.prod (gemvCol j)) * x.atLayout xmap (gemvCol j)
+    starIf conjA (A.atLayout amap (i.prod (gemvCol j))) * x.atLayout xmap (gemvCol j)
 
-/-- The logical body of the OpenCL `tensorGemv`: `y[ymap i] := alpha * gemvRowDot i + beta * y[ymap i]`
+/-- The output entry of a row: `alpha * dot + beta * yi`, or `alpha * dot` for `beta = none` (`y` not
+read), as NumLean's `Vector.tensorGemv`. -/
+def gemvOut [Add K] [Mul K] (alpha : K) (beta : Option K) (dot yi : K) : K :=
+  match beta with
+  | some β => alpha * dot + β * yi
+  | none => alpha * dot
+
+/-- What the unsplit OpenCL `tensorGemv` computes: `y[ymap i] := gemvOut alpha beta (gemvRowDot i) y[ymap i]`
 at every row `i`, the other entries of `y` unchanged. -/
-def tensorGemv [Add K] [Zero K] [Mul K] {an xn yn : Nat} {ra rc : Rank} {rows : Shape ra}
-    {cols : Shape rc} (alpha beta : K) (A : Tensor K (Fin an)) (amap : Layout (.prod rows cols) h(an))
+def tensorGemv [Add K] [Zero K] [Mul K] [Star K] {an xn yn : Nat} {ra rc : Rank} {rows : Shape ra}
+    {cols : Shape rc} (conjA : Bool) (alpha : K) (beta : Option K) (A : Tensor K (Fin an))
+    (amap : Layout (.prod rows cols) h(an))
     (x : Tensor K (Fin xn)) (xmap : Layout cols h(xn)) (y : Tensor K (Fin yn))
     (ymap : Layout rows h(yn)) (_hymap : ymap.Injective) : Tensor K (Fin yn) :=
   ofVector (Layout.map ymap y.toVector fun i yi =>
-    alpha * gemvRowDot A amap x xmap i + beta * yi)
+    gemvOut alpha beta (gemvRowDot conjA A amap x xmap i) yi)
 
 theorem gemvLog2Lanes_of_lt {c : Nat} (h : c < gemvTreeMinCols) : gemvLog2Lanes c = 0 := by
   simp [gemvLog2Lanes, h]
@@ -66,23 +75,23 @@ theorem gemvLog2Lanes_of_le {c : Nat} (h : gemvTreeMinCols ≤ c) : gemvLog2Lane
   simp [gemvLog2Lanes, Nat.not_lt.mpr h]
 
 /-- Short rows: the row dot is the sequential left fold from `0` over the columns in row-major order. -/
-theorem gemvRowDot_of_lt [Add K] [Zero K] [Mul K] {an xn : Nat} {ra rc : Rank} {rows : Shape ra}
-    {cols : Shape rc} (A : Tensor K (Fin an)) (amap : Layout (.prod rows cols) h(an))
+theorem gemvRowDot_of_lt [Add K] [Zero K] [Mul K] [Star K] {an xn : Nat} {ra rc : Rank} {rows : Shape ra}
+    {cols : Shape rc} (conjA : Bool) (A : Tensor K (Fin an)) (amap : Layout (.prod rows cols) h(an))
     (x : Tensor K (Fin xn)) (xmap : Layout cols h(xn)) (i : FinHTuple rows)
     (h : HTuple.numel cols < gemvTreeMinCols) :
-    gemvRowDot A amap x xmap i =
+    gemvRowDot conjA A amap x xmap i =
       Fin.foldl (HTuple.numel cols) (fun acc j =>
-        acc + A.atLayout amap (i.prod (gemvCol j)) * x.atLayout xmap (gemvCol j)) 0 := by
+        acc + starIf conjA (A.atLayout amap (i.prod (gemvCol j))) * x.atLayout xmap (gemvCol j)) 0 := by
   rw [gemvRowDot, gemvLog2Lanes_of_lt h]
   exact treeReduce_zero_zero _ _
 
 /-- The entries of `tensorGemv`: at a row position the GEMV expression, elsewhere `y` unchanged. -/
-theorem toVector_tensorGemv [Add K] [Zero K] [Mul K] {an xn yn : Nat} {ra rc : Rank} {rows : Shape ra}
-    {cols : Shape rc} (alpha beta : K) (A : Tensor K (Fin an)) (amap : Layout (.prod rows cols) h(an))
+theorem toVector_tensorGemv [Add K] [Zero K] [Mul K] [Star K] {an xn yn : Nat} {ra rc : Rank}
+    {rows : Shape ra} {cols : Shape rc} (conjA : Bool) (alpha : K) (beta : Option K) (A : Tensor K (Fin an)) (amap : Layout (.prod rows cols) h(an))
     (x : Tensor K (Fin xn)) (xmap : Layout cols h(xn)) (y : Tensor K (Fin yn))
     (ymap : Layout rows h(yn)) (hymap : ymap.Injective) :
-    (tensorGemv alpha beta A amap x xmap y ymap hymap).toVector =
-      Layout.map ymap y.toVector fun i yi => alpha * gemvRowDot A amap x xmap i + beta * yi :=
+    (tensorGemv conjA alpha beta A amap x xmap y ymap hymap).toVector =
+      Layout.map ymap y.toVector fun i yi => gemvOut alpha beta (gemvRowDot conjA A amap x xmap i) yi :=
   Tensor.toVector_ofVector _
 
 end NumLean.OpenCL.Spec

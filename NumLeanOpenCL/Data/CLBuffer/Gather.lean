@@ -1,8 +1,9 @@
 module
 
 public import NumLeanOpenCL.Data.CLBuffer.Layout
-public import NumLean.Data.Vector.TensorType.CopyGather
-public import NumLean.Data.Tensor.Lookup
+public import NumLean.Interface.Spec.TensorType
+public import NumLean.Interface.Spec.TensorTypeLemmas
+public import NumLean.Tensor.Lookup
 
 /-!
 # `CLBuffer`: block gather on the device

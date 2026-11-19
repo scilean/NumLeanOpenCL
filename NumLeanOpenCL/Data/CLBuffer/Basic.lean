@@ -1,6 +1,8 @@
 module
 
-public import NumLean.Data.Buffer
+public import NumLean.Storage.Buffer
+public import NumLean.Storage.BufferLemmas
+public import NumLean.Interface.Host.Internal.Buffer
 
 /-!
 # `CLBuffer K`: device buffers modelled by `Buffer K`

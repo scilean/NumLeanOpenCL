@@ -1,8 +1,8 @@
 module
 
 public import NumLeanOpenCL.Data.CLBuffer.Basic
-public import NumLean.Data.Scalars.Float32
-public import NumLean.Data.Scalars.Complex32
+public import NumLean.Scalar.Float32
+public import NumLean.Scalar.Complex32
 
 /-!
 # Device scalars: `OpenCLType`, `CL`, `CLFloat32` and `CLComplex32`

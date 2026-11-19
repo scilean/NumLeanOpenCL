@@ -1,7 +1,7 @@
 module
 
 public import NumLeanOpenCL.Data.Ring.Basic
-public import NumLean.Data.ArrayType.TensorScatter
+public import NumLean.Interface.Host.Internal.TensorScatter
 
 /-!
 # `tensorScatterAdd` without atomics
@@ -31,7 +31,7 @@ namespace NumLean
 
 namespace CLScalar
 
-open Tensor Interfaces.Algebra
+open Tensor
 
 section Raw
 

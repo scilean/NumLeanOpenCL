@@ -3,8 +3,8 @@ module
 public import NumLeanOpenCL.Data.Tensor.ArrayType
 public import NumLeanOpenCL.Data.CLBuffer.Layout
 public import NumLeanOpenCL.Data.CLBuffer.Gather
-public import NumLean.Data.ArrayType.TensorType
-public import NumLean.Data.Tensor.Notation
+public import NumLean.Interface.Host.Internal.TensorType
+public import NumLean.Tensor.Notation
 
 /-!
 # `TensorType (CLBuffer K)`: data movement on device tensors

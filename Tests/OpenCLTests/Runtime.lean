@@ -101,7 +101,8 @@ def testSelection : IO Unit := do
       s!"NUMLEAN_OPENCL_DEVICE={bad}: the error does not name the variable: {out.stderr}"
 
 /-- The option sets used for each embedded source (`fill`: every size class; `scalar`, `ring`,
-`reduce`, `gemv`, `scatter` and `gemm`: the real and the complex program; `gemm` with the tile sizes 16, 8, 1;
+`reduce`, `gemv`, `scatter` and `gemm`: the real and the complex program, `gemv` and `gemm` with and without
+`beta` and the complex ones also with the conjugation flags; `gemm` with the tile sizes 16, 8, 1;
 `rops`: the real program only, complex scalars have no `ROps`). -/
 def programOptions (name : String) : Option (Array String) :=
   match name with
@@ -110,11 +111,15 @@ def programOptions (name : String) : Option (Array String) :=
   | "scalar" => some #["-DT=float -DR=float -DIS_COMPLEX=0", "-DT=float2 -DR=float -DIS_COMPLEX=1"]
   | "ring" => some #["-DT=float -DR=float -DIS_COMPLEX=0", "-DT=float2 -DR=float -DIS_COMPLEX=1"]
   | "reduce" => some #["-DT=float -DR=float -DIS_COMPLEX=0", "-DT=float2 -DR=float -DIS_COMPLEX=1"]
-  | "gemv" => some #["-DT=float -DR=float -DIS_COMPLEX=0", "-DT=float2 -DR=float -DIS_COMPLEX=1"]
+  | "gemv" => some #["-DT=float -DR=float -DIS_COMPLEX=0 -DHAS_BETA=1", "-DT=float -DR=float -DIS_COMPLEX=0 -DHAS_BETA=0",
+      "-DT=float2 -DR=float -DIS_COMPLEX=1 -DHAS_BETA=1", "-DT=float2 -DR=float -DIS_COMPLEX=1 -DHAS_BETA=0 -DCONJ_A=1"]
   | "scatter" => some #["-DT=float -DR=float -DIS_COMPLEX=0", "-DT=float2 -DR=float -DIS_COMPLEX=1"]
   | "rops" => some #["-DT=float -DR=float -DIS_COMPLEX=0"]
   | "gemm" => some ((#[16, 8, 1] : Array Nat).flatMap fun ts =>
-      #[s!"-DT=float -DR=float -DIS_COMPLEX=0 -DTS={ts}", s!"-DT=float2 -DR=float -DIS_COMPLEX=1 -DTS={ts}"])
+      #[s!"-DT=float -DR=float -DIS_COMPLEX=0 -DHAS_BETA=1 -DTS={ts}",
+        s!"-DT=float -DR=float -DIS_COMPLEX=0 -DHAS_BETA=0 -DTS={ts}",
+        s!"-DT=float2 -DR=float -DIS_COMPLEX=1 -DHAS_BETA=1 -DTS={ts}",
+        s!"-DT=float2 -DR=float -DIS_COMPLEX=1 -DHAS_BETA=0 -DCONJ_A=1 -DCONJ_B=1 -DTS={ts}"])
   | _ => none
 
 def failsWith (act : IO Unit) (needle : String) (msg : String) : IO Unit := do

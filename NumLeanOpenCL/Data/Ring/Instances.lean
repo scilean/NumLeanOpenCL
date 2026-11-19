@@ -6,8 +6,9 @@ public import NumLeanOpenCL.Data.Ring.Gemv
 public import NumLeanOpenCL.Data.Ring.Gemm
 public import NumLeanOpenCL.Data.Ring.Scatter
 public import NumLeanOpenCL.Data.Tensor.TensorType
-public import NumLean.Interfaces.TensorAlgebra
-public import NumLean.Interfaces.TensorScatter
+public import NumLean.Interface.TensorAlgebra
+public import NumLean.Interface.TensorAlgebraLemmas
+public import NumLean.Interface.TensorScatter
 
 /-!
 # `TensorRingOps (CLBuffer K) (CL K)` and `TensorScatterAddOps (CLBuffer K) (CL K)`
@@ -32,7 +33,6 @@ public section
 
 namespace NumLean
 
-open Interfaces.Algebra
 
 /-- The ring operations of the tensor algebra on device tensors run as kernels. -/
 instance instTensorRingOpsCLBuffer {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] {KCL : Type}
@@ -49,6 +49,8 @@ instance instTensorRingOpsCLBuffer {K : Type} {n : Nat} [ByteRepr K n] [NeZero n
   tensorGemv := CLScalar.tensorGemv
   tensorGer := CLScalar.tensorGer
   tensorGemm := CLScalar.tensorGemm
+  tensorGemvNew := CLScalar.tensorGemvNew
+  tensorGemmNew := CLScalar.tensorGemmNew
 
 /-- Ordered scatter-add on device tensors runs as a kernel. -/
 instance instTensorScatterAddOpsCLBuffer {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] {KCL : Type}

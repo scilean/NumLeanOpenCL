@@ -27,7 +27,6 @@ public section
 
 namespace NumLean
 
-open NumLean.Interfaces.Algebra
 
 namespace CLComplex32
 

@@ -24,7 +24,6 @@ public section
 
 namespace NumLean
 
-open NumLean.Interfaces.Algebra
 
 namespace CLFloat32
 

@@ -1,7 +1,7 @@
 module
 
 public import NumLeanOpenCL.Data.Tensor.ArrayType
-public import NumLean.Data.Tensor.HasFlatRepr
+public import NumLean.Tensor.HasFlatRepr
 
 /-!
 # `Tensor.toHost` and `Tensor.ofHost`: one bulk transfer each

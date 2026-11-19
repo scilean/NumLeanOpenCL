@@ -26,7 +26,7 @@ public section
 
 namespace NumLean
 
-open Tensor Interfaces.Algebra
+open Tensor
 
 /-! ### `ToReal` on device scalars: the host value's -/
 
@@ -166,27 +166,50 @@ theorem lawfulRoundingTensorRingOps [ROps K] [ToReal K] [ROps (CL K)] [ToReal (C
       tensorGer alpha x xmap y ymap A amap hamap := rfl
     simp only [hd, htoReal, hfin, ← atLayout_toHost, toHost_tensorGer, hu, hη] at h ⊢
     exact h
-  tensorGemv_error_le {an xn yn ra rc rows cols} alpha beta A amap x xmap y ymap hymap i := by
-    have hadm := tensorGemv_admissible alpha beta A amap x xmap y ymap hymap
+  tensorGemv_error_le {an xn yn ra rc rows cols} conjA alpha beta A amap x xmap y ymap hymap i := by
+    have hadm := tensorGemv_admissible conjA alpha beta A amap x xmap y ymap hymap
     unfold CLRoundingSpec.GemvOK at hadm
     obtain ⟨inst, hL, heq⟩ := hadm
-    have h := (hlaw inst hL).tensorGemv_error_le (OpenCLType.toHost alpha) (OpenCLType.toHost beta)
+    have h := (hlaw inst hL).tensorGemv_error_le conjA (OpenCLType.toHost alpha) (beta.map OpenCLType.toHost)
       (Tensor.toHost (X := K) A) amap (Tensor.toHost (X := K) x) xmap (Tensor.toHost (X := K) y) ymap
       hymap i
-    have hd : TensorRingOps.tensorGemv (Ks := CLBuffer K) alpha beta A amap x xmap y ymap hymap =
-      tensorGemv alpha beta A amap x xmap y ymap hymap := rfl
-    simp only [hd, htoReal, hfin, ← atLayout_toHost, heq, hu, hη] at h ⊢
+    have hd : TensorRingOps.tensorGemv (Ks := CLBuffer K) conjA alpha beta A amap x xmap y ymap hymap =
+      tensorGemv conjA alpha beta A amap x xmap y ymap hymap := rfl
+    have hfun : (toReal : CL K → ℝ) = fun a => toReal (OpenCLType.toHost a : K) := funext htoReal
+    simp only [hd, hfun, hfin, ← atLayout_toHost, heq, hu, hη, Option.map_map, Function.comp_def] at h ⊢
     exact h
-  tensorGemm_error_le {an bn cn ri rj rk is js ks} alpha beta A amap B bmap C cmap hcmap i j := by
-    have hadm := tensorGemm_admissible alpha beta A amap B bmap C cmap hcmap
+  tensorGemm_error_le {an bn cn rb ri rj rk bs is js ks} conjA conjB alpha beta A amap B bmap C cmap hcmap
+      b i j := by
+    have hadm := tensorGemm_admissible conjA conjB alpha beta A amap B bmap C cmap hcmap
     unfold CLRoundingSpec.GemmOK at hadm
     obtain ⟨inst, hL, heq⟩ := hadm
-    have h := (hlaw inst hL).tensorGemm_error_le (OpenCLType.toHost alpha) (OpenCLType.toHost beta)
-      (Tensor.toHost (X := K) A) amap (Tensor.toHost (X := K) B) bmap (Tensor.toHost (X := K) C) cmap
-      hcmap i j
-    have hd : TensorRingOps.tensorGemm (Ks := CLBuffer K) alpha beta A amap B bmap C cmap hcmap =
-      tensorGemm alpha beta A amap B bmap C cmap hcmap := rfl
-    simp only [hd, htoReal, hfin, ← atLayout_toHost, heq, hu, hη] at h ⊢
+    have h := (hlaw inst hL).tensorGemm_error_le conjA conjB (OpenCLType.toHost alpha)
+      (beta.map OpenCLType.toHost) (Tensor.toHost (X := K) A) amap (Tensor.toHost (X := K) B) bmap
+      (Tensor.toHost (X := K) C) cmap hcmap b i j
+    have hd : TensorRingOps.tensorGemm (Ks := CLBuffer K) conjA conjB alpha beta A amap B bmap C cmap hcmap =
+      tensorGemm conjA conjB alpha beta A amap B bmap C cmap hcmap := rfl
+    have hfun : (toReal : CL K → ℝ) = fun a => toReal (OpenCLType.toHost a : K) := funext htoReal
+    simp only [hd, hfun, hfin, ← atLayout_toHost, heq, hu, hη, Option.map_map, Function.comp_def] at h ⊢
+    exact h
+  tensorGemvNew_error_le {an xn ra rc rows cols} conjA alpha A amap x xmap i := by
+    have hadm := tensorGemvNew_admissible conjA alpha A amap x xmap
+    unfold CLRoundingSpec.GemvNewOK at hadm
+    obtain ⟨inst, hL, heq⟩ := hadm
+    have h := (hlaw inst hL).tensorGemvNew_error_le conjA (OpenCLType.toHost alpha)
+      (Tensor.toHost (X := K) A) amap (Tensor.toHost (X := K) x) xmap i
+    have hd : TensorRingOps.tensorGemvNew (Ks := CLBuffer K) conjA alpha A amap x xmap =
+      tensorGemvNew conjA alpha A amap x xmap := rfl
+    simp only [hd, htoReal, hfin, ← atLayout_toHost, ← getElem_toHost, heq, hu, hη] at h ⊢
+    exact h
+  tensorGemmNew_error_le {an bn rb ri rj rk bs is js ks} conjA conjB alpha A amap B bmap b i j := by
+    have hadm := tensorGemmNew_admissible conjA conjB alpha A amap B bmap
+    unfold CLRoundingSpec.GemmNewOK at hadm
+    obtain ⟨inst, hL, heq⟩ := hadm
+    have h := (hlaw inst hL).tensorGemmNew_error_le conjA conjB (OpenCLType.toHost alpha)
+      (Tensor.toHost (X := K) A) amap (Tensor.toHost (X := K) B) bmap b i j
+    have hd : TensorRingOps.tensorGemmNew (Ks := CLBuffer K) conjA conjB alpha A amap B bmap =
+      tensorGemmNew conjA conjB alpha A amap B bmap := rfl
+    simp only [hd, htoReal, hfin, ← atLayout_toHost, ← getElem_toHost, heq, hu, hη] at h ⊢
     exact h
 
 /-! ### The transfer for complex scalars -/
@@ -255,27 +278,56 @@ theorem lawfulRoundingComplexTensorRingOps {R : Type} {RCL : Type} [OpenCLType R
       tensorGer alpha x xmap y ymap A amap hamap := rfl
     simp only [hd, toHost_tensorGer, htoC, hfin, ← atLayout_toHost, hu, hη, cmulRelErr, cmulAbsErr, cdotAbsErr] at h ⊢
     exact h
-  tensorGemv_error_le {an xn yn ra rc rows cols} alpha beta A amap x xmap y ymap hymap i := by
-    have hadm := tensorGemv_admissible alpha beta A amap x xmap y ymap hymap
+  tensorGemv_error_le {an xn yn ra rc rows cols} conjA alpha beta A amap x xmap y ymap hymap i := by
+    have hadm := tensorGemv_admissible conjA alpha beta A amap x xmap y ymap hymap
     unfold CLRoundingSpec.GemvOK at hadm
     obtain ⟨inst, hL, heq⟩ := hadm
-    have h := (hlaw inst hL).tensorGemv_error_le (OpenCLType.toHost alpha) (OpenCLType.toHost beta)
+    have h := (hlaw inst hL).tensorGemv_error_le conjA (OpenCLType.toHost alpha) (beta.map OpenCLType.toHost)
       (Tensor.toHost (X := K) A) amap (Tensor.toHost (X := K) x) xmap (Tensor.toHost (X := K) y) ymap
       hymap i
-    have hd : TensorRingOps.tensorGemv (Ks := CLBuffer K) alpha beta A amap x xmap y ymap hymap =
-      tensorGemv alpha beta A amap x xmap y ymap hymap := rfl
-    simp only [hd, heq, htoC, hfin, ← atLayout_toHost, hu, hη, cmulRelErr, cmulAbsErr, cdotAbsErr] at h ⊢
+    have hd : TensorRingOps.tensorGemv (Ks := CLBuffer K) conjA alpha beta A amap x xmap y ymap hymap =
+      tensorGemv conjA alpha beta A amap x xmap y ymap hymap := rfl
+    have hfun : (RCOps.toComplex : CL K → ℂ) = fun z => RCOps.toComplex (OpenCLType.toHost z : K) := funext htoC
+    simp only [hd, heq, hfun, hfin, ← atLayout_toHost, ← getElem_toHost, hu, hη, cmulRelErr, cmulAbsErr, cdotAbsErr,
+      Option.map_map, Function.comp_def] at h ⊢
     exact h
-  tensorGemm_error_le {an bn cn ri rj rk is js ks} alpha beta A amap B bmap C cmap hcmap i j := by
-    have hadm := tensorGemm_admissible alpha beta A amap B bmap C cmap hcmap
+  tensorGemm_error_le {an bn cn rb ri rj rk bs is js ks} conjA conjB alpha beta A amap B bmap C cmap hcmap
+      b i j := by
+    have hadm := tensorGemm_admissible conjA conjB alpha beta A amap B bmap C cmap hcmap
     unfold CLRoundingSpec.GemmOK at hadm
     obtain ⟨inst, hL, heq⟩ := hadm
-    have h := (hlaw inst hL).tensorGemm_error_le (OpenCLType.toHost alpha) (OpenCLType.toHost beta)
-      (Tensor.toHost (X := K) A) amap (Tensor.toHost (X := K) B) bmap (Tensor.toHost (X := K) C) cmap
-      hcmap i j
-    have hd : TensorRingOps.tensorGemm (Ks := CLBuffer K) alpha beta A amap B bmap C cmap hcmap =
-      tensorGemm alpha beta A amap B bmap C cmap hcmap := rfl
-    simp only [hd, heq, htoC, hfin, ← atLayout_toHost, hu, hη, cmulRelErr, cmulAbsErr, cdotAbsErr] at h ⊢
+    have h := (hlaw inst hL).tensorGemm_error_le conjA conjB (OpenCLType.toHost alpha)
+      (beta.map OpenCLType.toHost) (Tensor.toHost (X := K) A) amap (Tensor.toHost (X := K) B) bmap
+      (Tensor.toHost (X := K) C) cmap hcmap b i j
+    have hd : TensorRingOps.tensorGemm (Ks := CLBuffer K) conjA conjB alpha beta A amap B bmap C cmap hcmap =
+      tensorGemm conjA conjB alpha beta A amap B bmap C cmap hcmap := rfl
+    have hfun : (RCOps.toComplex : CL K → ℂ) = fun z => RCOps.toComplex (OpenCLType.toHost z : K) := funext htoC
+    simp only [hd, heq, hfun, hfin, ← atLayout_toHost, ← getElem_toHost, hu, hη, cmulRelErr, cmulAbsErr, cdotAbsErr,
+      Option.map_map, Function.comp_def] at h ⊢
+    exact h
+  tensorGemvNew_error_le {an xn ra rc rows cols} conjA alpha A amap x xmap i := by
+    have hadm := tensorGemvNew_admissible conjA alpha A amap x xmap
+    unfold CLRoundingSpec.GemvNewOK at hadm
+    obtain ⟨inst, hL, heq⟩ := hadm
+    have h := (hlaw inst hL).tensorGemvNew_error_le conjA (OpenCLType.toHost alpha)
+      (Tensor.toHost (X := K) A) amap (Tensor.toHost (X := K) x) xmap i
+    have hd : TensorRingOps.tensorGemvNew (Ks := CLBuffer K) conjA alpha A amap x xmap =
+      tensorGemvNew conjA alpha A amap x xmap := rfl
+    have hfun : (RCOps.toComplex : CL K → ℂ) = fun z => RCOps.toComplex (OpenCLType.toHost z : K) := funext htoC
+    simp only [hd, heq, hfun, hfin, ← atLayout_toHost, ← getElem_toHost, hu, hη, cmulRelErr, cmulAbsErr, cdotAbsErr,
+      Option.map_map, Function.comp_def] at h ⊢
+    exact h
+  tensorGemmNew_error_le {an bn rb ri rj rk bs is js ks} conjA conjB alpha A amap B bmap b i j := by
+    have hadm := tensorGemmNew_admissible conjA conjB alpha A amap B bmap
+    unfold CLRoundingSpec.GemmNewOK at hadm
+    obtain ⟨inst, hL, heq⟩ := hadm
+    have h := (hlaw inst hL).tensorGemmNew_error_le conjA conjB (OpenCLType.toHost alpha)
+      (Tensor.toHost (X := K) A) amap (Tensor.toHost (X := K) B) bmap b i j
+    have hd : TensorRingOps.tensorGemmNew (Ks := CLBuffer K) conjA conjB alpha A amap B bmap =
+      tensorGemmNew conjA conjB alpha A amap B bmap := rfl
+    have hfun : (RCOps.toComplex : CL K → ℂ) = fun z => RCOps.toComplex (OpenCLType.toHost z : K) := funext htoC
+    simp only [hd, heq, hfun, hfin, ← atLayout_toHost, ← getElem_toHost, hu, hη, cmulRelErr, cmulAbsErr, cdotAbsErr,
+      Option.map_map, Function.comp_def] at h ⊢
     exact h
 
 end CLScalar

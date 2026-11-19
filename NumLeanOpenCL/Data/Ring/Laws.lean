@@ -31,7 +31,7 @@ public section
 
 namespace NumLean
 
-open Tensor Interfaces.Algebra
+open Tensor
 
 /-! ### `Layout.map` and `Layout.map₂` commute with an elementwise map -/
 

@@ -18,7 +18,8 @@
 //   memory and the halving tree `buf[v] = buf[v] + buf[v + s]`, `s = L/2 … 1`, gives the dot. A work item
 //   takes the virtual lanes `v = lid, lid + lsz, …`, so the bits do not depend on the local size.
 //
-// Both then write `y(i) = alpha * acc + beta * y(i)`, with `alpha` and `beta` the scalar triples of plan
+// Both then write `y(i) = alpha * acc + beta * y(i)` (`alpha * acc`, `y` not read, under `HAS_BETA=0`: NumLean's
+// `beta = none`), the entries of `A` conjugated under `CONJ_A` (NumLean's `conjA`), with `alpha` and `beta` the scalar triples of plan
 // rule 2. Every row is written by one work item (or group) and `y` is not read by another row (`ymap` is
 // injective), so the result does not depend on the schedule. No atomics.
 #pragma OPENCL FP_CONTRACT OFF
@@ -103,6 +104,25 @@ static T scalar_arg(T val, __global const T* buf, int on_device) {
     return on_device ? buf[0] : val;
 }
 
+// `star` of the scalar: `⟨x, -y⟩` on a complex scalar (exact).
+#if IS_COMPLEX
+static T s_conj(T p) {
+    return (T)(p.x, -p.y);
+}
+#endif
+
+// The entries of `A` as the product reads them: `star a` under `CONJ_A` (`conjA`, complex scalars only; a
+// compile-time choice, no per-element branch).
+#if IS_COMPLEX && defined(CONJ_A) && CONJ_A
+#define LOAD_A(v) s_conj(v)
+#else
+#define LOAD_A(v) (v)
+#endif
+
+#ifndef HAS_BETA
+#error "gemv.cl: define HAS_BETA (0 or 1)"
+#endif
+
 // One axis of the layout split (`layout_offsets`): `idx = rest % e`, `rest = rest / e`, then the offsets
 // advance by `idx` times the axis strides. In 32-bit arithmetic when `rest` and `e` fit (the usual case:
 // 64-bit division is a long software sequence on GPUs). Exact integer arithmetic either way.
@@ -140,7 +160,7 @@ static T gemv_acc(T acc, __global const T* A, ulong ai, __global const T* x, ulo
                   ulong4 cext, ulong4 acstr, ulong4 xstr) {
     ulong ca = ai, cx = xoff;
     layout_offsets(j, crank, cext, acstr, xstr, &ca, &cx);
-    return s_muladd(acc, A[ca], x[cx]);
+    return s_muladd(acc, LOAD_A(A[ca]), x[cx]);
 }
 
 // `y(i) = alpha * acc + beta * y(i)`.
@@ -149,6 +169,13 @@ static T gemv_out(T alpha, T acc, T beta, T yv) {
     T b = s_mul(beta, yv);
     return s_add(a, b);
 }
+
+// `y(i) = alpha * acc + beta * y(i)`, or `alpha * acc` without reading `y` when `beta = none` (`HAS_BETA=0`).
+#if HAS_BETA
+#define STORE_Y(yi, v) (y[(yi)] = gemv_out(alpha, (v), beta, y[(yi)]))
+#else
+#define STORE_Y(yi, v) (y[(yi)] = s_mul(alpha, (v)))
+#endif
 
 // Short rows: one work item per row, the sequential dot.
 __kernel void gemv_short(__global const T* A, ulong aoff, __global T* y, ulong yoff, ulong rtotal, uint rrank,
@@ -164,13 +191,13 @@ __kernel void gemv_short(__global const T* A, ulong aoff, __global T* y, ulong y
     if (crank <= 1) {
         // One column axis: affine offsets, no division (the branch is hoisted out of the loop).
         ulong acs = acstr.s0, xs = xstr.s0;
-        for (ulong j = 0; j < ctotal; j++) acc = s_muladd(acc, A[ai + j * acs], x[xoff + j * xs]);
+        for (ulong j = 0; j < ctotal; j++) acc = s_muladd(acc, LOAD_A(A[ai + j * acs]), x[xoff + j * xs]);
     } else {
         for (ulong j = 0; j < ctotal; j++) acc = gemv_acc(acc, A, ai, x, xoff, j, crank, cext, acstr, xstr);
     }
     T alpha = scalar_arg(alpha_val, alpha_buf, alpha_on_device);
     T beta = scalar_arg(beta_val, beta_buf, beta_on_device);
-    y[yi] = gemv_out(alpha, acc, beta, y[yi]);
+    STORE_Y(yi, acc);
 }
 
 // Long rows: one work-group per row, `L` virtual lanes and the halving tree.
@@ -191,7 +218,7 @@ __kernel void gemv_long(__global const T* A, ulong aoff, __global T* y, ulong yo
         if (crank <= 1) {
             // One column axis: affine offsets, no division (the branch is hoisted out of the loop).
             ulong acs = acstr.s0, xs = xstr.s0;
-            for (ulong j = v; j < ctotal; j += LANES) acc = s_muladd(acc, A[ai + j * acs], x[xoff + j * xs]);
+            for (ulong j = v; j < ctotal; j += LANES) acc = s_muladd(acc, LOAD_A(A[ai + j * acs]), x[xoff + j * xs]);
         } else {
             for (ulong j = v; j < ctotal; j += LANES)
                 acc = gemv_acc(acc, A, ai, x, xoff, j, crank, cext, acstr, xstr);
@@ -210,7 +237,7 @@ __kernel void gemv_long(__global const T* A, ulong aoff, __global T* y, ulong yo
     if (lid == 0) {
         T alpha = scalar_arg(alpha_val, alpha_buf, alpha_on_device);
         T beta = scalar_arg(beta_val, beta_buf, beta_on_device);
-        y[yi] = gemv_out(alpha, buf[0], beta, y[yi]);
+        STORE_Y(yi, buf[0]);
     }
 }
 
@@ -242,7 +269,7 @@ __kernel void gemv_split_partial(__global const T* A, ulong aoff, __global T* y,
         T acc = s_zero();
         if (crank <= 1) {
             ulong acs = acstr.s0, xs = xstr.s0;
-            for (ulong j = start + v; j < end; j += LANES) acc = s_muladd(acc, A[ai + j * acs], x[xoff + j * xs]);
+            for (ulong j = start + v; j < end; j += LANES) acc = s_muladd(acc, LOAD_A(A[ai + j * acs]), x[xoff + j * xs]);
         } else {
             for (ulong j = start + v; j < end; j += LANES)
                 acc = gemv_acc(acc, A, ai, x, xoff, j, crank, cext, acstr, xstr);
@@ -275,5 +302,5 @@ __kernel void gemv_split_final(__global const T* A, ulong aoff, __global T* y, u
     for (ulong s = 0; s < splits; s++) acc = s_add(acc, partials[row * splits + s]);
     T alpha = scalar_arg(alpha_val, alpha_buf, alpha_on_device);
     T beta = scalar_arg(beta_val, beta_buf, beta_on_device);
-    y[yi] = gemv_out(alpha, acc, beta, y[yi]);
+    STORE_Y(yi, acc);
 }

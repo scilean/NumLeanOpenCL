@@ -2,7 +2,8 @@ module
 
 public import NumLeanOpenCL.Data.CLBuffer.Basic
 public import NumLeanOpenCL.Runtime
-public import NumLean.Data.Vector.TensorType
+public import NumLean.Interface.Spec.TensorType
+public import NumLean.Interface.Spec.TensorTypeLemmas
 
 /-!
 # `CLBuffer`: layout copies on the device

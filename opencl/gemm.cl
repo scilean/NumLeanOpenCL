@@ -3,7 +3,14 @@
 // `Vector.tensorGemm`, so the logical body is NumLean's generic `ArrayType.tensorGemm`.
 //
 // Build options (all required): those of `ring.cl` (-D T=<scalar type>, -D R=<its real type>,
-// -D IS_COMPLEX=<0|1>) and -D TS=<tile size>.
+// -D IS_COMPLEX=<0|1>), -D TS=<tile size> and -D HAS_BETA=<0|1>; optional -D CONJ_A=1, -D CONJ_B=1.
+//
+// NumLean's signature (`TensorRingOps.tensorGemm`): `conjA`, `conjB` read the operand's entries as `star a`
+// (`CONJ_A`/`CONJ_B`, applied at the load, a compile-time choice: no per-element branch; on a real scalar
+// `star` is the identity and the host never sets them); `beta = none` (`HAS_BETA=0`) writes `alpha * acc`
+// and never reads `C`. The batch is grid dimension 2 of `gemm_tiled` and `gemm_reg`: batch `b` shifts the
+// three offsets by `b·a_b`, `b·b_b`, `b·c_b` (a stride `0` is an operand shared by the batch). The split-K
+// kernels use dimension 2 for the slices; for them the host loops over the batch with shifted offsets.
 //
 // Layouts: each axis group (`is`, `js`, `ks`) is one strided axis after the host's normalisation
 // (`c/numleanopencl_gemm.c` packs operands whose groups do not normalise to one axis): element `(i, k)`
@@ -92,6 +99,37 @@ static T s_muladd(T acc, T p, T q) {
 }
 #endif
 
+// `star` of the scalar: `⟨x, -y⟩` on a complex scalar (exact).
+#if IS_COMPLEX
+static T s_conj(T p) {
+    return (T)(p.x, -p.y);
+}
+#endif
+
+// The entries of `A` and `B` as the product reads them: `star a` under `CONJ_A`/`CONJ_B`.
+#if IS_COMPLEX && defined(CONJ_A) && CONJ_A
+#define LOAD_A(v) s_conj(v)
+#else
+#define LOAD_A(v) (v)
+#endif
+#if IS_COMPLEX && defined(CONJ_B) && CONJ_B
+#define LOAD_B(v) s_conj(v)
+#else
+#define LOAD_B(v) (v)
+#endif
+
+#ifndef HAS_BETA
+#error "gemm.cl: define HAS_BETA (0 or 1)"
+#endif
+
+// The output entry at `ci` from the accumulator: `alpha * acc + beta * C[ci]`, or `alpha * acc` without
+// reading `C` when `beta = none`.
+#if HAS_BETA
+#define STORE_C(ci, acc) (C[(ci)] = s_add(s_mul(alpha, (acc)), s_mul(beta, C[(ci)])))
+#else
+#define STORE_C(ci, acc) (C[(ci)] = s_mul(alpha, (acc)))
+#endif
+
 // The value of a scalar argument (plan rule 2): `on_device ? buf[0] : val`.
 static T scalar_arg(T val, __global const T* buf, int on_device) {
     return on_device ? buf[0] : val;
@@ -99,7 +137,7 @@ static T scalar_arg(T val, __global const T* buf, int on_device) {
 
 __kernel void gemm_tiled(__global const T* A, ulong aoff, ulong a_i, ulong a_k, __global const T* B, ulong boff,
                          ulong b_k, ulong b_j, __global T* C, ulong coff, ulong c_i, ulong c_j, ulong I, ulong J,
-                         ulong Kn, T alpha_val, __global const T* alpha_buf, int alpha_on_device, T beta_val,
+                         ulong Kn, ulong a_b, ulong b_b, ulong c_b, T alpha_val, __global const T* alpha_buf, int alpha_on_device, T beta_val,
                          __global const T* beta_buf, int beta_on_device) {
     __local T As[TS][TS];
     __local T Bs[TS][TS];
@@ -108,11 +146,18 @@ __kernel void gemm_tiled(__global const T* A, ulong aoff, ulong a_i, ulong a_k, 
     ulong j = (ulong)get_group_id(0) * TS + lj;
     ulong i = (ulong)get_group_id(1) * TS + li;
     T acc = s_zero();
+    // batch `get_group_id(2)`: shift the three operands
+    {
+        ulong bidx = (ulong)get_group_id(2);
+        aoff += bidx * a_b;
+        boff += bidx * b_b;
+        coff += bidx * c_b;
+    }
     for (ulong k0 = 0; k0 < Kn; k0 += TS) {
         ulong ka = k0 + lj;
         ulong kb = k0 + li;
-        As[li][lj] = (i < I && ka < Kn) ? A[aoff + i * a_i + ka * a_k] : s_zero();
-        Bs[li][lj] = (kb < Kn && j < J) ? B[boff + kb * b_k + j * b_j] : s_zero();
+        As[li][lj] = (i < I && ka < Kn) ? LOAD_A(A[aoff + i * a_i + ka * a_k]) : s_zero();
+        Bs[li][lj] = (kb < Kn && j < J) ? LOAD_B(B[boff + kb * b_k + j * b_j]) : s_zero();
         barrier(CLK_LOCAL_MEM_FENCE);
         // Only the `k` below `K`, in increasing order.
         ulong rest = Kn - k0;
@@ -126,9 +171,7 @@ __kernel void gemm_tiled(__global const T* A, ulong aoff, ulong a_i, ulong a_k, 
         ulong ci = coff + i * c_i + j * c_j;
         T alpha = scalar_arg(alpha_val, alpha_buf, alpha_on_device);
         T beta = scalar_arg(beta_val, beta_buf, beta_on_device);
-        T a = s_mul(alpha, acc);
-        T b = s_mul(beta, C[ci]);
-        C[ci] = s_add(a, b);
+        STORE_C(ci, acc);
     }
 }
 
@@ -139,7 +182,7 @@ __kernel void gemm_tiled(__global const T* A, ulong aoff, ulong a_i, ulong a_k, 
 // order from `0` and writes `C = alpha * acc + beta * C`. The order is a function of the shape only.
 __kernel void gemm_splitk_partial(__global const T* A, ulong aoff, ulong a_i, ulong a_k, __global const T* B,
                                   ulong boff, ulong b_k, ulong b_j, __global T* C, ulong coff, ulong c_i, ulong c_j,
-                                  ulong I, ulong J, ulong Kn, T alpha_val, __global const T* alpha_buf,
+                                  ulong I, ulong J, ulong Kn, ulong a_b, ulong b_b, ulong c_b, T alpha_val, __global const T* alpha_buf,
                                   int alpha_on_device, T beta_val, __global const T* beta_buf, int beta_on_device,
                                   ulong splits, __global T* partials) {
     __local T As[TS][TS];
@@ -156,8 +199,8 @@ __kernel void gemm_splitk_partial(__global const T* A, ulong aoff, ulong a_i, ul
     for (ulong k0 = kbeg; k0 < kend_all; k0 += TS) {
         ulong ka = k0 + lj;
         ulong kb = k0 + li;
-        As[li][lj] = (i < I && ka < kend_all) ? A[aoff + i * a_i + ka * a_k] : s_zero();
-        Bs[li][lj] = (kb < kend_all && j < J) ? B[boff + kb * b_k + j * b_j] : s_zero();
+        As[li][lj] = (i < I && ka < kend_all) ? LOAD_A(A[aoff + i * a_i + ka * a_k]) : s_zero();
+        Bs[li][lj] = (kb < kend_all && j < J) ? LOAD_B(B[boff + kb * b_k + j * b_j]) : s_zero();
         barrier(CLK_LOCAL_MEM_FENCE);
         ulong rest = kend_all - k0;
         uint kend = rest < (ulong)TS ? (uint)rest : (uint)TS;
@@ -171,7 +214,7 @@ __kernel void gemm_splitk_partial(__global const T* A, ulong aoff, ulong a_i, ul
 
 __kernel void gemm_splitk_final(__global const T* A, ulong aoff, ulong a_i, ulong a_k, __global const T* B,
                                 ulong boff, ulong b_k, ulong b_j, __global T* C, ulong coff, ulong c_i, ulong c_j,
-                                ulong I, ulong J, ulong Kn, T alpha_val, __global const T* alpha_buf,
+                                ulong I, ulong J, ulong Kn, ulong a_b, ulong b_b, ulong c_b, T alpha_val, __global const T* alpha_buf,
                                 int alpha_on_device, T beta_val, __global const T* beta_buf, int beta_on_device,
                                 ulong splits, __global const T* partials) {
     ulong g = (ulong)get_global_id(0);
@@ -182,9 +225,7 @@ __kernel void gemm_splitk_final(__global const T* A, ulong aoff, ulong a_i, ulon
     ulong ci = coff + i * c_i + j * c_j;
     T alpha = scalar_arg(alpha_val, alpha_buf, alpha_on_device);
     T beta = scalar_arg(beta_val, beta_buf, beta_on_device);
-    T a = s_mul(alpha, acc);
-    T b = s_mul(beta, C[ci]);
-    C[ci] = s_add(a, b);
+    STORE_C(ci, acc);
 }
 
 #ifdef BM
@@ -205,7 +246,7 @@ __kernel void gemm_splitk_final(__global const T* A, ulong aoff, ulong a_i, ulon
 __kernel __attribute__((reqd_work_group_size(WX, WY, 1)))
 void gemm_reg(__global const T* A, ulong aoff, ulong a_i, ulong a_k, __global const T* B, ulong boff,
               ulong b_k, ulong b_j, __global T* C, ulong coff, ulong c_i, ulong c_j, ulong I, ulong J,
-              ulong Kn, T alpha_val, __global const T* alpha_buf, int alpha_on_device, T beta_val,
+              ulong Kn, ulong a_b, ulong b_b, ulong c_b, T alpha_val, __global const T* alpha_buf, int alpha_on_device, T beta_val,
               __global const T* beta_buf, int beta_on_device) {
     __local T As[BK][BM];
     __local T Bs[BK][BN];
@@ -214,6 +255,13 @@ void gemm_reg(__global const T* A, ulong aoff, ulong a_i, ulong a_k, __global co
     const uint tid = ty * WX + tx;
     const ulong row0 = (ulong)get_group_id(1) * BM;
     const ulong col0 = (ulong)get_group_id(0) * BN;
+    // batch `get_group_id(2)`: shift the three operands
+    {
+        ulong bidx = (ulong)get_group_id(2);
+        aoff += bidx * a_b;
+        boff += bidx * b_b;
+        coff += bidx * c_b;
+    }
     T acc[TM][TN];
 #pragma unroll
     for (int m = 0; m < TM; m++)
@@ -228,14 +276,14 @@ void gemm_reg(__global const T* A, ulong aoff, ulong a_i, ulong a_k, __global co
             uint r = a_kfast ? e / BK : e % BM;
             uint kk = a_kfast ? e % BK : e / BM;
             ulong i = row0 + r, k = k0 + kk;
-            As[kk][r] = (i < I && k < Kn) ? A[aoff + i * a_i + k * a_k] : s_zero();
+            As[kk][r] = (i < I && k < Kn) ? LOAD_A(A[aoff + i * a_i + k * a_k]) : s_zero();
         }
 #pragma unroll
         for (uint e = tid; e < BN * BK; e += NT) {
             uint c = b_jfast ? e % BN : e / BK;
             uint kk = b_jfast ? e / BN : e % BK;
             ulong j = col0 + c, k = k0 + kk;
-            Bs[kk][c] = (j < J && k < Kn) ? B[boff + k * b_k + j * b_j] : s_zero();
+            Bs[kk][c] = (j < J && k < Kn) ? LOAD_B(B[boff + k * b_k + j * b_j]) : s_zero();
         }
         barrier(CLK_LOCAL_MEM_FENCE);
         ulong rest = Kn - k0;
@@ -284,9 +332,7 @@ void gemm_reg(__global const T* A, ulong aoff, ulong a_i, ulong a_k, __global co
             ulong j = col0 + tx + n * WX;
             if (j < J) {
                 ulong ci = coff + i * c_i + j * c_j;
-                T a = s_mul(alpha, acc[m][n]);
-                T b = s_mul(beta, C[ci]);
-                C[ci] = s_add(a, b);
+                STORE_C(ci, acc[m][n]);
             }
         }
     }
