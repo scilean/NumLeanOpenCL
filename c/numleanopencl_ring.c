@@ -580,6 +580,21 @@ static cl_int gemv_pack(numleanopencl_layout* R, numleanopencl_layout* C, size_t
 #define GEMV_SPLIT_GROUPS 512
 #define GEMV_SPLIT_MIN_COLS 2048
 #define GEMV_SPLIT_MAX 256
+// Column-major `A` (`gemv_cm`): enough column slices for about GEMV_CM_ITEMS work items, each slice at least
+// GEMV_CM_MIN_COLS columns, at most GEMV_SPLIT_MAX; 1 for short rows (NumLean's sequential order). A function of the
+// shape only.
+#define GEMV_CM_ITEMS 65536
+#define GEMV_CM_MIN_COLS 64
+#define GEMV_CM_MIN_ROWS 64
+static size_t gemv_cm_splits(size_t rows, size_t cols, uint32_t lgl) {
+    if (lgl == 0 || rows == 0) return 1;
+    size_t s = (GEMV_CM_ITEMS + rows - 1) / rows;
+    if (s > GEMV_SPLIT_MAX) s = GEMV_SPLIT_MAX;
+    size_t bycols = cols / GEMV_CM_MIN_COLS;
+    if (s > bycols) s = bycols;
+    return s > 1 ? s : 1;
+}
+
 static size_t gemv_splits(size_t rows, size_t cols) {
     if (rows == 0 || rows >= GEMV_SPLIT_GROUPS) return 1;
     size_t s = (GEMV_SPLIT_GROUPS + rows - 1) / rows;
@@ -629,11 +644,17 @@ LEAN_EXPORT lean_obj_res numleanopencl_ring_gemv(b_lean_obj_arg n, b_lean_obj_ar
     // Wide rows: split each row into `splits` column slices (a function of the shape only), so that about
     // GEMV_SPLIT_GROUPS work-groups run; one launch over all rows (no outer row axes).
     size_t router0 = R.rank > NUMLEANOPENCL_MAX_RANK ? R.rank - NUMLEANOPENCL_MAX_RANK : 0;
-    size_t splits = lgl != 0 && router0 == 0 ? gemv_splits(R.total, C.total) : 1;
+    // Column-major `A` (rank-1 rows contiguous before the columns, enough rows to fill a warp): `gemv_cm`.
+    int cm = R.rank == 1 && C.rank == 1 && R.total >= GEMV_CM_MIN_ROWS && C.total > 0 && R.str[0][0] < C.str[0][0];
+    size_t splits = cm ? gemv_cm_splits(R.total, C.total, lgl)
+                       : lgl != 0 && router0 == 0 ? gemv_splits(R.total, C.total) : 1;
     // Build every program before allocating anything.
     char err[4096];
     numleanopencl_kernel* k = numleanopencl_get_kernel(
-        "gemv", opts, lgl == 0 ? "gemv_short" : splits > 1 ? "gemv_split_partial" : "gemv_long", err, sizeof err);
+        "gemv", opts,
+        cm ? (splits > 1 ? "gemv_cm_partial" : "gemv_cm")
+           : lgl == 0 ? "gemv_short" : splits > 1 ? "gemv_split_partial" : "gemv_long",
+        err, sizeof err);
     if (!k) return numleanopencl_panic_msg(y, err);
     numleanopencl_kernel* kfin = NULL;
     if (splits > 1) {
@@ -695,7 +716,16 @@ LEAN_EXPORT lean_obj_res numleanopencl_ring_gemv(b_lean_obj_arg n, b_lean_obj_ar
         numleanopencl_scalar_set_args(has_beta ? beta : alpha, eb, &sb, beta_args);  // `none`: never read
         size_t local, global;
         size_t* plocal;
-        if (lgl == 0) {
+        if (cm) {
+            // one work item per (row, slice)
+            global = (size_t)rinner * splits;
+            plocal = NULL;
+            if (numleanopencl_local_size_cap() > 0) {
+                local = numleanopencl_local_size(k, numleanopencl_local_size_cap());
+                global = (global + local - 1) / local * local;
+                plocal = &local;
+            }
+        } else if (lgl == 0) {
             global = (size_t)rinner;
             plocal = NULL;
             if (numleanopencl_local_size_cap() > 0) {
@@ -723,16 +753,17 @@ LEAN_EXPORT lean_obj_res numleanopencl_ring_gemv(b_lean_obj_arg n, b_lean_obj_ar
                 alpha_args[0],          alpha_args[1],            alpha_args[2],          beta_args[0],
                 beta_args[1],           beta_args[2],
             };
-            if (splits > 1) {
-                // stage 1 into the partials, stage 2 one work item per row
+            if (cm || splits > 1) {
+                // stage 1 into the partials (or, `gemv_cm` with one slice, straight into `y`), stage 2 one work item
+                // per row
                 cl_ulong sp = splits;
                 numleanopencl_arg args2[24];
                 for (int q = 0; q < 22; q++) args2[q] = args[q];
                 args2[22] = (numleanopencl_arg){sizeof sp, &sp};
                 args2[23] = (numleanopencl_arg){sizeof partials, &partials};
                 e = numleanopencl_launch(k, 24, args2, 1, &global, plocal);
-                what = "gemv_split_partial kernel";
-                if (e != CL_SUCCESS) break;
+                what = cm ? "gemv_cm kernel" : "gemv_split_partial kernel";
+                if (e != CL_SUCCESS || splits == 1) break;
                 size_t gfin = (size_t)rinner, lfin;
                 size_t* plfin = NULL;
                 if (numleanopencl_local_size_cap() > 0) {

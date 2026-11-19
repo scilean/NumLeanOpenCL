@@ -474,6 +474,93 @@ def benchSoftmax (n : Nat) (p : Plan) (one : Float) : IO Unit := do
   checkSums "softmax" (sumVec cres) (sumVec gres) 5e-2
   report "softmax" (n + 1) p.gpuReps cpu gpu 0 (sumVec cres) (sumVec gres)
 
+/-! ### Speed of light (`--sol`)
+
+Every core operation at a size far beyond the 48 MB L2 of the test GPU (`10^8` elements, 400 MB per vector), so that it
+is bound by device memory: the median device time per call (profiling events), the bytes the operation must move at
+least (each input read once, each output written once), the achieved bandwidth, and its fraction of `ceiling`, the
+bandwidth of a plain device-to-device copy of 400 MB (`clEnqueueCopyBuffer`, measured by
+`Benchmarks/bandwidth_probe.c`; 775 GB/s on the RTX 5070 Ti against 896 GB/s on paper). GEMM is compute bound: GFLOP/s
+against the FP32 peak `computeUnits · 128 · 2 · clock` (NVIDIA: 128 FP32 lanes per SM). No host reference is computed
+(the test suite checks the results); the rows only time. -/
+
+/-- One `--sol` row: device µs per call (median of the trials) and the fraction of the bandwidth ceiling. -/
+def solRow (name : String) (bytes : Float) (ceiling : Float) (gpu : Array Trial) : IO Unit := do
+  let dev := median (gpu.map (·.device))
+  let gbs := bytes / (dev * 1000.0)
+  IO.println s!"{name.pushn ' ' (34 - name.length)} {fmt dev 1} us   {fmt (bytes / 1e6) 0} MB   {fmt gbs 0} GB/s   {fmt (100.0 * gbs / ceiling) 0}% of the {fmt ceiling 0} GB/s copy"
+
+/-- GEMM of `(m + 1) × (m + 1)` matrices (the size `m + 1` so that `0 : Fin (m + 1)` indexes the readback). -/
+def solGemm (m : Nat) (peak : Float) (one : Float) : IO Unit := do
+  let A : Mat (m + 1) (m + 1) ← pure (Tensor.ofHost (mkMat (m + 1) one))
+  let B : Mat (m + 1) (m + 1) ← pure (Tensor.ofHost (mkMat (m + 1) (0.5 * one)))
+  let C0 : Mat (m + 1) (m + 1) ← pure (Tensor.ofHost (mkMat (m + 1) 0.0))
+  let (gpu, _) ← timeGpu s!"gemm {m + 1}" 5 2 C0 (fun _ => Tensor.matMul A B)
+    (fun z => inside (fun (t : Mat (m + 1) (m + 1)) => (OpenCLType.toHost t[((0 : Fin (m + 1)), (0 : Fin (m + 1)))] : Float32)) z)
+  let dev := median (gpu.map (·.device))
+  let mf := (m + 1).toUInt64.toFloat
+  let gf := 2.0 * mf * mf * mf / (dev * 1000.0)
+  let name := s!"gemm {m + 1}³"
+  IO.println s!"{name.pushn ' ' (34 - name.length)} {fmt dev 1} us   {fmt gf 0} GFLOP/s   {fmt (100.0 * gf / peak) 0}% of the {fmt peak 0} GFLOP/s FP32 peak"
+
+def solMain (one : Float) (ceiling peak : Float) : IO Unit := do
+  let n := 100000000
+  let nf := n.toUInt64.toFloat
+  let reps := 10
+  let xH := mkVec n one
+  let yH := mkVec n (0.5 * one)
+  let x : Vec n ← pure (Tensor.ofHost xH)
+  let y : Vec n ← pure (Tensor.ofHost yH)
+  let a : CL Float32 := OpenCLType.toDevice (0.5 : Float32)
+  let s0 : CL Float32 := OpenCLType.toDevice (0 : Float32)
+  let rbScalar := fun (s : CL Float32) => inside (fun (s : CL Float32) => (OpenCLType.toHost s : Float32)) s
+  let rbVec := fun (t : Vec n) => inside (fun (t : Vec n) => (OpenCLType.toHost t[(0 : Fin n)] : Float32)) t
+  IO.println s!"speed of light: n = {n} Float32 (400 MB per vector), {reps} calls per trial, 7 trials"
+  -- data movement: a strided copy through the slice kernel (`copySlice`), the backend's own copy
+  let (g, _) ← timeGpu "copySlice" 7 reps y (fun z => (InjectiveView.set (z[0:n]&) x.asView).data) rbVec
+  solRow "copy (InjectiveView.set, copySlice)" (8.0 * nf) ceiling g
+  let (g, _) ← timeGpu "axpy" 7 reps y (fun z => Axpy.axpy a x z) rbVec
+  solRow "axpy y := a x + y" (12.0 * nf) ceiling g
+  let (g, _) ← timeGpu "scal" 7 reps y (fun z => a • z) rbVec
+  solRow "scal y := a y" (8.0 * nf) ceiling g
+  let (g, _) ← timeGpu "dot" 7 reps s0 (fun _ => inner (CL Float32) x y) rbScalar
+  solRow "dot <x, y>" (8.0 * nf) ceiling g
+  let (g, _) ← timeGpu "sum" 7 reps s0 (fun _ => CLScalar.tensorSum x (Layout.id h(n))) rbScalar
+  solRow "tensorSum" (4.0 * nf) ceiling g
+  have hn : n = n - 1 + 1 := by decide
+  let x' : Vec (n - 1 + 1) := hn ▸ x
+  let (g, _) ← timeGpu "maxEntry" 7 reps s0 (fun _ => Tensor.maxEntry x') rbScalar
+  solRow "maxEntry (mapMax)" (4.0 * nf) ceiling g
+  let (g, _) ← timeGpu "mapSum" 7 reps s0 (fun _ => x.mapSum fun v => v * v) rbScalar
+  solRow "mapSum v*v" (4.0 * nf) ceiling g
+  let (g, _) ← timeGpu "map" 7 reps y (fun z => z.map fun v => v * 0.5 + 0.25) rbVec
+  solRow "map v*0.5+0.25 (in place)" (8.0 * nf) ceiling g
+  let (g, _) ← timeGpu "zipWith" 7 reps y (fun z => Tensor.zipWith (fun p q => p * 0.5 + q) z x) rbVec
+  solRow "zipWith p*0.5+q (in place)" (12.0 * nf) ceiling g
+  let (g, _) ← timeGpu "softmax" 7 reps y (fun z => Tensor.softmax (hn ▸ z : Vec (n - 1 + 1)) |> fun t => (hn ▸ t : Vec n)) rbVec
+  -- NumLean's algorithm: max (read), map (read + write), sum (read), map (read + write) = 6 passes
+  solRow "softmax (6 passes, NumLean's)" (24.0 * nf) ceiling g
+  solRow "softmax (against 2 passes: 4n·4 B)" (16.0 * nf) ceiling g
+  -- matrix-vector products: the matrix is read once
+  let m := 10000
+  let AH : Float32^[m, m] := Tensor.ofFn fun (ij : Fin m × Fin m) => (value (ij.1.val * m + ij.2.val) one).toFloat32
+  let A : Mat m m ← pure (Tensor.ofHost AH)
+  let xm : Vec m ← pure (Tensor.ofHost (mkVec m one))
+  let ym : Vec m ← pure (Tensor.ofHost (mkVec m 0.0))
+  let (g, _) ← timeGpu "gemv" 7 reps ym (fun _ => Tensor.matVecMul A xm)
+    (fun t => inside (fun (t : Vec m) => (OpenCLType.toHost t[(0 : Fin m)] : Float32)) t)
+  solRow "gemv 10⁴×10⁴ (A read once)" (4.0 * m.toUInt64.toFloat * m.toUInt64.toFloat) ceiling g
+  let (g, _) ← timeGpu "vecMatMul" 7 reps ym (fun _ => Tensor.vecMatMul xm A)
+    (fun t => inside (fun (t : Vec m) => (OpenCLType.toHost t[(0 : Fin m)] : Float32)) t)
+  solRow "vecMatMul 10⁴×10⁴ (A read once)" (4.0 * m.toUInt64.toFloat * m.toUInt64.toFloat) ceiling g
+  let A1 : Mat 1 n ← pure (Tensor.ofHost (Tensor.ofFn fun (ij : Fin 1 × Fin n) => (value ij.2.val one).toFloat32 : Float32^[1, n]))
+  let y1 : Vec 1 ← pure (Tensor.ofHost (mkVec 1 0.0))
+  let (g, _) ← timeGpu "gemv wide" 7 reps y1 (fun _ => Tensor.matVecMul A1 x)
+    (fun t => inside (fun (t : Vec 1) => (OpenCLType.toHost t[(0 : Fin 1)] : Float32)) t)
+  solRow "gemv 1×10⁸ (split rows)" (8.0 * nf) ceiling g
+  -- GEMM: compute bound
+  for mm in [2048, 4096, 8192] do solGemm (mm - 1) peak one
+
 end OpenCLBenchmark
 
 open OpenCLBenchmark in
@@ -489,6 +576,20 @@ def main (args : List String) : IO UInt32 := do
     benchStream 2048 20 one
     return 0
   header
+  if args.contains "--sol" then
+    -- the ceilings: the copy bandwidth measured by `Benchmarks/bandwidth_probe.c` (pass `--ceiling GBs`), and the FP32
+    -- peak from the device (compute units · 128 lanes · 2 flops · max clock)
+    let info ← OpenCL.deviceInfo
+    let ceiling : Float := match args.dropWhile (· != "--ceiling") with
+      | _ :: v :: _ => (v.toNat?.getD 775).toUInt64.toFloat
+      | _ => 775.0
+    let cu := ((info.splitOn "compute units: ")[1]?.bind fun t => (t.takeWhile Char.isDigit).toNat?).getD 70
+    let clockMHz : Float := match args.dropWhile (· != "--clock") with
+      | _ :: v :: _ => (v.toNat?.getD 2572).toUInt64.toFloat
+      | _ => 2572.0
+    let peak := cu.toUInt64.toFloat * 128.0 * 2.0 * clockMHz / 1000.0
+    solMain one ceiling peak
+    return 0
   if args.contains "--family" then
     -- only the max / logSumExp / softmax rows (NumLean's functions on the kernel maps)
     for (n, p) in [(4095, ⟨200, 7, 2000, 7⟩), (999999, ⟨20, 7, 200, 7⟩), (9999999, ⟨3, 7, 20, 7⟩)] do

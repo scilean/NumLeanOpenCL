@@ -76,6 +76,18 @@ def gemvSplits (rows cols : Nat) : Nat :=
 /-- The extra launch and allocation of a split GEMV. -/
 def gemvSplitExtra (rows cols : Nat) : Nat := if gemvSplits rows cols > 1 then 1 else 0
 
+/-- The column slices of a column-major GEMV (`gemv_cm`, `c/numleanopencl_ring.c` `gemv_cm_splits`): the backend takes
+it for rank-1 rows of at least 64 whose stride in `A` is below the column stride; 1 slice for short rows (NumLean's
+order, bit for bit), otherwise enough slices for about 65536 work items, each at least 64 columns, at most 256. -/
+def gemvCmSplits (rows cols : Nat) : Nat :=
+  if cols < OpenCL.Spec.gemvTreeMinCols || rows == 0 then 1 else
+  let s := min 256 ((65536 + rows - 1) / rows)
+  let s := min s (cols / 64)
+  if s > 1 then s else 1
+
+/-- The extra launch and allocation of a column-major GEMV with more than one slice. -/
+def gemvCmExtra (rows cols : Nat) : Nat := if gemvCmSplits rows cols > 1 then 1 else 0
+
 /-- The sanity check against NumLean's sequential GEMV (see the module docstring). -/
 def sanity (ty : GTy K) (label : String) {an xn yn : Nat} {ra rc : Rank} {rows : Shape ra}
     {cols : Shape rc} (A : Tensor K (Fin an)) (amap : Layout (.prod rows cols) h(an))
@@ -116,7 +128,7 @@ def sanity (ty : GTy K) (label : String) {an xn yn : Nat} {ra rc : Rank} {rows :
 def gemvCase (ty : GTy K) (tag : String) {an xn yn : Nat} {ra rc : Rank} {rows : Shape ra}
     {cols : Shape rc} (amap : Layout (.prod rows cols) h(an)) (xmap : Layout cols h(xn))
     (ymap : Layout rows h(yn)) (hymap : ymap.Injective) (launches : Nat) (extraAllocs : Nat := 0)
-    (caps : Bool := false) : IO Unit := do
+    (caps : Bool := false) (cm : Bool := false) : IO Unit := do
   let label := s!"{ty.label} tensorGemv {tag}"
   let AH := hostTensor ty.gen an 0
   let xH := hostTensor ty.gen xn 5000
@@ -140,7 +152,10 @@ def gemvCase (ty : GTy K) (tag : String) {an xn yn : Nat} {ra rc : Rank} {rows :
   let alloc := if empty then 0 else 1
   -- a split GEMV (wide rows): one more launch and the partials; its order is not the spec's, so it is
   -- checked by the sanity bound only
-  let extra := if empty then 0 else gemvSplitExtra (HTuple.numel rows) (HTuple.numel cols)
+  -- a split GEMV (wide rows) or a column-major one with several slices (`cm`: the caller's layout takes `gemv_cm`)
+  let extra := if empty then 0 else
+    if cm then gemvCmExtra (HTuple.numel rows) (HTuple.numel cols)
+    else gemvSplitExtra (HTuple.numel rows) (HTuple.numel cols)
   let launches := launches + extra
   let extraAllocs := extraAllocs + extra
   let cmpWith (exp : Buffer K) (l : String) (got : Buffer K) : IO (Nat × Nat) :=
@@ -231,9 +246,11 @@ def runType (ty : GTy K) : IO Unit := do
     gemvCase (KCL := KCL) ty s!"{m}x{n} row-major" (rowMajorAt (h(m).prod h(n)) (m * n) 0 (by simp [HTuple.numel]))
       (Layout.id h(n)) (Layout.id h(m)) (FinHTupleMap.injective_id _) 1 (caps := caps)
   -- transposed (column-major) `A`
-  for (m, n) in [(17, 33), (31, 4096), (4096, 31), (1000, 1000)] do
+  -- (at least 64 rows: the column-major kernel `gemv_cm`; `4096x31` one slice, bit for bit; `1000x1000` and
+  -- `4096x4096` several slices, checked by the rounding bound)
+  for (m, n) in [(17, 33), (31, 4096), (4096, 31), (1000, 1000), (4096, 4096)] do
     gemvCase (KCL := KCL) ty s!"{m}x{n} transposed" (colMajorAt (h(m).prod h(n)) (m * n) 0 (by simp [HTuple.numel]))
-      (Layout.id h(n)) (Layout.id h(m)) (FinHTupleMap.injective_id _) 1
+      (Layout.id h(n)) (Layout.id h(m)) (FinHTupleMap.injective_id _) 1 (cm := m ≥ 64)
   -- strided `x` and `y`
   gemvCase (KCL := KCL) ty "17x33 strided x, y" (rowMajorAt (h(17).prod h(33)) 600 7 (by decide))
     (FinHTupleMap.strided1D (len := 33) (n := 100) 1 3 (by omega))

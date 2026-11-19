@@ -280,7 +280,7 @@ def scatterCase (ty : Ty K) (tag : String) {r : Rank} {shape : Shape r} {n m : N
 host and pending `alpha`, `beta`. -/
 def gemvCase (ty : GTy K) (tag : String) {an xn yn : Nat} {ra rc : Rank} {rows : Shape ra}
     {cols : Shape rc} (amap : Layout (.prod rows cols) h(an)) (xmap : Layout cols h(xn))
-    (ymap : Layout rows h(yn)) (hy : ymap.Injective) (caps : Bool := false) : IO Unit := do
+    (ymap : Layout rows h(yn)) (hy : ymap.Injective) (caps : Bool := false) (cm : Bool := false) : IO Unit := do
   let label := s!"{ty.label} tensorGemv {tag}"
   let AH := hostTensor ty.gen an 0
   let xH := hostTensor ty.gen xn 5000
@@ -303,8 +303,11 @@ def gemvCase (ty : GTy K) (tag : String) {an xn yn : Nat} {ra rc : Rank} {rows :
     traffic s!"{label} {nm}" d
     let got := res.data.toBuffer
     let seq := (viaGemv (Ks := Buffer K) false alphaBack (some betaBack) AH amap xH xmap yH ymap hy).data
-    -- a split GEMV (wide rows) does not follow the spec's order: only the sanity bound applies
-    if OpenCLTests.RingGemv.gemvSplitExtra (HTuple.numel rows) (HTuple.numel cols) > 0 then
+    -- a split GEMV (wide rows) or a column-major one with several slices (`cm`: the layout takes `gemv_cm`) does not
+    -- follow the spec's order: only the sanity bound applies
+    let splitOrder := if cm then OpenCLTests.RingGemv.gemvCmExtra (HTuple.numel rows) (HTuple.numel cols)
+      else OpenCLTests.RingGemv.gemvSplitExtra (HTuple.numel rows) (HTuple.numel cols)
+    if splitOrder > 0 then
       OpenCLTests.RingGemv.sanity ty s!"{label} {nm} (split)" AH amap xH xmap yH ymap got seq
     else
       report s!"{label} {nm}" (← compare ty.toTy s!"{label} {nm}" got expected)
@@ -596,7 +599,7 @@ def sizesMat (ty : GTy K) : IO Unit := do
       let ⟨A, _⟩ := mat col m c
       gemvCase (KCL := KCL) ty s!"{m}x{c} {orient col}" A (Layout.id h(c)) (Layout.id h(m))
         (FinHTupleMap.injective_id _)
-        (caps := (m, c) == (17, 33) || (m, c) == (31, 4096) || (m, c) == (1000, 1000))
+        (caps := (m, c) == (17, 33) || (m, c) == (31, 4096) || (m, c) == (1000, 1000)) (cm := col && m ≥ 64)
   for (m, c) in [(1, 1), (17, 33), (1000, 1000)] do
     for col in [false, true] do
       let ⟨A, hA⟩ := mat col m c

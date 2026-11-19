@@ -304,3 +304,45 @@ __kernel void gemv_split_final(__global const T* A, ulong aoff, __global T* y, u
     T beta = scalar_arg(beta_val, beta_buf, beta_on_device);
     STORE_Y(yi, acc);
 }
+
+// Column-major `A` (`c/numleanopencl_ring.c` chooses it when the rows are a single axis whose stride in `A` is smaller
+// than the column stride, e.g. `vecMatMul`, the GEMV of a transposed matrix): one work item per (row, column slice),
+// adjacent work items on adjacent rows, so that the loads of a warp are adjacent in memory at every column. Work item
+// `g` is row `g % rtotal` of slice `g / rtotal`; it folds the columns of its slice in increasing order from `0`
+// (`acc = acc + A[row, j] * x[j]`). `gemv_cm` (one slice, the whole row: NumLean's sequential order, as `gemv_short`)
+// writes `y`; `gemv_cm_partial` writes `partials[row * splits + s]`, which `gemv_split_final` adds in slice order (an
+// order other than the spec's tree for long rows: an admissible value, Phase 8). The rows are rank 1 here.
+static T gemv_cm_fold(__global const T* A, ulong ai, __global const T* x, ulong xoff, ulong start, ulong end,
+                      ulong acs, ulong xs) {
+    T acc = s_zero();
+    for (ulong j = start; j < end; j++) acc = s_muladd(acc, LOAD_A(A[ai + j * acs]), x[xoff + j * xs]);
+    return acc;
+}
+
+__kernel void gemv_cm(__global const T* A, ulong aoff, __global T* y, ulong yoff, ulong rtotal, uint rrank,
+                      ulong4 rext, ulong4 arstr, ulong4 ystr, __global const T* x, ulong xoff, ulong ctotal,
+                      uint crank, ulong4 cext, ulong4 acstr, ulong4 xstr, T alpha_val, __global const T* alpha_buf,
+                      int alpha_on_device, T beta_val, __global const T* beta_buf, int beta_on_device, ulong splits,
+                      __global T* partials) {
+    ulong row = (ulong)get_global_id(0);
+    if (row >= rtotal) return;
+    ulong ai = aoff + row * arstr.s0, yi = yoff + row * ystr.s0;
+    T acc = gemv_cm_fold(A, ai, x, xoff, 0, ctotal, acstr.s0, xstr.s0);
+    T alpha = scalar_arg(alpha_val, alpha_buf, alpha_on_device);
+    T beta = scalar_arg(beta_val, beta_buf, beta_on_device);
+    STORE_Y(yi, acc);
+}
+
+__kernel void gemv_cm_partial(__global const T* A, ulong aoff, __global T* y, ulong yoff, ulong rtotal, uint rrank,
+                              ulong4 rext, ulong4 arstr, ulong4 ystr, __global const T* x, ulong xoff, ulong ctotal,
+                              uint crank, ulong4 cext, ulong4 acstr, ulong4 xstr, T alpha_val,
+                              __global const T* alpha_buf, int alpha_on_device, T beta_val,
+                              __global const T* beta_buf, int beta_on_device, ulong splits, __global T* partials) {
+    ulong g = (ulong)get_global_id(0);
+    if (g >= rtotal * splits) return;
+    ulong s = g / rtotal, row = g - s * rtotal;
+    ulong chunk = (ctotal + splits - 1) / splits;
+    ulong start = s * chunk;
+    ulong end = start + chunk < ctotal ? start + chunk : ctotal;
+    partials[row * splits + s] = gemv_cm_fold(A, aoff + row * arstr.s0, x, xoff, start, end, acstr.s0, xstr.s0);
+}

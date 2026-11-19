@@ -161,6 +161,16 @@ def gemvCounters (m n : Nat) : OpenCL.Counters :=
   let x := OpenCLTests.RingGemv.gemvSplitExtra m n
   cnt (1 + x) (1 + x)
 
+/-- `vecMatMul x A` is the GEMV of the transposed `A`: `n` rows of stride 1 in `A`, so from 64 rows on the
+column-major kernel `gemv_cm`, with one more launch and allocation when it takes several column slices
+(`OpenCLTests.RingGemv.gemvCmExtra`). -/
+def vecMatCounters (m n : Nat) : OpenCL.Counters :=
+  if n == 0 then {} else
+  if n ≥ 64 then
+    let x := OpenCLTests.RingGemv.gemvCmExtra n m
+    cnt (1 + x) (1 + x)
+  else gemvCounters n m
+
 def matVecCase (m n : Nat) : IO Unit := do
   let AH := hostMat m n 0
   let xH := hostVec n 5000
@@ -177,7 +187,7 @@ def vecMatCase (m n : Nat) : IO Unit := do
   let ref := (Tensor.vecMatMul xH AH).data.toArray
   let label := s!"vecMatMul {m}x{n}"
   let got ← runTensor label (do return (← up xH, ← up AH))
-    (fun (p : Vec m × Mat m n) => Tensor.vecMatMul p.1 p.2) (gemvCounters n m)
+    (fun (p : Vec m × Mat m n) => Tensor.vecMatMul p.1 p.2) (vecMatCounters m n)
   if m < OpenCL.Spec.gemvTreeMinCols then exactEq s!"{label} (short rows)" got ref
   else gemvBound label m (colW AH.data.toArray xH.data.toArray m n) got ref
 
