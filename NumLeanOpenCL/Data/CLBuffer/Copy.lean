@@ -47,8 +47,7 @@ no sync. -/
 @[extern "numleanopencl_buffer_extract"]
 def extract {n : @& Nat} [inst : @& ByteRepr K n] [NeZero n] (xs : @& CLBuffer K)
     (start stop : @& Nat) : CLBuffer K :=
-  ofBuffer (Buffer.ofFn (min stop xs.size - start) fun i =>
-    xs.toBuffer.get (start + i) (by have := i.2; have h := size_toBuffer xs; omega))
+  ofBuffer (xs.toBuffer.extract start stop)
 
 /-- Exchanges the elements `i` and `j`. `xs` is consumed: an exclusive buffer is swapped in place
 (three device copies through a one-element temporary, 1 allocation); a shared buffer or a host
@@ -72,10 +71,7 @@ theorem toBuffer_append (xs ys : CLBuffer K) :
 
 theorem toArray_toBuffer_extract (xs : CLBuffer K) (s e : Nat) :
     (extract xs s e).toBuffer.toArray = xs.toBuffer.toArray.extract s e := by
-  apply Array.ext
-  · simp [extract]
-  · intro i h₁ h₂
-    simp [extract, Buffer.toArray_ofFn, Array.getElem_extract]
+  simp [extract, Buffer.toArray_extract]
 
 @[simp] theorem size_swap (xs : CLBuffer K) (i j : Nat) (hi : i < xs.size) (hj : j < xs.size) :
     (swap xs i j hi hj).size = xs.size := by

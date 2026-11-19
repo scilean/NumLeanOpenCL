@@ -201,11 +201,11 @@ namespace CLComplex64
 
 instance : BEq CLComplex64 := ⟨fun a b => a.toHost == b.toHost⟩
 
-instance : ToString CLComplex64 :=
-  ⟨fun a => s!"({a.toHost.re}, {a.toHost.im})"⟩
+/-- Printed as the host value, through `Complex64`'s `ToString` (one sync for a pending scalar). -/
+instance : ToString CLComplex64 := ⟨fun a => toString a.toHost⟩
 
-instance : Repr CLComplex64 :=
-  ⟨fun a _ => "⟨" ++ repr a.toHost.re ++ ", " ++ repr a.toHost.im ++ "⟩"⟩
+/-- Printed as the host value, through `Complex64`'s `Repr` (one sync for a pending scalar). -/
+instance : Repr CLComplex64 := ⟨fun a p => reprPrec a.toHost p⟩
 
 /-- `n` as `Nat.cast n`: NumLean has no `OfNat Complex64 n` for all `n`, only `NatCast`. -/
 instance (n : Nat) : OfNat CLComplex64 n := ⟨toDevice (Nat.cast n)⟩

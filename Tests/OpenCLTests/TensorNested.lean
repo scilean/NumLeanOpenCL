@@ -18,11 +18,7 @@ in the counters), `Tensor.ofFn` and `set` against the host tensor.
 
 open NumLean
 
-/-- Pair elements (`nX = 2`) on the device. NumLean has no generic instance. -/
-instance : HasDefaultFlatRepr (CL Float32 × CL Float32) (CLBuffer Float32) where
-
-/-- Pair elements (`nX = 2`) on the host. -/
-instance : HasDefaultFlatRepr (Float32 × Float32) (Buffer Float32) where
+-- Pair elements (`nX = 2`) on the device and on the host: NumLean's generic `HasDefaultFlatRepr (X × Y) Ks`.
 
 section Checks
 

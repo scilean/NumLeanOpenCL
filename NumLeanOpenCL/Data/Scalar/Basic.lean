@@ -227,11 +227,11 @@ namespace CLComplex32
 
 instance : BEq CLComplex32 := ⟨fun a b => a.toHost == b.toHost⟩
 
-instance : ToString CLComplex32 :=
-  ⟨fun a => s!"({a.toHost.re}, {a.toHost.im})"⟩
+/-- Printed as the host value, through `Complex32`'s `ToString` (one sync for a pending scalar). -/
+instance : ToString CLComplex32 := ⟨fun a => toString a.toHost⟩
 
-instance : Repr CLComplex32 :=
-  ⟨fun a _ => "⟨" ++ repr a.toHost.re ++ ", " ++ repr a.toHost.im ++ "⟩"⟩
+/-- Printed as the host value, through `Complex32`'s `Repr` (one sync for a pending scalar). -/
+instance : Repr CLComplex32 := ⟨fun a p => reprPrec a.toHost p⟩
 
 /-- `n` as `Nat.cast n`: NumLean has no `OfNat Complex32 n` for all `n`, only `NatCast`. -/
 instance (n : Nat) : OfNat CLComplex32 n := ⟨toDevice (Nat.cast n)⟩
