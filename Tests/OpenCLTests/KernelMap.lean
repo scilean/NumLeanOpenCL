@@ -1,0 +1,193 @@
+import NumLean
+import NumLeanOpenCL
+import OpenCLTests.CLBuffer
+
+/-!
+# Kernel maps: NumLean's `Tensor.map`, `zipWith`, `mapMax`, `mapSum` on device tensors (Phase 10, s4)
+
+Every case goes through NumLean's own API on `(CL Float32)^[n]` / `(CL Float64)^[n]` (the instance
+`instTensorKernelOpsCLBuffer`, checked by `#synth`) and compares with the same NumLean call on the host tensor:
+
+* **maps of `+ - * /`, literals and parameters**: bit for bit (the device rounds these operations as the host,
+  `-cl-fp32-correctly-rounded-divide-sqrt` where the device has it);
+* **maps with `exp`, `sin`, `log`, `sqrt`, `cos`**: within `8·2^-23` (`Float32`) / `8·2^-52` (`Float64`) of the
+  sum of the magnitudes of the terms: the device's built-ins differ from the host's libm by a few ulps (plan rule 5,
+  the tolerance of `ScalarOps`), and a sum of terms may cancel, so the error is relative to the terms;
+* **`mapMax`**: bit for bit (the order-preserving tree is the left fold of `ROps.max`), with NaN, `±∞`, `-0`;
+* **`mapSum`**: within `γ(n)·Σ|terms|` of the host's sequential sum (the tree's order is not the host's).
+
+Parameters: a host scalar captured by the lambda, and a pending one (the result of a device `mapSum`): 0 syncs
+either way. Exact counters for an exclusive input: `map`/`zipWith` 1 launch, 0 allocations (in place);
+`mapMax`/`mapSum` 2 launches, 2 allocations (the partials, the result); 0 syncs, 0 bytes up. The program of a
+printed kernel is built once: running the same map again builds nothing (`OpenCL.programBuilds`). Determinism:
+identical bits over 5 runs and under the local-size caps 64, 7, 1.
+-/
+
+open NumLean Tensor
+open OpenCLTests.CLBuffer (inside)
+
+namespace OpenCLTests.KernelMap
+
+def check (cond : Bool) (msg : String) : IO Unit :=
+  unless cond do throw (IO.userError s!"OpenCLTests.KernelMap: {msg}")
+
+/-! The instance is the device one, not NumLean's generic per-element instance. -/
+
+/-- info: instTensorKernelOpsCLBuffer -/
+#guard_msgs in #synth TensorKernelOps (CLBuffer Float32) (CL Float32)
+
+/-- info: instTensorKernelOpsCLBuffer -/
+#guard_msgs in #synth TensorKernelOps (CLBuffer Float64) (CL Float64)
+
+/-- A deterministic `Float32` in `[-4, 4)`. -/
+def f32 (i : Nat) : Float32 := (Float32.ofNat ((i * 7919 + 13) % 4001) - 2000.0) * 0.002
+
+def f64 (i : Nat) : Float64 := (Float.ofNat ((i * 7919 + 13) % 4001) - 2000.0) * 0.002
+
+/-- An exclusive device input made inside the counted region's caller, then `f` on it with the counters. -/
+def runCounted {α β : Type} (mk : IO α) (f : α → β) : IO (β × OpenCL.Counters) := do
+  let a ← mk
+  let ref ← IO.mkRef (some a)
+  let (r?, d) ← OpenCL.withCounters do ref.modifyGet fun o => (o.map f, none)
+  let some r := r? | throw (IO.userError "OpenCLTests.KernelMap: lost")
+  return (r, d)
+
+def bits32 (x : Float32) : UInt32 := x.toBits
+def bits64 (x : Float64) : UInt64 := x.toBits
+
+/-- The number of entries whose bits differ. -/
+def mism32 (a b : Array Float32) : Nat :=
+  (Array.zipWith (fun x y => if bits32 x == bits32 y then 0 else 1) a b).foldl (· + ·) 0
+
+def mism64 (a b : Array Float64) : Nat :=
+  (Array.zipWith (fun x y => if bits64 x == bits64 y then 0 else 1) a b).foldl (· + ·) 0
+
+def toDev32 {n : Nat} (h : Float32^[n]) : IO ((CL Float32)^[n]) := inside Tensor.ofHost h
+def toDev64 {n : Nat} (h : Float64^[n]) : IO ((CL Float64)^[n]) := inside Tensor.ofHost h
+def back32 {n : Nat} (d : (CL Float32)^[n]) : IO (Array Float32) := do
+  let h : Float32^[n] ← inside Tensor.toHost d
+  return h.data.toArray
+def back64 {n : Nat} (d : (CL Float64)^[n]) : IO (Array Float64) := do
+  let h : Float64^[n] ← inside Tensor.toHost d
+  return h.data.toArray
+
+def one : OpenCL.Counters := { kernelLaunches := 1 }
+def two : OpenCL.Counters := { kernelLaunches := 2, allocations := 2 }
+
+/-- `Float32`, size `n`. -/
+def caseF32 (n : Nat) : IO Unit := do
+  let xH : Float32^[n] := Tensor.ofFn fun i => f32 i.val
+  let yH : Float32^[n] := Tensor.ofFn fun i => f32 (i.val + 101)
+  let c : Float32 := 0.375
+  let cD : CL Float32 := OpenCLType.toDevice c
+  -- an exact map with a literal and a captured host scalar
+  let (r, d) ← runCounted (toDev32 xH) fun x => x.map fun v => (v * 3 + 1) / 2 - v * cD
+  check (d == one) s!"F32 map exact n={n}: counters {repr d}"
+  let want := (xH.map fun v => (v * 3 + 1) / 2 - v * c).data.toArray
+  let m ← back32 r
+  check (mism32 m want == 0) s!"F32 map exact n={n}: {mism32 m want} entries differ"
+  IO.println s!"KernelMap: Float32 map (v*3+1)/2 - v*c n={n}: 1 launch, 0 allocations, bit for bit"
+  -- the same map again: the program is cached
+  let b0 ← OpenCL.programBuilds
+  discard <| runCounted (toDev32 xH) fun x => x.map fun v => (v * 3 + 1) / 2 - v * cD
+  check ((← OpenCL.programBuilds) == b0) s!"F32 map n={n}: the kernel was built again"
+  -- a zip
+  let (r, d) ← runCounted (do return (← toDev32 xH, ← toDev32 yH)) fun p => Tensor.zipWith (fun a b => a * b + a) p.1 p.2
+  check (d == one) s!"F32 zip n={n}: counters {repr d}"
+  let want := (Tensor.zipWith (fun a b => a * b + a) xH yH).data.toArray
+  let m ← back32 r
+  check (mism32 m want == 0) s!"F32 zip n={n}: {mism32 m want} entries differ"
+  IO.println s!"KernelMap: Float32 zipWith a*b+a n={n}: 1 launch, bit for bit"
+  -- transcendental, a pending parameter (a device `mapSum`)
+  let (s, d) ← runCounted (toDev32 xH) fun x => x.mapSum fun v => v * v
+  check (d == two) s!"F32 mapSum n={n}: counters {repr d}"
+  let sH := xH.mapSum fun v => v * v
+  let sD : Float32 ← inside OpenCLType.toHost s
+  let absSum := (xH.data.toArray.foldl (fun a v => a + (v * v).toFloat) 0)
+  let u := (2 : Float) ^ (-24 : Int)
+  let γ := n.toFloat * u / (1 - n.toFloat * u)
+  check ((sD.toFloat - sH.toFloat).abs ≤ 2 * γ * absSum + 1e-30)
+    s!"F32 mapSum n={n}: {sD} against the host's {sH}"
+  IO.println s!"KernelMap: Float32 mapSum v*v n={n}: 2 launches, 2 allocations, within γ(n)·Σ|t| ({sD} vs {sH})"
+  if n > 0 then
+    let (r, d) ← runCounted (toDev32 xH) fun x => x.map fun v => 2 * ROps.sin v + ROps.exp v * s
+    check (d.hostSyncs == 0 && d.kernelLaunches == 1) s!"F32 map sin/exp n={n}: counters {repr d}"
+    let want := (xH.map fun v => 2 * ROps.sin v + ROps.exp v * sD).data.toArray
+    -- the scale of the terms (a sum can cancel: the error is relative to the terms, not to the result)
+    let scale := (xH.map fun v => ROps.abs (2 * ROps.sin v) + ROps.abs (ROps.exp v * sD)).data.toArray
+    let m ← back32 r
+    let rel := 8 * (2 : Float) ^ (-23 : Int)
+    let bad := ((Array.zipWith (fun a b => (a, b)) m want).zipWith (fun ab w =>
+      (ab.1.isNaN && ab.2.isNaN) || (ab.1.toFloat - ab.2.toFloat).abs ≤ rel * w.toFloat + 1e-36) scale).filter (!·)
+    check bad.isEmpty s!"F32 map sin/exp n={n}: {bad.size} entries out of tolerance"
+    IO.println s!"KernelMap: Float32 map 2 sin v + exp v * s (pending s) n={n}: 1 launch, 0 syncs, {mism32 m want} entries differ in bits, within 8 ulp"
+  -- `mapMax` with NaN, ±∞ and -0 in the data
+  if h : 0 < n then
+    let zH : Float32^[n] := Tensor.ofFn fun i =>
+      if i.val % 997 == 5 then (0 : Float32) / 0 else if i.val % 1009 == 7 then -(0 : Float32)
+      else if i.val % 1013 == 3 then (1 : Float32) / 0 else f32 i.val
+    have hn : n - 1 + 1 = n := by omega
+    let zH' : Float32^[n - 1 + 1] := hn ▸ zH
+    -- without NaN: a value of the data, the first of equal ones
+    let xH' : Float32^[n - 1 + 1] := hn ▸ xH
+    let (mx, d) ← runCounted (toDev32 xH') fun x => x.mapMax fun v => v * v - v
+    check (d == two) s!"F32 mapMax v*v-v n={n}: counters {repr d}"
+    let mxH : Float32 ← inside OpenCLType.toHost mx
+    let wantM := xH'.mapMax fun v => v * v - v
+    check (bits32 mxH == bits32 wantM) s!"F32 mapMax v*v-v n={n}: {mxH} against {wantM}"
+    IO.println s!"KernelMap: Float32 mapMax v*v-v n={n}: 2 launches, bit for bit ({mxH})"
+    for (lab, wantM) in [("abs (v - 0.5)", zH'.mapMax fun v => ROps.abs (v - 0.5)), ("-v", zH'.mapMax fun v => -v)] do
+      let (mx, d) ← runCounted (toDev32 zH') fun x =>
+        if lab == "-v" then x.mapMax fun v => -v else x.mapMax fun v => ROps.abs (v - 0.5)
+      check (d == two) s!"F32 mapMax {lab} n={n}: counters {repr d}"
+      let mxH : Float32 ← inside OpenCLType.toHost mx
+      check (bits32 mxH == bits32 wantM) s!"F32 mapMax {lab} n={n}: {mxH} against {wantM}"
+      IO.println s!"KernelMap: Float32 mapMax {lab} n={n} (NaN, ±∞, -0 in the data): 2 launches, bit for bit ({mxH})"
+  -- determinism: runs and local-size caps
+  let run : IO (Array Float32 × Float32) := do
+    let (r, _) ← runCounted (toDev32 xH) fun x => x.map fun v => 2 * ROps.sin v + ROps.exp v * cD
+    let (s, _) ← runCounted (toDev32 xH) fun x => x.mapSum fun v => ROps.exp v
+    return (← back32 r, ← inside OpenCLType.toHost s)
+  let (b0, s0) ← run
+  for _ in [0:5] do
+    let (b, s) ← run
+    check (mism32 b b0 == 0 && bits32 s == bits32 s0) s!"F32 n={n}: repeated runs differ"
+  for cap in [64, 7, 1] do
+    OpenCL.debugSetLocalSizeCap cap
+    let (b, s) ← try run finally OpenCL.debugSetLocalSizeCap 0
+    check (mism32 b b0 == 0 && bits32 s == bits32 s0) s!"F32 n={n}: local-size cap {cap} changes the bits"
+  IO.println s!"KernelMap: Float32 n={n}: identical bits over 5 runs and under the local-size caps 64, 7, 1"
+
+/-- `Float64`, size `n`: the same map, zip, sum and max checks (the device must have double precision). -/
+def caseF64 (n : Nat) : IO Unit := do
+  let xH : Float64^[n] := Tensor.ofFn fun i => f64 i.val
+  let cD : CL Float64 := OpenCLType.toDevice 0.375
+  let (r, d) ← runCounted (toDev64 xH) fun x => x.map fun v => (v * 3 + 1) / 2 - v * cD
+  check (d == one) s!"F64 map n={n}: counters {repr d}"
+  let m ← back64 r
+  let want := (xH.map fun v => (v * 3 + 1) / 2 - v * 0.375).data.toArray
+  check (mism64 m want == 0) s!"F64 map n={n}: {mism64 m want} entries differ"
+  let (r, _) ← runCounted (toDev64 xH) fun x => x.map fun v => ROps.log (ROps.sqrt (v * v + 1)) + ROps.cos v
+  let m ← back64 r
+  let want := (xH.map fun v => ROps.log (ROps.sqrt (v * v + 1)) + ROps.cos v).data.toArray
+  -- relative to the terms: `log … + cos v` cancels near some `v`
+  let scale := (xH.map fun v => ROps.abs (ROps.log (ROps.sqrt (v * v + 1))) + ROps.abs (ROps.cos v)).data.toArray
+  let rel := 8 * (2 : Float) ^ (-52 : Int)
+  let bad := ((Array.zipWith (fun a b => (a, b)) m want).zipWith (fun ab w =>
+    (ab.1.isNaN && ab.2.isNaN) || (ab.1 - ab.2).abs ≤ rel * w + 1e-300) scale).filter (!·)
+  check bad.isEmpty s!"F64 map log/sqrt/cos n={n}: {bad.size} entries out of tolerance"
+  if h : 0 < n then
+    have hn : n - 1 + 1 = n := by omega
+    let x' : Float64^[n - 1 + 1] := hn ▸ xH
+    let (mx, d) ← runCounted (toDev64 x') fun x => x.mapMax fun v => ROps.abs v
+    check (d == two) s!"F64 mapMax n={n}: counters {repr d}"
+    let mxH : Float64 ← inside OpenCLType.toHost mx
+    check (bits64 mxH == bits64 (x'.mapMax fun v => ROps.abs v)) s!"F64 mapMax n={n}"
+  IO.println s!"KernelMap: Float64 n={n}: map bit for bit, log/sqrt/cos within 8 ulp, mapMax bit for bit"
+
+def run : IO Unit := do
+  for n in [1, 31, 4096, 1000003] do caseF32 n
+  for n in [1, 4096, 100003] do caseF64 n
+  IO.println "OpenCLTests.KernelMap: ok"
+
+end OpenCLTests.KernelMap

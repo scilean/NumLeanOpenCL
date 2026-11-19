@@ -25,6 +25,7 @@ import OpenCLTests.CLTensor64
 import OpenCLTests.CLLookup
 import OpenCLTests.FMA
 import OpenCLTests.Transfer
+import OpenCLTests.KernelMap
 import OpenCLTests.RingElementwise
 import OpenCLTests.RingReduce
 import OpenCLTests.RingGemv
@@ -104,5 +105,6 @@ def main (args : List String) : IO UInt32 := do
   let ok₃₄ ← runGroup "CLLookup" OpenCLTests.CLLookup.run
   let ok₃₅ ← runGroup "FMA" OpenCLTests.FMA.run
   let ok₃₆ ← runGroup "Transfer" OpenCLTests.Transfer.run
+  let ok₃₇ ← runGroup "KernelMap" OpenCLTests.KernelMap.run
   let ok₂₈ ← runGroup "Audit" OpenCLTests.Audit.run
-  return if ok₁ && ok₂ && ok₃ && ok₄ && ok₅ && ok₆ && ok₇ && ok₈ && ok₉ && ok₁₀ && ok₁₁ && ok₁₂ && ok₁₃ && ok₁₄ && ok₁₅ && ok₁₆ && ok₁₇ && ok₁₈ && ok₁₉ && ok₂₀ && ok₂₁ && ok₂₂ && ok₂₃ && ok₂₄ && ok₂₅ && ok₂₆ && ok₂₇ && ok₂₈ && ok₂₉ && ok₃₀ && ok₃₁ && ok₃₂ && ok₃₃ && ok₃₄ && ok₃₅ && ok₃₆ then 0 else 1
+  return if ok₁ && ok₂ && ok₃ && ok₄ && ok₅ && ok₆ && ok₇ && ok₈ && ok₉ && ok₁₀ && ok₁₁ && ok₁₂ && ok₁₃ && ok₁₄ && ok₁₅ && ok₁₆ && ok₁₇ && ok₁₈ && ok₁₉ && ok₂₀ && ok₂₁ && ok₂₂ && ok₂₃ && ok₂₄ && ok₂₅ && ok₂₆ && ok₂₇ && ok₂₈ && ok₂₉ && ok₃₀ && ok₃₁ && ok₃₂ && ok₃₃ && ok₃₄ && ok₃₅ && ok₃₆ && ok₃₇ then 0 else 1

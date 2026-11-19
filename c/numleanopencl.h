@@ -123,6 +123,10 @@ cl_program numleanopencl_get_program(const char* source, const char* options, ch
 // `numleanopencl_io_error_msg`.
 numleanopencl_kernel* numleanopencl_get_kernel(const char* source, const char* options,
                                                const char* kernel_name, char* err, size_t errlen);
+// `numleanopencl_get_kernel` of the program built from the generated `prelude` followed by the embedded `source`
+// (the kernel maps); the prelude text is part of the cache key.
+numleanopencl_kernel* numleanopencl_get_kernel_prelude(const char* source, const char* prelude, const char* options,
+                                                       const char* kernel_name, char* err, size_t errlen);
 
 // A kernel argument as for `clSetKernelArg`: a by-value scalar `{sizeof x, &x}`, a buffer
 // `{sizeof(cl_mem), &mem}` (`&mem` may point to NULL), or local memory `{bytes, NULL}`.
@@ -362,7 +366,7 @@ cl_int numleanopencl_layout_swap(const numleanopencl_layout* L, size_t eb, cl_me
 // until the device, the kernel and the test cap allow it. The result does not depend on `TS`.
 #define NUMLEANOPENCL_GEMM_TS 16
 // The most by-value arguments after the layout arguments of a ring kernel.
-#define NUMLEANOPENCL_RING_MAX_EXTRA 12
+#define NUMLEANOPENCL_RING_MAX_EXTRA 48
 // The order-preserving max tree (`opencl/rops.cl`, `c/numleanopencl_rops.c`): `log₂` of the lanes per
 // group and of the groups. Must equal `NumLean.OpenCL.Spec.maxLog2Lanes` / `maxLog2Groups` and
 // LOG2_LANES / LOG2_GROUPS in rops.cl.

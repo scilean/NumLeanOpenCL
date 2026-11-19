@@ -1,5 +1,8 @@
 // The program cache (plan rule 6): programs are built from the embedded sources once per
-// (source, options), kernels are created once per program, and launches are serialised per kernel.
+// (source, options), kernels are created once per program, and launches are serialised per kernel. A program may
+// also have a generated *prelude* (the kernel maps, `numleanopencl_kmap.c`: the printed expression and its parameter
+// list as `#define`s) compiled before the embedded source; it is part of the key, so each printed kernel is built
+// once per process (the key is the printed text, never an expression value).
 // The scalar kernels (`opencl/scalar.cl`, `numleanopencl_scalar.c`) are built and launched through it, and may write
 // their result into an operand's buffer (also the complex program, `T = float2`).
 #include "numleanopencl.h"
@@ -10,7 +13,7 @@
 #include <string.h>
 
 typedef struct program_entry {
-    char* key;  // "<source>\n<options>"
+    char* key;  // "<source>\n<options>" or, with a prelude, "<source>\n<options>\n<prelude>"
     cl_program program;
     struct program_entry* next;
 } program_entry;
@@ -54,7 +57,7 @@ static void set_err_cl(char* err, size_t errlen, const char* what, cl_int e) {
 
 // Caller holds `g_cache_mutex`.
 static cl_program build_program_locked(const numleanopencl_runtime* rt, const numleanopencl_source* src,
-                                       const char* options, char* err, size_t errlen) {
+                                       const char* prelude, const char* options, char* err, size_t errlen) {
     const char* base = rt->fp32_correct_div_sqrt ? "-cl-fp32-correctly-rounded-divide-sqrt " : "";
     size_t n = strlen(base) + strlen(options) + 1;
     char* full = malloc(n);
@@ -74,10 +77,14 @@ static cl_program build_program_locked(const numleanopencl_runtime* rt, const nu
         return NULL;
     }
     static const char fp64_prelude[] = "#pragma OPENCL EXTENSION cl_khr_fp64 : enable\n";
-    const char* texts[2] = {fp64_prelude, src->source};
-    size_t lens[2] = {sizeof fp64_prelude - 1, src->size};
-    cl_program p = fp64 ? clCreateProgramWithSource(rt->context, 2, texts, lens, &e)
-                        : clCreateProgramWithSource(rt->context, 1, &texts[1], &lens[1], &e);
+    // the texts: the fp64 pragma (double precision), the generated prelude (if any), the embedded source
+    const char* texts[3];
+    size_t lens[3];
+    cl_uint nt = 0;
+    if (fp64) texts[nt] = fp64_prelude, lens[nt++] = sizeof fp64_prelude - 1;
+    if (prelude) texts[nt] = prelude, lens[nt++] = strlen(prelude);
+    texts[nt] = src->source, lens[nt++] = src->size;
+    cl_program p = clCreateProgramWithSource(rt->context, nt, texts, lens, &e);
     if (e != CL_SUCCESS) {
         free(full);
         set_err_cl(err, errlen, "clCreateProgramWithSource", e);
@@ -100,7 +107,8 @@ static cl_program build_program_locked(const numleanopencl_runtime* rt, const nu
     return p;
 }
 
-static program_entry* get_program_locked(const char* source, const char* options, char* err, size_t errlen) {
+static program_entry* get_program_locked(const char* source, const char* prelude, const char* options, char* err,
+                                         size_t errlen) {
     const numleanopencl_runtime* rt = numleanopencl_rt();
     if (!rt) {
         snprintf(err, errlen, "%s", numleanopencl_init_message());
@@ -122,12 +130,17 @@ static program_entry* get_program_locked(const char* source, const char* options
         return NULL;
     }
     char* key = concat3(source, '\n', options);
+    if (prelude) {
+        char* k2 = concat3(key, '\n', prelude);
+        free(key);
+        key = k2;
+    }
     for (program_entry* p = g_programs; p; p = p->next)
         if (strcmp(p->key, key) == 0) {
             free(key);
             return p;
         }
-    cl_program prog = build_program_locked(rt, src, options, err, errlen);
+    cl_program prog = build_program_locked(rt, src, prelude, options, err, errlen);
     if (!prog) {
         free(key);
         return NULL;
@@ -143,15 +156,20 @@ static program_entry* get_program_locked(const char* source, const char* options
 
 cl_program numleanopencl_get_program(const char* source, const char* options, char* err, size_t errlen) {
     pthread_mutex_lock(&g_cache_mutex);
-    program_entry* e = get_program_locked(source, options, err, errlen);
+    program_entry* e = get_program_locked(source, NULL, options, err, errlen);
     pthread_mutex_unlock(&g_cache_mutex);
     return e ? e->program : NULL;
 }
 
 numleanopencl_kernel* numleanopencl_get_kernel(const char* source, const char* options,
                                                const char* kernel_name, char* err, size_t errlen) {
+    return numleanopencl_get_kernel_prelude(source, NULL, options, kernel_name, err, errlen);
+}
+
+numleanopencl_kernel* numleanopencl_get_kernel_prelude(const char* source, const char* prelude, const char* options,
+                                                       const char* kernel_name, char* err, size_t errlen) {
     pthread_mutex_lock(&g_cache_mutex);
-    program_entry* pe = get_program_locked(source, options, err, errlen);
+    program_entry* pe = get_program_locked(source, prelude, options, err, errlen);
     numleanopencl_kernel* result = NULL;
     if (pe) {
         char* key = concat3(pe->key, '\n', kernel_name);
