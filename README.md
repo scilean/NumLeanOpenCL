@@ -329,6 +329,9 @@ The changes behind these: the layout index split without run-time-indexed privat
 memory), a register-blocked GEMM, a device-buffer pool (a fresh buffer costs 90–240 µs at first use on this driver) and
 uploads through pooled buffers and page-locked staging. A host sync (blocking read) still costs about 100 µs on this
 system, so tiny operations followed by a readback stay latency bound.
+`Float32` GEMM after Phase 11 (device TFLOP/s, exact / with `OpenCL.enableFMA`): `2048³` 18.6 / 31.5, `4096³` 19.8 / 32.9
+(`gemm_rc`, unit-stride aligned operands; cuBLAS SGEMM in strict FP32: 35.7), `2047³` 17.4 / 25.9 and `4095³` 18.3 / 26.8
+(`gemm_rg`, any shape and strides; before it 13.0 / 14.8 and 13.1 / 15.1). Same bits as NumLean's sequential fold.
 The method, the numbers and their caveats (one run, a host that scales its clock, the integrated GPU's clock gating on
 short measurements) are in the plan note, "Settled in Phase 6" (e) and (f).
 

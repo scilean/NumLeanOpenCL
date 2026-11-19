@@ -3991,4 +3991,27 @@ Ceilings on the RTX 5070 Ti (70 SMs, sustained 2860 MHz under load): device copy
    per SM): 128 x 64, BK = 16 exact, 64 x 128, BK = 8 with FMA. 19.2-19.7 TFLOP/s exact (78-80% of 24.7), 31-33 with FMA
    (65-69% of 48). The SASS of a tile is clean (1024 FMUL + 1024 FADD + 64 LDS.128 exact); with the global loads removed
    the loop reaches 20.6 / 36.1, so what remains is stalls (next: `ncu` through `Benchmarks/gemm/cuload.c`).
+5. **GEMM of any shape: `gemm_rg`** (`opencl/gemm.cl`). Nsight Compute now runs for a normal user
+   (`RmProfilingAdminOnly: 0`; `ncu` 2025.3 from CUDA 13.0, on the PTX through the CUDA driver as in step 4). Profile of
+   `gemm_rc` with FMA at 4096³ (clocks locked at 2.29 GHz by `ncu`): 164 registers, 3 work-groups of 128 per SM (3 warps per
+   scheduler), issue slots busy 79%, FFMA 87% of the instructions (512 of 589 per k-tile and warp); stalls per issued
+   instruction: short scoreboard (local reads) 0.45, dispatch 0.30, long scoreboard 0.16, barrier 0.16. So 0.79 · 0.87 = 69%
+   of the fused peak, as measured; neither tile shape (128 x 64, 64 x 128, 128 x 128, BK 8/16) nor a register cap
+   (`-cl-nv-maxrregcount` 96/128) moves it (31-33 fused, 19.5-20 exact). cuBLAS SGEMM (pedantic FP32, no TF32) on the same
+   card: 35.7 TFLOP/s at 4096³ and 4095³, 32.4 at 2048³: `gemm_rc` fused is at 91% of it.
+   The larger gap was elsewhere: shapes that are not multiples of the tile, unaligned rows and transposed operands ran
+   `gemm_reg` at 13-15 TFLOP/s (4095³: 13.6 exact, 15.2 fused, against cuBLAS 35.8). `gemm_rg` is `gemm_rc`'s pipeline
+   with scalar loads through a per-work-item pointer (any strides; each operand's loads along its contiguous axis), no
+   bounds checks inside the output and `K`, zero padding outside: `A` pads `-0`, `B` `+0`, so a padded product is `-0` and
+   `x + (-0) = x`, `fma(-0, +0, x) = x` for every `x`. Padding with `+0` is not exact under FMA: a fused accumulator can
+   round to `-0` (a tiny negative product), and `fma(+0, +0, -0) = +0` (checked with products of about `-1e-50` at
+   `K = 1001`: every output `-0`, as on the host, with `-0` padding, every one `+0` with `+0` padding). 32-bit indices (the
+   host checks the buffer sizes; a base index is formed only for a valid element, else all loads of that work item are
+   masked). Tile by shape (speed only): the first of 128 x 128, 64 x 128, 64 x 64 (BK = 16) with at least half the compute
+   units of work-groups, else 64 x 64; it replaces `gemm_reg` for `Float32` (1.3-2.5x its best tile from 200² to 4095²).
+   Through the Lean API (`openclBenchmark --sol`, new rows): 2047³ 13.0 -> 17.4 TFLOP/s exact, 14.8 -> 25.9 fused; 4095³
+   13.1 -> 18.3, 15.1 -> 26.8. Aligned shapes keep `gemm_rc` (ahead by 3-15%: float4 loads). Its profile: 127 registers,
+   FFMA 76% of the instructions (scalar loads and their addressing), issue 79%. Not done: `cp.async` (inline PTX works in
+   NVIDIA's OpenCL compiler, zero fill included, checked with a probe kernel) to drop the register staging and the local
+   stores; it would be an NVIDIA-only build option.
 

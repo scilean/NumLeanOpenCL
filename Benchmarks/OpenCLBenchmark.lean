@@ -563,6 +563,8 @@ def solMain (one : Float) (ceiling peak : Float) : IO Unit := do
   solRow "gemv 1×10⁸ (split rows)" (8.0 * nf) ceiling g
   -- GEMM: compute bound
   for mm in [2048, 4096, 8192] do solGemm (mm - 1) peak one
+  -- sizes that are not multiples of the tiles (`gemm_rg` rather than `gemm_rc`)
+  for mm in [2047, 4095] do solGemm (mm - 1) peak one
 
 end OpenCLBenchmark
 

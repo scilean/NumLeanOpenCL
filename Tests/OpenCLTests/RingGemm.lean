@@ -366,6 +366,12 @@ def runType (ty : GTy K) : IO Unit := do
     (rowMajorAt (h(1024).prod h(1024)) (1024 * 1024 + 4) 4 (by simp [HTuple.numel]))
     (rowMajorAt (h(1024).prod h(1024)) (1024 * 1024 + 4) 4 (by simp [HTuple.numel]))
     (rowMajorAt (h(1024).prod h(1024)) (1024 * 1024) 0 (by simp [HTuple.numel])) (injective_rowMajorAt _ _ _ _) 1
+  -- `gemm_rg` (`Float32` on GPUs) on shapes that are not multiples of its tiles, `K` not a multiple of 16 (its zero
+  -- padding), with each of its three tiles, transposed operands (its `i`-fast and `k`-fast loads) and a batch
+  rowMajorCase (KCL := KCL) ty 300 1001 517 1
+  rowMajorCase (KCL := KCL) ty 70 37 333 1
+  transposedCase (KCL := KCL) ty 200 99 263
+  batchedCase (KCL := KCL) ty true false 130 70 129 false false true
   -- the sampled check of the fold order (independent of `ArrayType.tensorGemm`)
   rowMajorCase (KCL := KCL) ty 64 300 50 1 (sample := true)
   rowMajorCase (KCL := KCL) ty 5 0 7 1

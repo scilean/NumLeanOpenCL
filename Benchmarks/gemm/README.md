@@ -15,3 +15,6 @@ Standalone tools for tuning `opencl/gemm.cl` outside the Lean build (plan note, 
   `./cuload k.ptx gemm_rc 4096 8 16 128 64 [reps]`.
 * `peak.c`, `peak.cl` — the FP32 ceilings: 16 independent chains per work item, separate multiply and add against
   `fma` (24.7 resp. 48.1 TFLOP/s on the RTX 5070 Ti at 2.86 GHz). `gcc -O2 -o peak peak.c -lOpenCL; ./peak peak.cl`.
+* Nsight Compute runs for a normal user on this machine (`/usr/local/cuda/bin/ncu --set full -o rep ./cuload …`). The PTX of
+  `gemm_rg` (`-DRG=1`) has the same signature; shapes that are not multiples of the tile need a rounded-up grid.
+  cuBLAS SGEMM as the reference (pedantic math, no TF32): 35.7 TFLOP/s at 4096³ on the RTX 5070 Ti.

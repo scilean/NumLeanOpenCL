@@ -445,3 +445,137 @@ void gemm_rc(__global const T* A, ulong aoff, ulong a_i, ulong a_k, __global con
     }
 }
 #endif
+
+// gemm_rg (with -DRG=1 and the tile options of gemm_reg, TM = TN = 8): gemm_rc's pipeline (the next k-tile's loads in
+// flight in registers, two local buffers, float4 local reads) for `Float32` products of any shape and any strides:
+// scalar loads through a per-work-item pointer advanced by one k-tile per step, so it covers what gemm_rc's float4
+// reads exclude (sizes that are not multiples of the tile, unaligned rows, transposed operands). Each operand's loads
+// walk its contiguous axis across the work items (`a_kfast`, `b_jfast`, uniform). Work-groups inside the output and
+// k-tiles inside `K` load without bounds checks; the others zero-pad: positions of `A` outside it load `-0`, of `B`
+// `+0`. Every padded product that reaches a written output is `(-0)·(+0) = -0` (`k ≥ K`), and `x + (-0) = x` and
+// `fma(-0, +0, x) = x` for every `x` (round to nearest, `±0` included), so each written output is still the fold
+// `acc + A[i,k]·B[k,j]` over `k = 0, 1, …, K - 1` in order: the bits of gemm_tiled, separate or fused. 32-bit indices:
+// the caller checks that every index the kernel forms is below 2^32 (`c/numleanopencl_gemm.c`). Local rows padded by
+// 4 floats (the scalar stores of a k-fast operand would otherwise hit one bank 8 times). Measured on an RTX 5070 Ti
+// at 128 x 128, BK = 16 (256 work items, 127 registers): 4095³ 18.7 TFLOP/s exact and 27.6 fused (gemm_reg 13.6 and
+// 15.2), 2047³ 17.4 and 26.0 (13.0 and 14.7).
+#if defined(BM) && !IS_COMPLEX && defined(RG)
+#define G_WX (BN / TN)
+#define G_WY (BM / TM)
+#define G_NT (G_WX * G_WY)
+#define G_NA (BM * BK / G_NT)
+#define G_NB (BK * BN / G_NT)
+#define G_BMP (BM + 4)
+#define G_BNP (BN + 4)
+#if G_NT % BK || G_NT % BM || G_NT % BN || TM != 8 || TN != 8
+#error "gemm_rg: unsupported tile"
+#endif
+__kernel __attribute__((reqd_work_group_size(G_WX, G_WY, 1)))
+void gemm_rg(__global const T* A, ulong aoff, ulong a_i, ulong a_k, __global const T* B, ulong boff,
+             ulong b_k, ulong b_j, __global T* C, ulong coff, ulong c_i, ulong c_j, ulong I, ulong J,
+             ulong Kn, ulong a_b, ulong b_b, ulong c_b, T alpha_val, __global const T* alpha_buf, int alpha_on_device,
+             T beta_val, __global const T* beta_buf, int beta_on_device) {
+    __local float4 As[2][BK][G_BMP / 4];
+    __local float4 Bs[2][BK][G_BNP / 4];
+    const uint tx = (uint)get_local_id(0);
+    const uint ty = (uint)get_local_id(1);
+    const uint tid = ty * G_WX + tx;
+    const uint bidx = (uint)get_group_id(2);
+    const uint I_ = (uint)I, J_ = (uint)J, K_ = (uint)Kn;
+    const uint row0 = (uint)get_group_id(1) * BM, col0 = (uint)get_group_id(0) * BN;
+    const uint ai_ = (uint)a_i, ak_ = (uint)a_k, bk_ = (uint)b_k, bj_ = (uint)b_j;
+    // load q of this work item: A element (row0 + ar0 + q·adr, k0 + akk0 + q·adk), B element (k0 + bkk0 + q·bdk,
+    // col0 + bc0 + q·bdc); consecutive work items along the operand's contiguous axis
+    const int a_kfast = a_k <= a_i;
+    const uint ar0 = a_kfast ? tid / BK : tid % BM;
+    const uint akk0 = a_kfast ? tid % BK : tid / BM;
+    const uint adr = a_kfast ? G_NT / BK : 0, adk = a_kfast ? 0 : G_NT / BM;
+    const int b_jfast = b_j <= b_k;
+    const uint bc0 = b_jfast ? tid % BN : tid / BK;
+    const uint bkk0 = b_jfast ? tid / BN : tid % BK;
+    const uint bdc = b_jfast ? 0 : G_NT / BK, bdk = b_jfast ? G_NT / BN : 0;
+    const uint astep = adr * ai_ + adk * ak_, bstep = bdk * bk_ + bdc * bj_;
+    __global const float* pA = A + ((uint)aoff + bidx * (uint)a_b + (row0 + ar0) * ai_ + akk0 * ak_);
+    __global const float* pB = B + ((uint)boff + bidx * (uint)b_b + bkk0 * bk_ + (col0 + bc0) * bj_);
+    const uint atile = BK * ak_, btile = BK * bk_;
+    const int interior = row0 + BM <= I_ && col0 + BN <= J_;
+    const uint nfull = K_ / BK, ntiles = (K_ + BK - 1) / BK;
+    float pa[G_NA], pb[G_NB];
+#define RG_LOAD(t)                                                                                          \
+    do {                                                                                                    \
+        if (interior && (t) < nfull) {                                                                      \
+            _Pragma("unroll") for (uint q = 0; q < G_NA; q++) pa[q] = pA[q * astep];                        \
+            _Pragma("unroll") for (uint q = 0; q < G_NB; q++) pb[q] = pB[q * bstep];                        \
+        } else {                                                                                            \
+            _Pragma("unroll") for (uint q = 0; q < G_NA; q++) {                                             \
+                uint r = row0 + ar0 + q * adr, k = (t) * BK + akk0 + q * adk;                               \
+                pa[q] = (r < I_ && k < K_) ? pA[q * astep] : -0.0f;                                         \
+            }                                                                                               \
+            _Pragma("unroll") for (uint q = 0; q < G_NB; q++) {                                             \
+                uint c = col0 + bc0 + q * bdc, k = (t) * BK + bkk0 + q * bdk;                               \
+                pb[q] = (c < J_ && k < K_) ? pB[q * bstep] : 0.0f;                                          \
+            }                                                                                               \
+        }                                                                                                   \
+        pA += atile;                                                                                        \
+        pB += btile;                                                                                        \
+    } while (0)
+#define RG_STORE(buf)                                                                                       \
+    do {                                                                                                    \
+        __local float* as_ = (__local float*)As[buf];                                                       \
+        __local float* bs_ = (__local float*)Bs[buf];                                                       \
+        _Pragma("unroll") for (uint q = 0; q < G_NA; q++)                                                   \
+            as_[(akk0 + q * adk) * G_BMP + ar0 + q * adr] = pa[q];                                          \
+        _Pragma("unroll") for (uint q = 0; q < G_NB; q++)                                                   \
+            bs_[(bkk0 + q * bdk) * G_BNP + bc0 + q * bdc] = pb[q];                                          \
+    } while (0)
+    float acc[TM][TN];
+#pragma unroll
+    for (int m = 0; m < TM; m++)
+#pragma unroll
+        for (int n = 0; n < TN; n++) acc[m][n] = 0.0f;
+    if (ntiles > 0) {
+        RG_LOAD(0u);
+        RG_STORE(0);
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+    for (uint t = 0; t < ntiles; t++) {
+        const uint cur = t & 1;
+        if (t + 1 < ntiles) RG_LOAD(t + 1);
+#pragma unroll
+        for (uint kk = 0; kk < BK; kk++) {
+            float ar[TM], br[TN];
+#pragma unroll
+            for (int g = 0; g < TM / 4; g++) {
+                float4 v = As[cur][kk][ty + g * G_WY];
+                ar[4 * g] = v.x; ar[4 * g + 1] = v.y; ar[4 * g + 2] = v.z; ar[4 * g + 3] = v.w;
+            }
+#pragma unroll
+            for (int g = 0; g < TN / 4; g++) {
+                float4 v = Bs[cur][kk][tx + g * G_WX];
+                br[4 * g] = v.x; br[4 * g + 1] = v.y; br[4 * g + 2] = v.z; br[4 * g + 3] = v.w;
+            }
+#pragma unroll
+            for (int m = 0; m < TM; m++)
+#pragma unroll
+                for (int n = 0; n < TN; n++) acc[m][n] = s_muladd(acc[m][n], ar[m], br[n]);
+        }
+        if (t + 1 < ntiles) RG_STORE(cur ^ 1);
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
+    T alpha = scalar_arg(alpha_val, alpha_buf, alpha_on_device);
+    T beta = scalar_arg(beta_val, beta_buf, beta_on_device);
+    const uint cbase = (uint)coff + bidx * (uint)c_b;
+#pragma unroll
+    for (int m = 0; m < TM; m++) {
+        uint i = row0 + ty * 4 + (m / 4) * 4 * G_WY + (m % 4);
+#pragma unroll
+        for (int n = 0; n < TN; n++) {
+            uint j = col0 + tx * 4 + (n / 4) * 4 * G_WX + (n % 4);
+            if (i < I_ && j < J_) {
+                uint ci = cbase + i * (uint)c_i + j * (uint)c_j;
+                STORE_C(ci, acc[m][n]);
+            }
+        }
+    }
+}
+#endif
