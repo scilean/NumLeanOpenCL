@@ -352,7 +352,7 @@ cl_int numleanopencl_layout_swap(const numleanopencl_layout* L, size_t eb, cl_me
 #define NUMLEANOPENCL_RING_FLOAT64 2u
 #define NUMLEANOPENCL_RING_COMPLEX64 3u
 // The program options of the four scalar types (`scalar.cl`, `ring.cl`, `reduce.cl`, `gemv.cl`, `gemm.cl`,
-// `scatter.cl`, `rops.cl`). The macro `NUMLEAN_FP64` makes the program cache check that the device has
+// `scatter.cl`, `kmap.cl`, `kcmap.cl`). The macro `NUMLEAN_FP64` makes the program cache check that the device has
 // double precision and put `#pragma OPENCL EXTENSION cl_khr_fp64 : enable` before the source.
 #define NUMLEANOPENCL_F32_OPTIONS "-DT=float -DR=float -DIS_COMPLEX=0"
 #define NUMLEANOPENCL_C32_OPTIONS "-DT=float2 -DR=float -DIS_COMPLEX=1"
@@ -367,9 +367,9 @@ cl_int numleanopencl_layout_swap(const numleanopencl_layout* L, size_t eb, cl_me
 #define NUMLEANOPENCL_GEMM_TS 16
 // The most by-value arguments after the layout arguments of a ring kernel.
 #define NUMLEANOPENCL_RING_MAX_EXTRA 48
-// The order-preserving max tree (`opencl/rops.cl`, `c/numleanopencl_rops.c`): `log₂` of the lanes per
+// The order-preserving max tree (`opencl/kmap.cl`, `kcmap.cl`: `kmax_stage1/2`, `c/numleanopencl_kmap.c`): `log₂` of the lanes per
 // group and of the groups. Must equal `NumLean.OpenCL.Spec.maxLog2Lanes` / `maxLog2Groups` and
-// LOG2_LANES / LOG2_GROUPS in rops.cl.
+// LOG2_LANES in kmap.cl and kcmap.cl.
 #define NUMLEANOPENCL_ROPS_LOG2_LANES 8
 #define NUMLEANOPENCL_ROPS_LOG2_GROUPS 6
 
@@ -415,31 +415,6 @@ LEAN_EXPORT lean_obj_res numleanopencl_ring_gemv(b_lean_obj_arg n, b_lean_obj_ar
 // kernels skip the work items beyond `total`). Returns the OpenCL error code.
 cl_int numleanopencl_ring_launch(const numleanopencl_layout* L, numleanopencl_kernel* k, const cl_mem* mems,
                                  const numleanopencl_arg* extra, cl_uint n_extra);
-
-// ---------------------------------------------------------------------------------------------
-// Real reductions (`c/numleanopencl_rops.c`, kernels in `opencl/rops.cl`; Lean side
-// `NumLeanOpenCL/Data/CLTensor/`).
-// ---------------------------------------------------------------------------------------------
-
-// `CLTensor.maxEntryRaw`: the order-preserving max tree over a layout of a `Float32` buffer, as a pending
-// device scalar (2 launches, 2 allocations, 0 syncs). See the definition for the details.
-LEAN_EXPORT lean_obj_res numleanopencl_rops_max(b_lean_obj_arg n, b_lean_obj_arg inst, b_lean_obj_arg dflt,
-                                                b_lean_obj_arg xs, b_lean_obj_arg extents, size_t off,
-                                                b_lean_obj_arg strides);
-
-// `CLTensor.sumExpSubRaw`: the tree sum of `exp (x - m)` over a layout of a `Float32` buffer, with the
-// scalar `m` (host or pending) as an argument of the kernel, as a pending device scalar (2 launches, 2
-// allocations, 0 syncs). See the definition for the details.
-LEAN_EXPORT lean_obj_res numleanopencl_rops_sumexpsub(b_lean_obj_arg n, b_lean_obj_arg inst, b_lean_obj_arg dflt,
-                                                      b_lean_obj_arg m, b_lean_obj_arg xs, b_lean_obj_arg extents,
-                                                      size_t off, b_lean_obj_arg strides);
-
-// `CLTensor.softmaxRaw`: `exp (x - m) / s` element-wise over a layout of a `Float32` buffer, with the scalars
-// `m` and `s` (host or pending) as kernel arguments; in place when `xs` is exclusive (1 launch, 0
-// allocations), otherwise into a copy (1 allocation). See the definition for the details.
-LEAN_EXPORT lean_obj_res numleanopencl_rops_softmax(b_lean_obj_arg n, b_lean_obj_arg inst, b_lean_obj_arg m,
-                                                    b_lean_obj_arg s, lean_obj_arg xs, b_lean_obj_arg extents,
-                                                    size_t off, b_lean_obj_arg strides);
 
 // ---------------------------------------------------------------------------------------------
 // Device scalars (`NumLeanOpenCL/Data/Scalar/Basic.lean`): `CLFloat32`, `CLComplex32` at run time.

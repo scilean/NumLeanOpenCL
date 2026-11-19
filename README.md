@@ -39,7 +39,7 @@ Contents: [Setup](#setup) · [Design rules](#design-rules-in-short) · [API](#ap
 ```bash
 lake build                                  # the library
 lake test                                   # lists the OpenCL devices and runs all test groups
-NUMLEAN_TEST_ONLY=EndToEnd lake test        # one group (Runtime, CLBuffer, …, Scalar64, …, RingMatrix, OrderedTreeSpec, CLTensorMax, CLTensorSoftMax, EndToEnd, EndToEndMatrix, Profiling, Audit)
+NUMLEAN_TEST_ONLY=EndToEnd lake test        # one group (Runtime, CLBuffer, …, Scalar64, …, RingMatrix, OrderedTreeSpec, DeviceMaxEntry, DeviceSoftMax, EndToEnd, EndToEndMatrix, Profiling, Audit)
 NUMLEAN_OPENCL_DEVICE=0 lake test           # a device by index (see OpenCL.deviceNames)
 lake exe powerIteration [n [iterations [interval]]]   # defaults 1024 200 20
 lake exe openclBenchmark [--quick]          # the benchmark; --quick runs the smallest sizes (about 2 s)

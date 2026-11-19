@@ -183,7 +183,9 @@ def count (s needle : String) : Nat := (s.splitOn needle).length - 1
 def run : IO Unit := do
   let names ← OpenCL.programNames
   let mut errors : Array String := #[]
-  if names.size != 9 then errors := errors.push s!"programNames lists {names.size} sources, expected 9"
+  -- `fill`, `layout`, `scalar`, `ring`, `reduce`, `gemv`, `gemm`, `scatter`, `kmap`, `kcmap` (a kernel map's generated
+  -- prelude only adds `#define`s before the source, so the checks below hold for every printed kernel too)
+  if names.size != 10 then errors := errors.push s!"programNames lists {names.size} sources, expected 10"
   for name in names do
     let src ← OpenCL.programSource name
     let pragma := "#pragma OPENCL FP_CONTRACT OFF"
@@ -194,7 +196,7 @@ def run : IO Unit := do
     for bad in ["atomic_", "atom_"] do
       if count src bad != 0 then errors := errors.push s!"{name}: contains {bad}"
     if count src "__kernel" == 0 then errors := errors.push s!"{name}: no __kernel"
-  if names.size != 9 || !errors.isEmpty then
+  if names.size != 10 || !errors.isEmpty then
     throw (IO.userError s!"OpenCLTests.Audit:\n{"\n".intercalate errors.toList}")
   -- unknown sources and relaxed-math options are rejected
   match (← (OpenCL.programSource "nope").toBaseIO) with

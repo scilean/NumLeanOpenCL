@@ -4,9 +4,10 @@ import OpenCLTests.CLBuffer
 import OpenCLTests.Scalar64
 
 /-!
-# `CLTensor.maxEntry`, `logSumExp`, `softmax` on `(CL Float64)^[n + 1]`
+# `Tensor.maxEntry`, `logSumExp`, `softmax` on `(CL Float64)^[n + 1]`
 
-* `maxEntry` is NumLean's `Tensor.maxEntry` **bit for bit** (`CLTensor.maxEntry_eq`): random data, `-0`/`+0`
+* `maxEntry` is the host's `Tensor.maxEntry` **bit for bit** (the order-preserving tree is the left fold,
+  `OpenCL.Spec.maxTreeAt_eq_foldl`): random data, `-0`/`+0`
   mixes (the first zero of the maximum keeps its sign), `±∞`, NaN anywhere (the last NaN wins), lengths 1, 31,
   4096, 10⁶ (several group counts of the kernel's tree); 2 launches, 2 allocations, 0 syncs; identical bits over
   repeated runs and under the local-size caps 256, 64, 7, 1.
@@ -20,10 +21,10 @@ Skipped on devices without double precision.
 open NumLean Tensor
 open OpenCLTests.CLBuffer (inside)
 
-namespace OpenCLTests.CLTensor64
+namespace OpenCLTests.DeviceSoftMax64
 
 def check (cond : Bool) (msg : String) : IO Unit :=
-  unless cond do throw (IO.userError s!"OpenCLTests.CLTensor64: {msg}")
+  unless cond do throw (IO.userError s!"OpenCLTests.DeviceSoftMax64: {msg}")
 
 def bitsEq (a b : Float64) : Bool := a.toBits == b.toBits || (a.isNaN && b.isNaN)
 
@@ -50,13 +51,13 @@ def maxCase (label : String) (vals : Array Float64) : IO Unit := do
     let xH : Float64^[n + 1] := Tensor.ofFn fun i => vals[i.val]'(by omega)
     let want := Tensor.maxEntry xH
     let x : (CL Float64)^[n + 1] ← inside Tensor.ofHost xH
-    let (r, d) ← OpenCL.withCounters (inside (fun t : (CL Float64)^[n + 1] => CLTensor.maxEntry t) x)
+    let (r, d) ← OpenCL.withCounters (inside (fun t : (CL Float64)^[n + 1] => Tensor.maxEntry t) x)
     check (d == { kernelLaunches := 2, allocations := 2 }) s!"{label}: counters {repr d}"
     let got ← inside CLFloat64.toHost r
     check (bitsEq got want) s!"{label}: device {got} ({got.toBits}), host {want} ({want.toBits})"
     for cap in [0, 256, 64, 7, 1] do
       OpenCL.debugSetLocalSizeCap cap
-      let g ← try inside CLFloat64.toHost (← inside (fun t : (CL Float64)^[n + 1] => CLTensor.maxEntry t) x)
+      let g ← try inside CLFloat64.toHost (← inside (fun t : (CL Float64)^[n + 1] => Tensor.maxEntry t) x)
         finally OpenCL.debugSetLocalSizeCap 0
       check (g.toBits == got.toBits) s!"{label}: local-size cap {cap} changes the bits"
   else check false "size"
@@ -71,7 +72,7 @@ def maxTests : IO Unit := do
       maxCase s!"+inf n={n}" (withAt r [(n / 2, inf)])
       maxCase s!"NaN n={n}" (withAt r [(0, nan), (n - 1, 5.0)])
       maxCase s!"all -inf n={n}" (Array.replicate n (-inf))
-  IO.println "CLTensor64: maxEntry bit-identical to Tensor.maxEntry (random, signed zeros, ±∞, NaN; caps 256/64/7/1)"
+  IO.println "DeviceSoftMax64: maxEntry bit-identical to Tensor.maxEntry (random, signed zeros, ±∞, NaN; caps 256/64/7/1)"
 
 def relClose (a b : Float64) (tol : Float64 := 1e-12) : Bool :=
   (a.isNaN && b.isNaN) || a == b || (a - b).abs ≤ tol * max a.abs b.abs
@@ -84,15 +85,15 @@ def softTests : IO Unit := do
       let xH : Float64^[m + 1] := Tensor.ofFn fun i => vals[i.val]'(by omega)
       let x : (CL Float64)^[m + 1] ← inside Tensor.ofHost xH
       -- logSumExp
-      let (l, d) ← OpenCL.withCounters (inside (fun t : (CL Float64)^[m + 1] => CLTensor.logSumExp t) x)
+      let (l, d) ← OpenCL.withCounters (inside (fun t : (CL Float64)^[m + 1] => Tensor.logSumExp t) x)
       check (d.kernelLaunches == 6 && d.hostSyncs == 0) s!"logSumExp n={n}: counters {repr d}"
       let lg ← inside CLFloat64.toHost l
       let lw := Tensor.logSumExp xH
       check (relClose lg lw) s!"logSumExp n={n}: device {lg}, host {lw}"
       -- softmax
       let x2 : (CL Float64)^[m + 1] ← inside Tensor.ofHost xH
-      let (y, d) ← OpenCL.withCounters (inside (fun t : (CL Float64)^[m + 1] => CLTensor.softmax t) x2)
-      check (d.kernelLaunches == 5 && d.hostSyncs == 0) s!"softmax n={n}: counters {repr d}"
+      let (y, d) ← OpenCL.withCounters (inside (fun t : (CL Float64)^[m + 1] => Tensor.softmax t) x2)
+      check (d.kernelLaunches == 6 && d.hostSyncs == 0) s!"softmax n={n}: counters {repr d}"
       let yH : Float64^[m + 1] ← inside Tensor.toHost y
       let yW := Tensor.softmax xH
       let mut worst : Float64 := 0
@@ -104,20 +105,20 @@ def softTests : IO Unit := do
         if b != 0 then worst := max worst ((a - b).abs / b.abs)
         total := total + a
       check ((total - 1).abs ≤ 1e-12) s!"softmax n={n}: sum {total}"
-      IO.println s!"CLTensor64: n={n}: logSumExp device {lg} host {lw}; softmax max relative difference {worst}, sum - 1 = {total - 1}"
+      IO.println s!"DeviceSoftMax64: n={n}: logSumExp device {lg} host {lw}; softmax max relative difference {worst}, sum - 1 = {total - 1}"
     else check false "size"
   -- NaN propagates
   let xH : Float64^[4] := Tensor.ofFn fun i => if i.val == 2 then nan else 1.0
   let x : (CL Float64)^[4] ← inside Tensor.ofHost xH
-  let l ← inside CLFloat64.toHost (← inside (fun t : (CL Float64)^[4] => CLTensor.logSumExp t) x)
+  let l ← inside CLFloat64.toHost (← inside (fun t : (CL Float64)^[4] => Tensor.logSumExp t) x)
   check l.isNaN s!"logSumExp with NaN: {l}"
 
 def run : IO Unit := do
   unless ← OpenCLTests.Scalar64.deviceHasFp64 do
-    IO.println "OpenCLTests.CLTensor64: skipped (the device has no double precision)"
+    IO.println "OpenCLTests.DeviceSoftMax64: skipped (the device has no double precision)"
     return
   maxTests
   softTests
-  IO.println "OpenCLTests.CLTensor64: ok"
+  IO.println "OpenCLTests.DeviceSoftMax64: ok"
 
-end OpenCLTests.CLTensor64
+end OpenCLTests.DeviceSoftMax64

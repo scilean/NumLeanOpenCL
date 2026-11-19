@@ -4,14 +4,16 @@ import OpenCLTests.CLBuffer
 import OpenCLTests.CLBufferMatrix
 
 /-!
-# `CLTensor.maxEntry`: the order-preserving max tree on the device
+# NumLean's `Tensor.maxEntry` on the device: the order-preserving max tree
 
-Every case builds a device vector `(CL Float32)^[m + 1]` from **raw bit patterns** (the bytes of a
-`Buffer Float32` uploaded by `CLBuffer.ofBuffer`, so NaN payloads reach the device unchanged) and checks,
-with 0 mismatches allowed (max is exact and the spec is an equality, `CLTensor.maxEntry_eq`):
+`Tensor.maxEntry` on a device tensor is the kernel map `mapMax` of the identity (`instTensorKernelOpsCLBuffer`,
+`opencl/kmap.cl`, kernels `kmax_stage1/2`). Every case builds a device vector `(CL Float32)^[m + 1]` from **raw bit
+patterns** (the bytes of a `Buffer Float32` uploaded by `CLBuffer.ofBuffer`, so NaN payloads reach the device
+unchanged) and checks, with 0 mismatches allowed (max is exact: the order-preserving tree is the left fold of
+`ROps.max` for every group count, `OpenCL.Spec.maxTreeAt_eq_foldl`, and the logical body of `mapMax` is that fold):
 
 * the bits (`toBits`) of the result read back against NumLean's host `Tensor.maxEntry` of the same data
-  (`Tensor.toHost`), as `CLTensor.toHost_maxEntry` states;
+  (`Tensor.toHost`);
 * the **raw** bits of the result (copied on the device into a buffer by `CLFloat32.replicate` and read as
   bytes) against the raw bits of the entry that the sequential `ROps.max` fold selects: the last NaN, else
   the first occurrence of the maximum. Lean's `Float32.toBits` canonicalizes NaNs, so only the raw bytes
@@ -23,19 +25,18 @@ middle index; `+0` and `-0` ties in both orders (also across lanes and groups); 
 payloads and signs (the last one must win); `+∞`, `-∞`, and an all-`-∞` vector.
 
 Exact counters for one call: 2 launches, 2 allocations, 0 syncs, 0 bytes up or down; the readback is 1
-sync, 4 bytes down and 1 scalar transfer. NumLean's generic `Tensor.maxEntry` on the device vector (the
-per-element path) is measured at `n = 1000` for contrast, and the timings of `CLTensor.maxEntry` and
-`CLScalar.tensorSum` at `10^6` and `10^7` are printed (the bandwidth of the contiguous chunks).
+sync, 4 bytes down and 1 scalar transfer. The timings of `Tensor.maxEntry` and `CLScalar.tensorSum` at `10^6` and
+`10^7` are printed (the bandwidth of the contiguous chunks).
 -/
 
 open NumLean Tensor
 open OpenCLTests.CLBuffer (inside)
 open OpenCLTests.CLBufferMatrix (rawBytes)
 
-namespace OpenCLTests.CLTensorMax
+namespace OpenCLTests.DeviceMaxEntry
 
 def check (cond : Bool) (msg : String) : IO Unit :=
-  unless cond do throw (IO.userError s!"OpenCLTests.CLTensorMax: {msg}")
+  unless cond do throw (IO.userError s!"OpenCLTests.DeviceMaxEntry: {msg}")
 
 def hex (u : UInt32) : String := "0x" ++ String.ofList (Nat.toDigits 16 u.toNat)
 
@@ -51,7 +52,7 @@ def devVec (m : Nat) (bits : Array UInt32) : IO ((CL Float32)^[m + 1]) := do
   let b : Buffer Float32 := Buffer.ofByteArray (patternBytes bits)
   let cb ← inside CLBuffer.ofBuffer b
   if h : cb.size = m + 1 then return CLScalar.tensorOfBuffer cb h
-  else throw (IO.userError s!"OpenCLTests.CLTensorMax: {bits.size} patterns for {m + 1} entries")
+  else throw (IO.userError s!"OpenCLTests.DeviceMaxEntry: {bits.size} patterns for {m + 1} entries")
 
 /-- The raw bits of a device scalar: copied on the device into a one-element buffer, read as bytes. -/
 def rawBits (r : CL Float32) : IO UInt32 := do
@@ -72,9 +73,9 @@ def expectedRaw (bits : Array UInt32) : UInt32 := Id.run do
 /-- The host value of a scalar (1 sync for a pending one). -/
 def hostVal (r : CL Float32) : IO Float32 := inside (fun r => (OpenCLType.toHost r : Float32)) r
 
-/-- One call of `CLTensor.maxEntry` and its readback (raw bits too). -/
+/-- One call of `Tensor.maxEntry` and its readback (raw bits too). -/
 def runOnce {m : Nat} (xD : (CL Float32)^[m + 1]) : IO (UInt32 × UInt32) := do
-  let r ← inside CLTensor.maxEntry xD
+  let r ← inside Tensor.maxEntry xD
   return ((← hostVal r).toBits, ← rawBits r)
 
 /-- The checks of the module docstring on the bit patterns `bits` (`m + 1` of them). -/
@@ -84,7 +85,7 @@ def case (label : String) (m : Nat) (bits : Array UInt32) : IO Unit := do
   let ref := Tensor.maxEntry xH
   let refRaw := expectedRaw bits
   -- one call, exact counters
-  let (r, d) ← OpenCL.withCounters (inside CLTensor.maxEntry xD)
+  let (r, d) ← OpenCL.withCounters (inside Tensor.maxEntry xD)
   check (d == { kernelLaunches := 2, allocations := 2 }) s!"{label}: counters {repr d}"
   let (v, d2) ← OpenCL.withCounters (hostVal r)
   check (d2 == { hostSyncs := 1, bytesDown := 4, scalarTransfers := 1 }) s!"{label}: readback counters {repr d2}"
@@ -100,7 +101,7 @@ def case (label : String) (m : Nat) (bits : Array UInt32) : IO Unit := do
   for _ in [0:10] do
     let got ← runOnce xD
     check (got == (v.toBits, raw)) s!"{label}: a repeated run gives {hex got.1}/{hex got.2}"
-  IO.println s!"CLTensorMax: {label}: {m + 1} entries, max {Float32.ofBits raw} (raw {hex raw}), bit-identical to Tensor.maxEntry under caps 256, 64, 7, 1 and 10 runs"
+  IO.println s!"DeviceMaxEntry: {label}: {m + 1} entries, max {Float32.ofBits raw} (raw {hex raw}), bit-identical to Tensor.maxEntry under caps 256, 64, 7, 1 and 10 runs"
 
 /-- Pseudo-random values in `[-1000, 1000)` with three decimals (a 32-bit LCG). -/
 def randBits (seed n : Nat) : Array UInt32 := Id.run do
@@ -171,23 +172,13 @@ def run : IO Unit := do
     case s!"-inf first N={N}" (N - 1) (withAt b [(0, negInf)])
     case s!"all -inf N={N}" (N - 1) (Array.replicate N negInf)
     case s!"+inf and NaN N={N}" (N - 1) (withAt b [(0, posInf), (N - 1, 0x7fc00066)])
-  -- NumLean's generic `Tensor.maxEntry` on the device: the per-element path, for contrast
-  let xD ← devVec 999 (randBits 7 1000)
-  let (g, dg) ← OpenCL.withCounters (inside (fun x : (CL Float32)^[1000] => Tensor.maxEntry x) xD)
-  let gv ← hostVal g
-  let (k, dk) ← OpenCL.withCounters (inside CLTensor.maxEntry xD)
-  let kv ← hostVal k
-  check (gv.toBits == kv.toBits) s!"generic {gv}, CLTensor {kv}"
-  let tg ← timeIt do discard <| hostVal (← inside (fun x : (CL Float32)^[1000] => Tensor.maxEntry x) xD)
-  let tk ← timeIt do discard <| hostVal (← inside CLTensor.maxEntry xD)
-  IO.println s!"CLTensorMax: n = 1000: generic Tensor.maxEntry {repr dg}, {tg / 1000} µs; CLTensor.maxEntry {repr dk}, {tk / 1000} µs"
-  -- bandwidth: `CLTensor.maxEntry` against `CLScalar.tensorSum` (strided lanes) on the same data
+  -- bandwidth: `Tensor.maxEntry` against `CLScalar.tensorSum` (strided lanes) on the same data
   for N in [1000000, 10000000] do
     let xD ← devVec (N - 1) (randBits 11 N)
-    let tm ← timeIt do discard <| hostVal (← inside CLTensor.maxEntry xD)
+    let tm ← timeIt do discard <| hostVal (← inside Tensor.maxEntry xD)
     let ts ← timeIt do
       discard <| hostVal (← inside (fun x : (CL Float32)^[N - 1 + 1] => CLScalar.tensorSum x (Layout.id _)) xD)
-    IO.println s!"CLTensorMax: N = {N}: CLTensor.maxEntry {tm / 1000} µs ({(4 * N).toFloat / tm.toFloat} GB/s), tensorSum {ts / 1000} µs ({(4 * N).toFloat / ts.toFloat} GB/s), both with the 4-byte readback"
-  IO.println "OpenCLTests.CLTensorMax: ok"
+    IO.println s!"DeviceMaxEntry: N = {N}: Tensor.maxEntry {tm / 1000} µs ({(4 * N).toFloat / tm.toFloat} GB/s), tensorSum {ts / 1000} µs ({(4 * N).toFloat / ts.toFloat} GB/s), both with the 4-byte readback"
+  IO.println "OpenCLTests.DeviceMaxEntry: ok"
 
-end OpenCLTests.CLTensorMax
+end OpenCLTests.DeviceMaxEntry

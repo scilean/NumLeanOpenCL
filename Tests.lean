@@ -19,9 +19,9 @@ import OpenCLTests.TensorTypeMatrix
 import OpenCLTests.TensorTypeCounts
 import OpenCLTests.ReduceSpec
 import OpenCLTests.OrderedTreeSpec
-import OpenCLTests.CLTensorMax
-import OpenCLTests.CLTensorSoftMax
-import OpenCLTests.CLTensor64
+import OpenCLTests.DeviceMaxEntry
+import OpenCLTests.DeviceSoftMax
+import OpenCLTests.DeviceSoftMax64
 import OpenCLTests.CLLookup
 import OpenCLTests.FMA
 import OpenCLTests.Transfer
@@ -99,9 +99,9 @@ def main (args : List String) : IO UInt32 := do
   let ok₂₅ ← runGroup "EndToEnd" OpenCLTests.EndToEnd.run
   let ok₂₆ ← runGroup "EndToEndMatrix" OpenCLTests.EndToEndMatrix.run
   let ok₂₇ ← runGroup "Profiling" OpenCLTests.Profiling.run
-  let ok₃₀ ← runGroup "CLTensorMax" OpenCLTests.CLTensorMax.run
-  let ok₃₁ ← runGroup "CLTensorSoftMax" OpenCLTests.CLTensorSoftMax.run
-  let ok₃₃ ← runGroup "CLTensor64" OpenCLTests.CLTensor64.run
+  let ok₃₀ ← runGroup "DeviceMaxEntry" OpenCLTests.DeviceMaxEntry.run
+  let ok₃₁ ← runGroup "DeviceSoftMax" OpenCLTests.DeviceSoftMax.run
+  let ok₃₃ ← runGroup "DeviceSoftMax64" OpenCLTests.DeviceSoftMax64.run
   let ok₃₄ ← runGroup "CLLookup" OpenCLTests.CLLookup.run
   let ok₃₅ ← runGroup "FMA" OpenCLTests.FMA.run
   let ok₃₆ ← runGroup "Transfer" OpenCLTests.Transfer.run

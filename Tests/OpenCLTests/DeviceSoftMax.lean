@@ -1,18 +1,21 @@
 import NumLean
 import NumLeanOpenCL
 import OpenCLTests.CLBuffer
-import OpenCLTests.CLTensorMax
+import OpenCLTests.DeviceMaxEntry
 import OpenCLTests.RingReduce
 
 /-!
-# `CLTensor.sumExpSub`, `CLTensor.logSumExp` and `CLTensor.softmax`: the softmax family on the device
+# NumLean's `Tensor.sumExpSub`, `Tensor.logSumExp` and `Tensor.softmax` on the device
 
-Every case builds a device vector `(CL Float32)^[N]` from raw bit patterns and checks the result of the
-kernels (`rsumexp_stage1` and `reduce_stage2`) against:
+On a device tensor these are NumLean's definitions over the kernel maps (`instTensorKernelOpsCLBuffer`):
+`sumExpSub x m = x.mapSum fun v => exp (v - m)` (kernels `ksum_stage1/2`), `logSumExp` adds `maxEntry` (`mapMax`),
+`log` and `+`, and `softmax` is `mapMax`, `map exp (v - m)`, `mapSum`, `map (· / s)`. Every case builds a device
+vector `(CL Float32)^[N]` from raw bit patterns and checks the result against:
 
-* **the logical body evaluated on the host**: `OpenCL.Spec.sumExpSub (Ks := Buffer Float32)` on the
-  `Tensor.toHost` data with the host value of `m` (`CLTensor.toHost_sumExpSub`; for `logSumExp` the right-hand
-  side of `CLTensor.toHost_logSumExp`). The kernel adds in exactly that order, so the only difference is the
+* **the tree order evaluated on the host**: `OpenCL.Spec.sumExpSub (Ks := Buffer Float32)` on the `Tensor.toHost`
+  data with the host value of `m` (the tree sum of `tensorSum` over `exp (xᵢ - m)`, which `ksum_stage1/2` computes;
+  the logical body of `mapSum` is an admissible value, `CLKernel.tensorMapSum_admissible`; for `logSumExp` the
+  same sum under `log`). The kernel adds in exactly that order, so the only difference is the
   `exp` of the device (the OpenCL built-in) against the host's. The bits are reported (number of mismatches,
   distance in ulps) and **do not fail**; the failing tolerance is `2^-20·W` (8 ulp per term) plus `(N+2)·2^-126`,
   with `W = Σ exp(dᵢ)`, `dᵢ = fl(xᵢ - m)` (the same `dᵢ` on both sides);
@@ -23,15 +26,15 @@ kernels (`rsumexp_stage1` and `reduce_stage2`) against:
   for the device `log` and the final addition.
   The sequential comparison runs for `N ≤ 10^6`.
 
-**`CLTensor.softmax`** (kernels `rmax_*`, `rsumexp_stage1`, `reduce_stage2`, `rsoftmax`) is compared per element with the
-spec on the host (`CLTensor.toHost_softmax`: `exp (x[i] - m) / s` with `m = Tensor.maxEntry` and `s` the tree sum
-`Spec.sumExpSub` of the host data) within `2.1·2^-20 + 2^-22` relative (the `exp` ulps of the numerator and of the
+**`Tensor.softmax`** (kernels `kmax_*`, `kmap` (`exp (v - m)`), `ksum_*`, `kmap` (`v / s`)) is compared per element
+with `exp (x[i] - m) / s` on the host, `m = Tensor.maxEntry` and `s` the tree sum `Spec.sumExpSub` of the host data (the
+device sums the rounded `exp (xᵢ - m)` that the first map wrote, the same terms) within `2.1·2^-20 + 2^-22` relative (the `exp` ulps of the numerator and of the
 device's `s`, and one division that is correctly rounded only on some devices) plus `2^-125` absolute, and with
 NumLean's `Tensor.softmax` on `Float32^[N]` (`N ≤ 10^6`) with the relative error of its sequential sum added (the
 bound of the sum above divided by `W`). The sum of the outputs is close to 1: `|Σ yᵢ − 1| ≤ 2·2^-20 + 2^-22 + 2·γ(⌈N/P⌉
 + 16)` (the depth of the tree: the terms of a lane and the 14 levels above it). Exact counters before readback: for an
-exclusive `x` 5 launches (max 2, sum 2, `rsoftmax` 1) and 4 allocations (`rsoftmax` writes in place), for a shared `x`
-5 launches and 5 allocations (a device copy; the original is intact and re-checked); 0 syncs, 0 bytes up and down.
+exclusive `x` 6 launches (max 2, map 1, sum 2, map 1) and 4 allocations (the two maps write in place), for a shared `x`
+6 launches and 5 allocations (a device copy; the original is intact and re-checked); 0 syncs, 0 bytes up and down.
 The readback of the output is 1 sync and `4·N` bytes down.
 
 Where the host results are NaN (a NaN entry; a `+∞` maximum, `∞ - ∞`; all entries `-∞`), the device result must
@@ -39,7 +42,7 @@ be NaN too.
 
 Data: `N = 1, 31, 4096, 10^6`; entries in `[-5, 5)` (a moderate spread, `W` large), in `[-1000, 1000)` (a huge spread:
 almost all terms underflow to `0`), in `[-104, 0]` with the maximum first (terms down to the denormals), one entry
-`-∞`, a NaN, `+∞`, and all `-∞`. `m` is the pending result of `CLTensor.maxEntry` (`sumExpSub`), or a host
+`-∞`, a NaN, `+∞`, and all `-∞`. `m` is the pending result of `Tensor.maxEntry` (`sumExpSub`), or a host
 scalar (also a non-maximum `m`).
 
 Exact counters, before readback (0 syncs, 0 bytes up, 0 bytes down): `sumExpSub` 2 launches and 2 allocations
@@ -51,13 +54,13 @@ Determinism: the bits are the same under the local-size caps 256, 64, 7 and 1 an
 
 open NumLean Tensor
 open OpenCLTests.CLBuffer (inside)
-open OpenCLTests.CLTensorMax (devVec randBits hex hostVal withAt posInf negInf)
+open OpenCLTests.DeviceMaxEntry (devVec randBits hex hostVal withAt posInf negInf)
 open OpenCLTests.RingReduce (seqBound)
 
-namespace OpenCLTests.CLTensorSoftMax
+namespace OpenCLTests.DeviceSoftMax
 
 def check (cond : Bool) (msg : String) : IO Unit :=
-  unless cond do throw (IO.userError s!"OpenCLTests.CLTensorSoftMax: {msg}")
+  unless cond do throw (IO.userError s!"OpenCLTests.DeviceSoftMax: {msg}")
 
 /-- `2^-20`: 8 ulp of relative error per term for the device `exp`. -/
 def expTol : Float := Float.ofScientific 95367431640625 true 20
@@ -100,12 +103,12 @@ structure Row where
 
 /-- One run of `sumExpSub` and its readback. -/
 def runSum {m : Nat} (xD : (CL Float32)^[m + 1]) (mD : CL Float32) : IO UInt32 := do
-  let r ← inside (fun p : ((CL Float32)^[m + 1]) × CL Float32 => CLTensor.sumExpSub p.1 p.2) (xD, mD)
+  let r ← inside (fun p : ((CL Float32)^[m + 1]) × CL Float32 => Tensor.sumExpSub p.1 p.2) (xD, mD)
   return (← hostVal r).toBits
 
 /-- One run of `logSumExp` and its readback. -/
 def runLse {m : Nat} (xD : (CL Float32)^[m + 1]) : IO UInt32 := do
-  let r ← inside CLTensor.logSumExp xD
+  let r ← inside Tensor.logSumExp xD
   return (← hostVal r).toBits
 
 /-- The caps and repeats: the same bits as the first run. -/
@@ -119,18 +122,18 @@ def deterministic (label : String) (first : UInt32) (run : IO UInt32) : IO Unit 
     check (got == first) s!"{label}: a repeated run gives {hex got}, not {hex first}"
 
 /-- `sumExpSub` on the bit patterns `bits` (`m + 1` of them) with the shift `mD` (`none`: the pending result of
-`CLTensor.maxEntry`). -/
+`Tensor.maxEntry`). -/
 def sumCase (label : String) (m : Nat) (bits : Array UInt32) (shift : Option Float32 := none) : IO Row := do
   let N := m + 1
   let xD ← devVec m bits
   let xH : Float32^[m + 1] ← inside (Tensor.toHost (X := Float32)) xD
   let mD : CL Float32 ← match shift with
-    | none => inside CLTensor.maxEntry xD
+    | none => inside Tensor.maxEntry xD
     | some v => inside CLFloat32.toDevice v
   let mH ← hostVal mD
   -- the counters of one call: the shift, pending or host, costs no sync and no upload
   let (r, d) ← OpenCL.withCounters
-    (inside (fun p : ((CL Float32)^[m + 1]) × CL Float32 => CLTensor.sumExpSub p.1 p.2) (xD, mD))
+    (inside (fun p : ((CL Float32)^[m + 1]) × CL Float32 => Tensor.sumExpSub p.1 p.2) (xD, mD))
   check (d == { kernelLaunches := 2, allocations := 2 }) s!"{label}: counters {repr d}"
   let v ← hostVal r
   let spec : Float32 := OpenCL.Spec.sumExpSub (Ks := Buffer Float32) xH (Layout.id h(m + 1)) mH
@@ -154,7 +157,7 @@ def sumCase (label : String) (m : Nat) (bits : Array UInt32) (shift : Option Flo
     ulpSpec := ulps v spec
   deterministic label v.toBits (runSum xD mD)
   let mismatch := v.toBits != spec.toBits && !v.isNaN
-  IO.println s!"CLTensorSoftMax: sumExpSub {label}: N = {N}, m {if shift.isSome then "host" else "pending"} = {mH}, sum {v}, W = {W}, spec bits {if mismatch then "differ" else "equal"} ({ulpSpec} ulp), sequential {ulpSeq} ulp"
+  IO.println s!"DeviceSoftMax: sumExpSub {label}: N = {N}, m {if shift.isSome then "host" else "pending"} = {mH}, sum {v}, W = {W}, spec bits {if mismatch then "differ" else "equal"} ({ulpSpec} ulp), sequential {ulpSeq} ulp"
   return { mismatch, ulpSpec, ulpSeq }
 
 /-- The allocations of one `logSumExp` call, as measured on the Iris Xe and pinned here: the max (2), the
@@ -167,7 +170,7 @@ def lseCase (label : String) (m : Nat) (bits : Array UInt32) : IO Row := do
   let N := m + 1
   let xD ← devVec m bits
   let xH : Float32^[m + 1] ← inside (Tensor.toHost (X := Float32)) xD
-  let (r, d) ← OpenCL.withCounters (inside CLTensor.logSumExp xD)
+  let (r, d) ← OpenCL.withCounters (inside Tensor.logSumExp xD)
   check (d == { kernelLaunches := 6, allocations := lseAllocations })
     s!"{label}: logSumExp counters {repr d}"
   let v ← hostVal r
@@ -196,7 +199,7 @@ def lseCase (label : String) (m : Nat) (bits : Array UInt32) : IO Row := do
     ulpSpec := ulps v spec
   deterministic label v.toBits (runLse xD)
   let mismatch := v.toBits != spec.toBits && !v.isNaN
-  IO.println s!"CLTensorSoftMax: logSumExp {label}: N = {N}, max {mH}, result {v}, spec bits {if mismatch then "differ" else "equal"} ({ulpSpec} ulp), sequential {ulpSeq} ulp"
+  IO.println s!"DeviceSoftMax: logSumExp {label}: N = {N}, max {mH}, result {v}, spec bits {if mismatch then "differ" else "equal"} ({ulpSpec} ulp), sequential {ulpSeq} ulp"
   return { mismatch, ulpSpec, ulpSeq }
 
 /-- Values in `[-5, 5)`: a moderate spread. -/
@@ -232,11 +235,11 @@ def hashBits (y : Array Float32) : UInt32 :=
   let r ← IO.mkRef (some a)
   match ← r.modifyGet fun o => (o.map f, none) with
   | some b => pure b
-  | none => throw (IO.userError "OpenCLTests.CLTensorSoftMax: insideOwned")
+  | none => throw (IO.userError "OpenCLTests.DeviceSoftMax: insideOwned")
 
 /-- One run of `softmax` on the shared `xD` and the hash of its readback. -/
 def runSoftmax {m : Nat} (xD : (CL Float32)^[m + 1]) : IO UInt32 := do
-  let y ← inside CLTensor.softmax xD
+  let y ← inside Tensor.softmax xD
   let yH : Float32^[m + 1] ← inside (Tensor.toHost (X := Float32)) y
   return hashBits (entries yH)
 
@@ -246,16 +249,16 @@ def softmaxCase (label : String) (m : Nat) (bits : Array UInt32) : IO Unit := do
   let xD ← devVec m bits
   let xH : Float32^[m + 1] ← inside (Tensor.toHost (X := Float32)) xD
   -- a shared `x`: 5 launches, 5 allocations (a device copy), the original intact
-  let (y, d) ← OpenCL.withCounters (inside CLTensor.softmax xD)
-  check (d == { kernelLaunches := 5, allocations := 5 }) s!"{label}: softmax (shared x) counters {repr d}"
+  let (y, d) ← OpenCL.withCounters (inside Tensor.softmax xD)
+  check (d == { kernelLaunches := 6, allocations := 5 }) s!"{label}: softmax (shared x) counters {repr d}"
   let (yH, dr) ← OpenCL.withCounters (inside (Tensor.toHost (X := Float32)) y)
   check (dr == { hostSyncs := 1, bytesDown := 4 * N, scalarTransfers := 0 }) s!"{label}: readback counters {repr dr}"
   let xH' : Float32^[m + 1] ← inside (Tensor.toHost (X := Float32)) xD
   check (hashBits (entries xH') == hashBits (entries xH)) s!"{label}: the shared x was modified"
   -- an exclusive `x`: written in place, 4 allocations, the same bits
   let x2 ← devVec m bits
-  let (y2, d2) ← OpenCL.withCounters (insideOwned CLTensor.softmax x2)
-  check (d2 == { kernelLaunches := 5, allocations := 4 }) s!"{label}: softmax (exclusive x) counters {repr d2}"
+  let (y2, d2) ← OpenCL.withCounters (insideOwned Tensor.softmax x2)
+  check (d2 == { kernelLaunches := 6, allocations := 4 }) s!"{label}: softmax (exclusive x) counters {repr d2}"
   let yH2 : Float32^[m + 1] ← inside (Tensor.toHost (X := Float32)) y2
   check (hashBits (entries yH2) == hashBits (entries yH)) s!"{label}: the in-place result differs from the copy's"
   -- against the spec on the host and NumLean's sequential `Tensor.softmax`
@@ -298,7 +301,7 @@ def softmaxCase (label : String) (m : Nat) (bits : Array UInt32) : IO Unit := do
     let tolOne := 2 * expTol + divTol + 2 * gammaF (N / 16384 + 16)
     check ((total - 1).abs ≤ tolOne) s!"{label}: the outputs sum to {total}, not 1 (tolerance {tolOne})"
   deterministic label (hashBits ys) (runSoftmax xD)
-  IO.println s!"CLTensorSoftMax: softmax {label}: N = {N}, sum of outputs {total}, {mism} of {N} elements differ in bits from the spec on the host (max {maxUlp} ulp), max relative distance to the sequential {maxRelSeq * 1000000} ppm"
+  IO.println s!"DeviceSoftMax: softmax {label}: N = {N}, sum of outputs {total}, {mism} of {N} elements differ in bits from the spec on the host (max {maxUlp} ulp), max relative distance to the sequential {maxRelSeq * 1000000} ppm"
 
 def run : IO Unit := do
   let mut sums : Array Row := #[]
@@ -340,8 +343,8 @@ def run : IO Unit := do
     softmaxCase s!"NaN N={N}" (N - 1) (withAt b [(N / 2, 0x7fc00000)])
     softmaxCase s!"+inf N={N}" (N - 1) (withAt b [(N / 2, posInf)])
     softmaxCase s!"all -inf N={N}" (N - 1) (Array.replicate N negInf)
-  IO.println s!"CLTensorSoftMax: sumExpSub: {summary sums}"
-  IO.println s!"CLTensorSoftMax: logSumExp: {summary lses}"
-  IO.println "OpenCLTests.CLTensorSoftMax: ok"
+  IO.println s!"DeviceSoftMax: sumExpSub: {summary sums}"
+  IO.println s!"DeviceSoftMax: logSumExp: {summary lses}"
+  IO.println "OpenCLTests.DeviceSoftMax: ok"
 
-end OpenCLTests.CLTensorSoftMax
+end OpenCLTests.DeviceSoftMax
