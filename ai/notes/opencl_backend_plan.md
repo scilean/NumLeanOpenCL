@@ -3812,3 +3812,102 @@ copy into staging, ≈ 0.55 ms of DMA) gained only about 2% (median ≈ 2790 aga
 uploads alone got slower (≈ 1.29 against ≈ 0.98 ms per 16 MB: the flush, barrier and marker per upload). So it is off by default.
 Test group `Transfer`: the default is off; a child process with it on runs 30 rounds of 8 MB uploads, additions and scalings
 with buffers returning to the pool and reused, then compares everything with the host bit for bit.
+
+## Phase 10: port to NumLean `master` (`132b211`), device kernel maps (2026-11-19) [planned]
+
+Owner decisions of 2026-11-19 (Tomáš):
+
+1. **Bump NumLean from `v4.35.0` (`68922ed`, 2026-11-02) to `master` (`132b211`)**, 491 commits. The pin is
+   lifted by this decision only; steps do not change it again.
+2. **A principled port, not shims.** Where NumLean's new API replaces a local workaround, the workaround goes; where
+   NumLean's redesign changes what the backend should be, the backend is redesigned. Unclear choices go to the owner
+   as decision questions.
+3. **The device `TensorKernelOps` and `ComplexTensorKernelOps` instances are part of this phase** (NumLean's gap O9),
+   not a later one: `RealModelOps` now extends `TensorKernelOps`, and without a device instance NumLean's generic
+   low-priority instance runs one launch per entry (rule 9 forbids that on the algebra paths).
+4. **Plan first**, then the steps in order on the branch `numlean/bump-master`.
+
+Base: branch `numlean/bump-master` (from `main` `e70f0e3`), whose only change so far is the `require` at `@ "master"`
+and the manifest at `132b211`. Never `lake clean`, never build Mathlib (cached). Rules 1–10 of this note hold.
+GPU tests run on the RTX 5070 Ti; the pocl CPU device is a second check of determinism.
+
+### What changed in NumLean (sources to read)
+
+All in `.lake/packages/NumLean`:
+
+- **Layout** (`ai/notes/cleanup_c5_layout_plan.md`, `## Downstream imports`): `NumLean/<Topic>/` in three tiers;
+  every `NumLean.Data.*`/`NumLean.Interfaces.*` module moved. The rows naming NumLeanOpenCL give its 25 broken
+  imports, e.g. `Data.Buffer{,.InPlace,.Ops}` → `Storage.Buffer*`/`Storage.BufferBuild*`/`Storage.BufferOps*`,
+  `Data.Vector.TensorType{,.CopyGather}` → `Interface.Spec.TensorType{,Lemmas}`, `Interfaces.{TensorAlgebra,
+  TensorScatter}` → `Interface.*`, `Data.ArrayType.{TensorType,TensorAlgebra,TensorScatter}` →
+  `Interface.Host.Internal.*`, `Data.ArrayType.{,Complex}TensorRounding` → `Rounding.Internal.{Host,ComplexHost}`,
+  `Data.Scalars.*` → `Scalar.*` (and `Rounding.Instances` for `*.TensorRounding`), `Data.Tensor.*` → `Tensor.*`.
+- **Names** (`ai/notes/cleanup_c5_names_plan.md`, `## Downstream renames`): the qualifier `Interfaces.Algebra.` is
+  dropped (17 lines here, listed under `#### Phase 2: the downstream lines`), `get_tensor*` → `getElem_tensor*`, the
+  global lexicographic `<`/`≤` on products removed (search by hand: a use still type-checks with Mathlib's
+  componentwise order). The dedup and removal plans list further removals (`cleanup_c5_dedup_plan.md`,
+  `cleanup_c5_removal_plan.md`).
+- **GEMM** (`ai/notes/gemm_batch_conj_plan.md`, `## Downstream notes`, NumLeanOpenCL item): `tensorGemm`/`tensorGemv`
+  take a batch layout, `conjA`/`conjB` and `beta : Option K` (`none`: `C` is not read); new fields `tensorGemmNew`,
+  `tensorGemvNew` (fresh dense row-major output, `alpha * acc`); the rounding classes gained
+  `tensorGemmNew_error_le`/`tensorGemvNew_error_le` and restated the old ones.
+- **Kernel maps** (`ai/notes/kernel_map_plan.md`; `NumLean/Interface/TensorKernel.lean`,
+  `ComplexTensorKernel.lean`, `NumLean/Kernel/{Expr,CExpr,ComplexExpr,ComplexCExpr}.lean`): `tensorMap`,
+  `tensorZip`, `tensorMapMax`, `tensorMapSum` take `f` with a `KernelExpr` `k`, parameters and `IsKernel` proof
+  (from `compile_kernel`); a device instance prints `k` and ignores `f`. `Tensor.maxEntry`, `minEntry`,
+  `sumExpSub`, `logSumExp`, `softmax` are written with these maps now.
+- **Closed gaps of `NUMLEAN_GAPS.md`** (`ai/notes/small_api_batch_plan.md`, `## Downstream cleanup`): O1
+  `Buffer.extract`, O2 `ToString`/`Repr` of `Complex32`, O3 `HasDefaultFlatRepr (X × Y)`, O11 (no zero fill: the
+  `New` products), O12a/b (`.asView`, `x.head`), the exclusivity and hoisting entries (now documented in NumLean).
+
+### Steps
+
+- **s1. Imports and names.** Apply the layout and names tables; fix by hand what a table marks "removed" and the
+  product orders. Exit: every module compiles except those that depend on s2–s4 API changes, which get the
+  smallest faithful change or are listed.
+- **s2. Storage API (O1, O2, O3, O12).** `CLBuffer.extract`'s logical body becomes `Buffer.extract` with the law
+  `Buffer.toArray_extract`; `CLComplex32`'s `ToString`/`Repr` format through `Complex32`'s; the local
+  `HasDefaultFlatRepr` product instances in tests go; `.asView`, `x.head` in the end-to-end tests. Check `Buffer`'s
+  other renames used by `Data/CLBuffer/*` against `Storage/Buffer*.lean`.
+- **s3. GEMM and GEMV, new signature.** `opencl/gemm.cl`, `gemv.cl`: the batch is one more grid dimension (and an
+  outer loop for the split-K and split-GEMV paths), `conjA`/`conjB` are applied in the operand load as `-D` free
+  uniform flags (no per-element branch), `beta = none` does not read `C`; `tensorGemmNew`/`tensorGemvNew` allocate
+  the dense output and drop the fill. `Spec/` (`OpenCL.Spec.tensorGemv`/`tensorGemm`), `Data/Ring/Admissible.lean`
+  (`GemvOK`, `GemmOK` with the new arguments, and the `New` forms), `Data/Ring/Rounding.lean` (the restated and new
+  `*_error_le` fields). Tests `RingGemm`, `RingGemv`, `RingMatrix`, `RingInstance`, `FMA` with batches > 1, each
+  conjugation flag on `Complex32`/`Complex64`, `none`, and the `New` forms; counters: `matMul` has no fill launch.
+- **s4. Device `TensorKernelOps` (real).** A printer from `KernelExpr` to OpenCL C with this backend's
+  `KernelCNames` (`exp`, `sin`, …, `fmin`/`fmax` replaced by the NaN-propagating `ROps.max`/`min` of `rops.cl`);
+  the C runtime compiles each printed kernel once per process and caches it by the printed source string (never by a
+  tree value: `KernelExpr` has no lawful `BEq`). Kernels: `map` and `zip` layout-aware, in place when the first
+  operand is exclusive (rule 4); `mapMax` the order-preserving tree of Phase 9 (a) with `f` applied at the load;
+  `mapSum` the `tensorSum` tree with `f` at the load. Parameters are kernel arguments, a pending device scalar
+  parameter is read on the device (rule 2). Logical bodies: see question Q1. Tests: one launch per call
+  (counters), bits equal to the host for `+ - * /` maps, `exp`/`sin`/… within the documented tolerance, `mapMax`
+  bit for bit, `softmax` at `n = 1000` is 4 launches; `#synth` resolves to the device instance.
+- **s5. Device `ComplexTensorKernelOps`.** Its own printer of the two-sorted tree (`ComplexKernelExpr`,
+  `RealKernelExpr`) to `float2`/`double2` with componentwise spelled-out `*`, `/`, `cabs` (not
+  `ComplexKernelExpr.toCExpr`, whose C99 complex operators are not componentwise on vector types); real parameters
+  `p{i}` and complex `q{i}` as arguments. Same tests as s4 on `Complex32`/`Complex64`.
+- **s6. Redesign of the real-tensor family (question Q3).** With s4, NumLean's own `Tensor.maxEntry`, `logSumExp`,
+  `softmax` run as device kernels; the class `CLRealTensorOps` and `CLTensor.{F32,F64}.{maxEntry,sumExpSub,
+  logSumExp,softmax}` (`Data/CLTensor/`, Phase 9 (b)) duplicate them. Measure both on the benchmark's sizes, then
+  retire the duplicates; the exactness theorem of the max tree (`maxTreeAt_eq_maxTree`) moves to the `mapMax`
+  kernel.
+- **s7. Documentation and checks.** `NUMLEAN_GAPS.md`: remove the closed entries (O1, O2, O3, O9 "A vectorized
+  element-wise `map` hook", O11, the exclusivity and hoisting entries), restate what remains against the new
+  layout; `README.md`; this note's `### Settled in Phase 10` and closing summary; `lake build` and `lake test` on
+  both devices; the audit (`Audit` group) extended to the kernel-map externs; the benchmark (`openclBenchmark`)
+  rows for `softmax`, `logSumExp`, a `map` and a `mapSum` against the host.
+
+### Owner answers (2026-11-19)
+
+- **Q1. Yes.** No `LawfulTensorKernelOps`/`LawfulComplexTensorKernelOps` instance on the device. Logical bodies:
+  `map`, `zip` the host instance's (the model of rule 1, under the float-semantics limitation of Phase 2 (f));
+  `mapMax` the left fold (exact for the order-preserving tree, as Phase 9 (a)); `mapSum` an admissible value in the
+  sense of Phase 8 (`SumOK` of the mapped entries).
+- **Q2. Tags at toolchain releases, commit hashes in between.** Stable pins are NumLean tags that follow Lean core and
+  Mathlib releases; between them a library may move to a NumLean commit, pinned by its full hash in the `require`
+  (here `132b2114785870be9d2aab0072a1225452663e71`), never a branch name. The next toolchain tag replaces the hash.
+- **Q3. Yes.** Retire `CLRealTensorOps` and the `CLTensor` softmax family in favour of NumLean's functions on the
+  device kernels (s6), after measuring that nothing is lost.
