@@ -124,7 +124,10 @@ static program_entry* get_program_locked(const char* source, const char* prelude
             snprintf(err, errlen, "NumLeanOpenCL: build option %s is not allowed (deterministic kernels)", forbidden[i]);
             return NULL;
         }
-    const numleanopencl_source* src = find_source(source);
+    // `source == NULL`: the program is the prelude alone, a whole generated text (`numleanopencl_get_kernel_text`).
+    static const numleanopencl_source generated = {"<generated>", "", 0};
+    if (!source) source = generated.name;
+    const numleanopencl_source* src = source == generated.name ? &generated : find_source(source);
     if (!src) {
         snprintf(err, errlen, "NumLeanOpenCL: no embedded kernel source named \"%s\"", source);
         return NULL;
@@ -166,6 +169,11 @@ numleanopencl_kernel* numleanopencl_get_kernel(const char* source, const char* o
     return numleanopencl_get_kernel_prelude(source, NULL, options, kernel_name, err, errlen);
 }
 
+numleanopencl_kernel* numleanopencl_get_kernel_text(const char* text, const char* options, const char* kernel_name,
+                                                    char* err, size_t errlen) {
+    return numleanopencl_get_kernel_prelude(NULL, text, options, kernel_name, err, errlen);
+}
+
 numleanopencl_kernel* numleanopencl_get_kernel_prelude(const char* source, const char* prelude, const char* options,
                                                        const char* kernel_name, char* err, size_t errlen) {
     pthread_mutex_lock(&g_cache_mutex);
@@ -185,7 +193,7 @@ numleanopencl_kernel* numleanopencl_get_kernel_prelude(const char* source, const
             cl_kernel ck = clCreateKernel(pe->program, kernel_name, &e);
             if (e != CL_SUCCESS) {
                 char what[256];
-                snprintf(what, sizeof what, "clCreateKernel(%s, %s)", source, kernel_name);
+                snprintf(what, sizeof what, "clCreateKernel(%s, %s)", source ? source : "<generated>", kernel_name);
                 set_err_cl(err, errlen, what, e);
                 free(key);
             } else {

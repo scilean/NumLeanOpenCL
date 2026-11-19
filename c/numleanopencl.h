@@ -128,6 +128,12 @@ numleanopencl_kernel* numleanopencl_get_kernel(const char* source, const char* o
 numleanopencl_kernel* numleanopencl_get_kernel_prelude(const char* source, const char* prelude, const char* options,
                                                        const char* kernel_name, char* err, size_t errlen);
 
+// The kernel `kernel_name` of the program whose whole source is `text` (a kernel generated outside this library,
+// `c/numleanopencl_launch.c`): built once per (text, options), cached like the embedded programs. The same build
+// options and the same forbidden flags apply; `-DNUMLEAN_FP64` in `options` enables double precision.
+numleanopencl_kernel* numleanopencl_get_kernel_text(const char* text, const char* options, const char* kernel_name,
+                                                    char* err, size_t errlen);
+
 // A kernel argument as for `clSetKernelArg`: a by-value scalar `{sizeof x, &x}`, a buffer
 // `{sizeof(cl_mem), &mem}` (`&mem` may point to NULL), or local memory `{bytes, NULL}`.
 typedef struct {

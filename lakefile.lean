@@ -90,6 +90,13 @@ lean_lib NumLeanOpenCL.Data.Scalar where
   precompileModules := true
   moreLinkLibs := #[libNumLeanOpenCLNative]
 
+/-- The generic launch of a kernel given as source text (`NumLeanOpenCL/Unsafe/Launch.lean`): an extern, precompiled
+like `NumLeanOpenCL.Data.CLBuffer`. -/
+lean_lib NumLeanOpenCL.Unsafe where
+  globs := #[.andSubmodules `NumLeanOpenCL.Unsafe]
+  precompileModules := true
+  moreLinkLibs := #[libNumLeanOpenCLNative]
+
 /-- The test modules. Not `Tests.*`: NumLean has `Tests` libraries, which capture that prefix. -/
 lean_lib OpenCLTests where
   srcDir := "Tests"

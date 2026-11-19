@@ -4015,3 +4015,23 @@ Ceilings on the RTX 5070 Ti (70 SMs, sustained 2860 MHz under load): device copy
    NVIDIA's OpenCL compiler, zero fill included, checked with a probe kernel) to drop the register staging and the local
    stores; it would be an NVIDIA-only build option.
 
+## Phase 12: the generic launch for generated kernels (2026-11-19) [done]
+
+The kernel language prototype (a separate project, NumLeanKernel: a typed IR with a model-polymorphic `eval` and
+printers per backend) needs one entry point that this library did not have: launch a kernel whose **whole source is
+text made by the caller**.
+
+1. `numleanopencl_get_kernel_text` (`c/numleanopencl_programs.c`): the program cache with the text as the program
+   (`source == NULL` in `get_program_locked`: the prelude alone). Same key rule (the text and the options), same
+   build options, same forbidden flags, `-DNUMLEAN_FP64` for `double`.
+2. `numleanopencl_launch_raw` (`c/numleanopencl_launch.c`): outputs (owned: in place when exclusive, a device copy
+   when shared, an upload for a host view), inputs (borrowed), scalars (one by-value argument per `ByteArray`), 1 to
+   3 global sizes and optional local sizes. One launch, no sync; a global size 0 makes no OpenCL call.
+3. `NumLeanOpenCL/Unsafe/Launch.lean`: `CLBufferObj` (a buffer with its element type forgotten),
+   `CLBuffer.toObj`/`ofObj`, `CLBuffer.launchRaw`, all `unsafe`. The module is **outside the audited prefixes**
+   and not imported by `NumLeanOpenCL`: the audit's rule (every runnable definition on `CLBuffer` has a logical
+   model) cannot hold for a kernel this library has never seen, so the importing library takes over that
+   argument. The precompiled library `NumLeanOpenCL.Unsafe` makes it usable from `#eval`.
+4. `Tests/OpenCLTests/Launch.lean`: a `saxpy` and a two-output (`Float32`, `Float64`) kernel from text against the
+   host, bit for bit, with the counters (in place, shared, host views, cached build, global size 0), on NVIDIA and
+   PoCL.
