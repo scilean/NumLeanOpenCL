@@ -14,7 +14,11 @@ Every case goes through NumLean's own API on `(CL Float32)^[n]` / `(CL Float64)^
   sum of the magnitudes of the terms: the device's built-ins differ from the host's libm by a few ulps (plan rule 5,
   the tolerance of `ScalarOps`), and a sum of terms may cancel, so the error is relative to the terms;
 * **`mapMax`**: bit for bit (the order-preserving tree is the left fold of `ROps.max`), with NaN, `±∞`, `-0`;
-* **`mapSum`**: within `γ(n)·Σ|terms|` of the host's sequential sum (the tree's order is not the host's).
+* **`mapSum`**: within `γ(n)·Σ|terms|` of the host's sequential sum (the tree's order is not the host's);
+* **complex** (`Tensor.cmap`, `czipWith`, `cmapMax`, `cmapSum` on `Complex32`, `Complex64`): maps with `*`, `+`, `star`,
+  `make`, `re`, `im`, a complex and a real parameter, and zips bit for bit (the kernels use NumLean's complex
+  formulas operation by operation); `cmapMax` of `cabs` (the scaled hypot) bit for bit; `cmapSum` of `|z|²` within
+  the summation bound.
 
 Parameters: a host scalar captured by the lambda, and a pending one (the result of a device `mapSum`): 0 syncs
 either way. Exact counters for an exclusive input: `map`/`zipWith` 1 launch, 0 allocations (in place);
@@ -38,6 +42,12 @@ def check (cond : Bool) (msg : String) : IO Unit :=
 
 /-- info: instTensorKernelOpsCLBuffer -/
 #guard_msgs in #synth TensorKernelOps (CLBuffer Float64) (CL Float64)
+
+/-- info: instComplexTensorKernelOpsCLBuffer -/
+#guard_msgs in #synth ComplexTensorKernelOps (CLBuffer Complex32) (CL Complex32)
+
+/-- info: instComplexTensorKernelOpsCLBuffer -/
+#guard_msgs in #synth ComplexTensorKernelOps (CLBuffer Complex64) (CL Complex64)
 
 /-- A deterministic `Float32` in `[-4, 4)`. -/
 def f32 (i : Nat) : Float32 := (Float32.ofNat ((i * 7919 + 13) % 4001) - 2000.0) * 0.002
@@ -185,9 +195,73 @@ def caseF64 (n : Nat) : IO Unit := do
     check (bits64 mxH == bits64 (x'.mapMax fun v => ROps.abs v)) s!"F64 mapMax n={n}"
   IO.println s!"KernelMap: Float64 n={n}: map bit for bit, log/sqrt/cos within 8 ulp, mapMax bit for bit"
 
+/-- `Complex32`, size `n`. -/
+def caseC32 (n : Nat) : IO Unit := do
+  let xH : Complex32^[n] := Tensor.ofFn fun i => ⟨f32 i.val, f32 (i.val + 7)⟩
+  let yH : Complex32^[n] := Tensor.ofFn fun i => ⟨f32 (i.val + 101), f32 (i.val + 3)⟩
+  let c : Complex32 := ⟨0.375, -1.25⟩
+  let s : Float32 := 0.5
+  let cD : CL Complex32 := OpenCLType.toDevice c
+  let sD : CL Float32 := OpenCLType.toDevice s
+  let bitsC (a : Array Complex32) : Array (UInt32 × UInt32) := a.map fun z => (z.re.toBits, z.im.toBits)
+  let back {n : Nat} (d : (CL Complex32)^[n]) : IO (Array Complex32) := do
+    let h : Complex32^[n] ← inside Tensor.toHost d
+    return h.data.toArray
+  let (r, d) ← runCounted (inside Tensor.ofHost xH) fun (x : (CL Complex32)^[n]) =>
+    x.cmap fun z => z * cD + RCOps.make (RCOps.re z * sD) (RCOps.im z) + star z * z
+  check (d == one) s!"C32 cmap n={n}: counters {repr d}"
+  let want := (xH.cmap fun z => z * c + RCOps.make (RCOps.re z * s) (RCOps.im z) + star z * z).data.toArray
+  check (bitsC (← back r) == bitsC want) s!"C32 cmap n={n}: differs from the host"
+  let (r, d) ← runCounted (do return ((← inside Tensor.ofHost xH : (CL Complex32)^[n]),
+      (← inside Tensor.ofHost yH : (CL Complex32)^[n]))) fun p => Tensor.czipWith (fun a b => a * b - a) p.1 p.2
+  check (d == one) s!"C32 czipWith n={n}: counters {repr d}"
+  check (bitsC (← back r) == bitsC (Tensor.czipWith (fun a b => a * b - a) xH yH).data.toArray)
+    s!"C32 czipWith n={n}: differs from the host"
+  let (q, d) ← runCounted (inside Tensor.ofHost xH) fun (x : (CL Complex32)^[n]) =>
+    x.cmapSum fun z => RCOps.re z * RCOps.re z + RCOps.im z * RCOps.im z
+  check (d == two) s!"C32 cmapSum n={n}: counters {repr d}"
+  let qH := xH.cmapSum fun z => RCOps.re z * RCOps.re z + RCOps.im z * RCOps.im z
+  let qD : Float32 ← inside OpenCLType.toHost q
+  let u := (2 : Float) ^ (-24 : Int)
+  let γ := (n + 1).toFloat * u / (1 - (n + 1).toFloat * u)
+  check ((qD.toFloat - qH.toFloat).abs ≤ 2 * γ * qH.toFloat.abs + 1e-30) s!"C32 cmapSum n={n}: {qD} vs {qH}"
+  if h : 0 < n then
+    have hn : n - 1 + 1 = n := by omega
+    let x' : Complex32^[n - 1 + 1] := hn ▸ xH
+    let (m, d) ← runCounted (inside Tensor.ofHost x') fun (x : (CL Complex32)^[n - 1 + 1]) =>
+      x.cmapMax fun z => RCOps.cabs z
+    check (d == two) s!"C32 cmapMax n={n}: counters {repr d}"
+    let mD : Float32 ← inside OpenCLType.toHost m
+    let mH := x'.cmapMax fun z => RCOps.cabs z
+    check (mD.toBits == mH.toBits) s!"C32 cmapMax cabs n={n}: {mD} vs {mH}"
+  IO.println s!"KernelMap: Complex32 n={n}: cmap (params, star, make) and czipWith bit for bit in 1 launch, cmapMax cabs bit for bit, cmapSum |z|² within the bound"
+
+/-- `Complex64`, size `n`. -/
+def caseC64 (n : Nat) : IO Unit := do
+  let xH : Complex64^[n] := Tensor.ofFn fun i => ⟨f64 i.val, f64 (i.val + 7)⟩
+  let c : Complex64 := ⟨0.375, -1.25⟩
+  let cD : CL Complex64 := OpenCLType.toDevice c
+  let bitsC (a : Array Complex64) : Array (UInt64 × UInt64) := a.map fun z => (z.re.toBits, z.im.toBits)
+  let (r, d) ← runCounted (inside Tensor.ofHost xH) fun (x : (CL Complex64)^[n]) =>
+    x.cmap fun z => z * cD - star z / cD
+  check (d == one) s!"C64 cmap n={n}: counters {repr d}"
+  let h : Complex64^[n] ← inside Tensor.toHost r
+  check (bitsC h.data.toArray == bitsC (xH.cmap fun z => z * c - star z / c).data.toArray)
+    s!"C64 cmap n={n}: differs from the host"
+  if h : 0 < n then
+    have hn : n - 1 + 1 = n := by omega
+    let x' : Complex64^[n - 1 + 1] := hn ▸ xH
+    let (m, _) ← runCounted (inside Tensor.ofHost x') fun (x : (CL Complex64)^[n - 1 + 1]) =>
+      x.cmapMax fun z => RCOps.cabs z
+    let mD : Float64 ← inside OpenCLType.toHost m
+    check (mD.toBits == (x'.cmapMax fun z => RCOps.cabs z).toBits) s!"C64 cmapMax cabs n={n}"
+  IO.println s!"KernelMap: Complex64 n={n}: cmap (with /) and cmapMax cabs bit for bit"
+
 def run : IO Unit := do
   for n in [1, 31, 4096, 1000003] do caseF32 n
   for n in [1, 4096, 100003] do caseF64 n
+  for n in [1, 31, 4096, 1000003] do caseC32 n
+  for n in [1, 4096, 100003] do caseC64 n
   IO.println "OpenCLTests.KernelMap: ok"
 
 end OpenCLTests.KernelMap
