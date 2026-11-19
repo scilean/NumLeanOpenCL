@@ -6,8 +6,8 @@ public import NumLeanOpenCL.Data.Ring.Admissible
 # `tensorGemm` as a tiled local-memory kernel
 
 `CLScalar.tensorGemm conjA conjB alpha beta A amap B bmap C cmap hcmap` on `(CL K)^[_]` (NumLean's signature:
-a batch `bs`, conjugation flags, `beta : Option`) runs `gemm_tiled` or the register-blocked `gemm_reg` of
-`opencl/gemm.cl` (`c/numleanopencl_gemm.c`): `C[cmap (b, i, j)] := alpha * acc + beta * C[cmap (b, i, j)]`
+a batch `bs`, conjugation flags, `beta : Option`) runs `gemm_tiled`, the register-blocked `gemm_reg` or its unit-stride fast
+path `gemm_rc` of `opencl/gemm.cl` (`c/numleanopencl_gemm.c`): `C[cmap (b, i, j)] := alpha * acc + beta * C[cmap (b, i, j)]`
 (`beta = none`: `alpha * acc`, `C` not read) with `acc = Σₖ op(A)[amap (b, i, k)] * op(B)[bmap (b, k, j)]`,
 `op` reading the entries as `star a` under the flags. `tensorGemmNew` is the same product into a fresh dense
 row-major output (allocated by the extern, not filled). Its logical body is an admissible

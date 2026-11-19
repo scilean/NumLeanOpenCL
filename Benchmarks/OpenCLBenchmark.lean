@@ -481,7 +481,10 @@ is bound by device memory: the median device time per call (profiling events), t
 least (each input read once, each output written once), the achieved bandwidth, and its fraction of `ceiling`, the
 bandwidth of a plain device-to-device copy of 400 MB (`clEnqueueCopyBuffer`, measured by
 `Benchmarks/bandwidth_probe.c`; 775 GB/s on the RTX 5070 Ti against 896 GB/s on paper). GEMM is compute bound: GFLOP/s
-against the FP32 peak `computeUnits · 128 · 2 · clock` (NVIDIA: 128 FP32 lanes per SM). No host reference is computed
+against the FP32 peak of the mode that ran: `computeUnits · 128 · 2 · clock` with fused multiply-add
+(`NUMLEAN_OPENCL_FMA=1`), half of it without (the default: `FP_CONTRACT OFF`, a separate multiply and add per term, two
+instructions for two flops). NVIDIA: 128 FP32 lanes per SM; the clock is the sustained one under load (2860 MHz on the
+RTX 5070 Ti, `nvidia-smi`; a register-only kernel reaches 24.7 resp. 48.1 TFLOP/s). No host reference is computed
 (the test suite checks the results); the rows only time. -/
 
 /-- One `--sol` row: device µs per call (median of the trials) and the fraction of the bandwidth ceiling. -/
@@ -501,7 +504,7 @@ def solGemm (m : Nat) (peak : Float) (one : Float) : IO Unit := do
   let mf := (m + 1).toUInt64.toFloat
   let gf := 2.0 * mf * mf * mf / (dev * 1000.0)
   let name := s!"gemm {m + 1}³"
-  IO.println s!"{name.pushn ' ' (34 - name.length)} {fmt dev 1} us   {fmt gf 0} GFLOP/s   {fmt (100.0 * gf / peak) 0}% of the {fmt peak 0} GFLOP/s FP32 peak"
+  IO.println s!"{name.pushn ' ' (34 - name.length)} {fmt dev 1} us   {fmt gf 0} GFLOP/s   {fmt (100.0 * gf / peak) 0}% of the {fmt peak 0} GFLOP/s FP32 peak of this mode"
 
 def solMain (one : Float) (ceiling peak : Float) : IO Unit := do
   let n := 100000000
@@ -578,16 +581,17 @@ def main (args : List String) : IO UInt32 := do
   header
   if args.contains "--sol" then
     -- the ceilings: the copy bandwidth measured by `Benchmarks/bandwidth_probe.c` (pass `--ceiling GBs`), and the FP32
-    -- peak from the device (compute units · 128 lanes · 2 flops · max clock)
+    -- peak of the mode from the device (compute units · 128 lanes · 2 flops · sustained clock, halved without FMA)
     let info ← OpenCL.deviceInfo
     let ceiling : Float := match args.dropWhile (· != "--ceiling") with
       | _ :: v :: _ => (v.toNat?.getD 775).toUInt64.toFloat
       | _ => 775.0
     let cu := ((info.splitOn "compute units: ")[1]?.bind fun t => (t.takeWhile Char.isDigit).toNat?).getD 70
     let clockMHz : Float := match args.dropWhile (· != "--clock") with
-      | _ :: v :: _ => (v.toNat?.getD 2572).toUInt64.toFloat
-      | _ => 2572.0
-    let peak := cu.toUInt64.toFloat * 128.0 * 2.0 * clockMHz / 1000.0
+      | _ :: v :: _ => (v.toNat?.getD 2860).toUInt64.toFloat
+      | _ => 2860.0
+    let fused := (← IO.getEnv "NUMLEAN_OPENCL_FMA") == some "1"
+    let peak := cu.toUInt64.toFloat * 128.0 * 2.0 * clockMHz / 1000.0 / (if fused then 1.0 else 2.0)
     solMain one ceiling peak
     return 0
   if args.contains "--family" then

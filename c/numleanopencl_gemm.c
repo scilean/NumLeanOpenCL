@@ -1,6 +1,7 @@
 // `tensorGemm` (plan rules 2, 5 and 8): the extern of `NumLeanOpenCL/Data/Ring/Gemm.lean`, kernel
 // `gemm_tiled` of `opencl/gemm.cl`. The logical body is NumLean's generic `ArrayType.tensorGemm`: every
 // output accumulates `A[i, k] * B[k, j]` over `k` in index order from `0`, then `alpha * acc + beta * C`.
+#include <string.h>
 #include "numleanopencl.h"
 
 #include <stdio.h>
@@ -124,6 +125,39 @@ static numleanopencl_kernel* gemm_reg_kernel(uint32_t kind, const char* opts, si
     return NULL;
 }
 
+// `gemm_rc` (`opencl/gemm.cl`): `gemm_reg`'s tiling with vector loads and the next tile prefetched, for `Float32`
+// operands with unit stride along `k` (A) and `j` (B), dimensions multiples of the tile and 32-bit offsets (`rc_ok`,
+// decided by the caller). With FMA the wide tile (separate multiply and add leave too few registers for it). The bits
+// are those of `gemm_tiled`.
+static _Atomic int g_rc_unusable[2];
+
+static numleanopencl_kernel* gemm_rc_kernel(uint32_t kind, const char* opts, size_t I, size_t J, size_t Kn,
+                                            gemm_reg_cfg* out) {
+    const numleanopencl_runtime* rt = numleanopencl_rt();
+    if (!rt || !rt->is_gpu || numleanopencl_local_size_cap() > 0 || kind != NUMLEANOPENCL_RING_FLOAT32) return NULL;
+    static const gemm_reg_cfg cfgs[] = {{128, 256, 16, 8, 16}, {128, 128, 16, 8, 8}};
+    int fma = strstr(opts, "USE_FMA") != NULL;
+    size_t want_groups = rt->compute_units > 1 ? rt->compute_units / 2 : 1;
+    for (size_t c = fma ? 0 : 1; c < 2; c++) {
+        const gemm_reg_cfg* g = &cfgs[c];
+        if (Kn == 0 || I % g->bm || J % g->bn || Kn % g->bk) continue;
+        if ((I / g->bm) * (J / g->bn) < want_groups) continue;
+        size_t wg = (size_t)(g->bn / g->tn) * (g->bm / g->tm);
+        if (wg > rt->max_work_group_size || atomic_load_explicit(&g_rc_unusable[c], memory_order_relaxed)) continue;
+        char o[384], err[4096];
+        snprintf(o, sizeof o, "%s -DTS=16 -DRC=1 -DBM=%u -DBN=%u -DBK=%u -DTM=%u -DTN=%u", opts, g->bm, g->bn, g->bk,
+                 g->tm, g->tn);
+        numleanopencl_kernel* k = numleanopencl_get_kernel("gemm", o, "gemm_rc", err, sizeof err);
+        if (!k || numleanopencl_local_size(k, wg) < wg) {
+            atomic_store_explicit(&g_rc_unusable[c], 1, memory_order_relaxed);
+            continue;
+        }
+        *out = *g;
+        return k;
+    }
+    return NULL;
+}
+
 // Copies between the operand whose element `(u, v)` is at `off + u·G1.str[l1] + v·G2.str[l2]` (the axes of
 // `G1` then those of `G2`) and a contiguous row-major buffer: `strided → packed`, or with `back`
 // `packed → strided` (`copy_layout`, exact data movement, `numleanopencl_layout_launches` launches).
@@ -191,8 +225,9 @@ static size_t gemm_batch_offset(const numleanopencl_layout* G, size_t l, size_t 
 // * `C` an exclusive buffer object other than `A` and `B`: written in place; shared: copied on the device
 //   first (1 allocation); a host view: uploaded. Host-view `A`/`B` are uploaded to temporaries.
 // * `alpha`, `beta` by `numleanopencl_scalar_set_args` (host: by value, pending: their `cl_mem`, no sync).
-// * `gemm_reg` (register-blocked, `gemm_reg_kernel`) for large outputs on GPUs, else `gemm_tiled` with `TS×TS`
-//   work-groups. The bits do not depend on the kernel, its tile sizes or the batch path.
+// * `gemm_rc` (`gemm_rc_kernel`) for large `Float32` outputs with unit-stride operands and dimensions multiples of the
+//   tile on GPUs, else `gemm_reg` (register-blocked, `gemm_reg_kernel`) for large outputs on GPUs, else `gemm_tiled`
+//   with `TS×TS` work-groups. The bits do not depend on the kernel, its tile sizes or the batch path.
 LEAN_EXPORT lean_obj_res numleanopencl_ring_gemm(b_lean_obj_arg n, b_lean_obj_arg inst, uint32_t kind, uint8_t conj_a,
                                                  uint8_t conj_b, uint8_t has_beta, b_lean_obj_arg alpha,
                                                  b_lean_obj_arg beta, b_lean_obj_arg a, b_lean_obj_arg b,
@@ -235,7 +270,13 @@ LEAN_EXPORT lean_obj_res numleanopencl_ring_gemm(b_lean_obj_arg n, b_lean_obj_ar
     size_t ts = 0;
     gemm_reg_cfg cfg;
     size_t splits = gemm_splitk(I, J, Kn);
-    numleanopencl_kernel* k = splits > 1 ? NULL : gemm_reg_kernel(kind, opts, I, J, &cfg);
+    // `gemm_rc` needs unit strides along `k` of A and `j` of B (packed operands are row-major) and 32-bit offsets.
+    const size_t lim = (size_t)1 << 32;
+    int rc_ok = splits <= 1 && Kn > 0 && (pack_a || gemm_stride(&Gk, 0) == 1) && (pack_b || gemm_stride(&Gj, 0) == 1) &&
+                va.count < lim && vb.count < lim && vc.count < lim && I * Kn < lim && Kn * J < lim && I * J < lim;
+    numleanopencl_kernel* k = rc_ok ? gemm_rc_kernel(kind, opts, I, J, Kn, &cfg) : NULL;
+    int rc = k != NULL;
+    if (!k && splits <= 1) k = gemm_reg_kernel(kind, opts, I, J, &cfg);
     int reg = k != NULL;
     if (!k) k = gemm_kernel(opts, &ts, err, sizeof err);
     if (!k) return numleanopencl_panic_msg(c, err);
@@ -352,7 +393,7 @@ LEAN_EXPORT lean_obj_res numleanopencl_ring_gemm(b_lean_obj_arg n, b_lean_obj_ar
             local[2] = 1;
             global[2] = batch_grid ? NB : 1;
             e = numleanopencl_launch(k, 24, args, 3, global, local);
-            what = reg ? "gemm_reg kernel" : "gemm_tiled kernel";
+            what = rc ? "gemm_rc kernel" : reg ? "gemm_reg kernel" : "gemm_tiled kernel";
         }
         if (e == CL_SUCCESS && pc) {
             e = gemm_copy(&Gi, 1, &Gj, 1, qc, eb, cmem, pc, 1, err, sizeof err);

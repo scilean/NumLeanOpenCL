@@ -3962,3 +3962,26 @@ kernels printed from NumLean's kernel expressions, so that NumLean's own element
 `NUMLEAN_GAPS.md` lists what remains, now including the passes of `softmax`. `lake test` passes on the RTX 5070 Ti and on the
 pocl CPU device (new groups: `KernelMap`; changed: `RingGemm`, `RingGemv`, `RingInstance`, `RingMatrix`, `EndToEndMatrix`,
 `Runtime`, `Audit`, the three `Device*` groups).
+
+## Phase 11: speed of light of the core functions (2026-11-19) [done]
+
+Ceilings on the RTX 5070 Ti (70 SMs, sustained 2860 MHz under load): device copy 775 GB/s (`Benchmarks/bandwidth_probe.c`,
+400 MB; read-only streams reach about 830 GB/s), FP32 24.7 TFLOP/s with a separate multiply and add (the default,
+`FP_CONTRACT OFF`) and 48.1 TFLOP/s fused (register-only probe kernels). `lake exe openclBenchmark --sol` measures at 10^8
+`Float32` (past the 48 MB L2) against them.
+
+1. **`vecMatMul` (column-major GEMV)**: `gemv_cm` / `gemv_cm_partial` (`opencl/gemv.cl`), one work item per (row, slice),
+   adjacent rows adjacent, when the row stride is smaller than the column stride: 208 -> 815 GB/s at 10^4 x 10^4.
+2. **The sum tree's group count** grows with the length (`Spec.reduceLog2GroupsFor`, `numleanopencl_reduce_groups`):
+   64 groups, doubled while a lane has more than 32 terms, at most 1024. 64 groups leave the device latency bound (a
+   sweep 64..1024: 209, 399, 722, 637, 771 GB/s). `tensorSum` 95%, `mapSum` 99% of the copy; softmax at 10^7 212 -> 140 us.
+   The bits follow `Spec.treeSum`, which takes the same function of the length.
+3. **GEMM**: `gemm_rc` (`opencl/gemm.cl`), for `Float32` with unit stride along `k` of A and `j` of B, dimensions
+   multiples of the tile and 32-bit offsets: `vload4` global loads, the next tile prefetched into registers (two local
+   buffers, one barrier per tile), float4 local reads. Same order of additions, the bits of `gemm_tiled`. 13.1 -> 15.3
+   TFLOP/s exact (60% of 24.7-25.6), 14.6 -> 19.2 with FMA at a 128 x 256 tile (37-40% of 48-51). Tried and not kept:
+   float4 local reads alone (no gain), `#pragma unroll` of the reduction loops, BK = 8 or 32, 4 x 8 thread tiles. With the
+   global loads removed the inner loop reaches 18.7 / 23.4 TFLOP/s, so the remaining gap is the inner loop's local-memory
+   reads and instruction issue; closing it would need warp-level tiling or tensor-core-free cuBLAS-style register
+   tiling, not attempted.
+
