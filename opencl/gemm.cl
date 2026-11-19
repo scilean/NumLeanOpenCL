@@ -340,13 +340,15 @@ void gemm_reg(__global const T* A, ulong aoff, ulong a_i, ulong a_k, __global co
 #endif  // BM
 
 // gemm_rc (with -DRC=1 and the tile options of gemm_reg): the fast path of `Float32` products whose A has unit stride
-// along k (a_k = 1) and B along j (b_j = 1), with I % BM = J % BN = K % BK = 0, K > 0, and every offset below 2^32
-// (`gemm_rc_kernel` in `c/numleanopencl_gemm.c` checks). No bounds checks, 32-bit offsets, `vload4` global loads
-// (element alignment suffices), the next k-tile's loads in flight in registers while this one is computed (two local
-// buffers, one barrier per tile), and the work item's TM rows and TN columns in groups of 4 contiguous indices, read
-// from local memory as float4. Every output still adds A[i,k] * B[k,j] for k = 0, 1, … in order (s_muladd): the bits
-// of gemm_tiled. Measured on an RTX 5070 Ti (2.86 GHz, 70 SMs; separate multiply and add peak 24.7 TFLOP/s, fused
-// 48): 15.3 TFLOP/s at 4096-8192 exact (gemm_reg 13.1), 19.6 with USE_FMA at BN = 256, TN = 16 (gemm_reg 14.6).
+// along k (a_k = 1) and B along j (b_j = 1), with I % BM = J % BN = K % BK = 0, K > 0, every offset below 2^32, and
+// A's and B's offsets, row strides and batch strides multiples of 4 (`gemm_rc_kernel` and its caller in
+// `c/numleanopencl_gemm.c` check), so that their rows are read as aligned float4. No bounds checks, 32-bit offsets, the
+// next k-tile's loads in flight in registers while this one is computed (two local buffers, one barrier per tile), the
+// local tiles stored as float4 and the work item's TM rows and TN columns in groups of 4 contiguous indices, read as
+// one `ld.shared.v4` each (`vload4` from a `float` array is split into scalar loads: the alignment is not known). Every
+// output still adds A[i,k] * B[k,j] for k = 0, 1, … in order (s_muladd): the bits of gemm_tiled. Measured on an
+// RTX 5070 Ti (2.86 GHz, 70 SMs; separate multiply and add peak 24.7 TFLOP/s, fused 48): 19.2-19.7 TFLOP/s at
+// 4096-8192 exact (128 x 64, BK = 16), 31-33 with USE_FMA (64 x 128, BK = 8); gemm_reg 13.1 resp. 14.6.
 #if defined(BM) && !IS_COMPLEX && defined(RC)
 #define RC_WX (BN / TN)
 #define RC_WY (BM / TM)
@@ -359,8 +361,8 @@ void gemm_rc(__global const T* A, ulong aoff, ulong a_i, ulong a_k, __global con
              ulong b_k, ulong b_j, __global T* C, ulong coff, ulong c_i, ulong c_j, ulong I, ulong J,
              ulong Kn, ulong a_b, ulong b_b, ulong c_b, T alpha_val, __global const T* alpha_buf, int alpha_on_device,
              T beta_val, __global const T* beta_buf, int beta_on_device) {
-    __local float As[2][BK][BM];
-    __local float Bs[2][BK][BN];
+    __local float4 As[2][BK][BM / 4];
+    __local float4 Bs[2][BK][BN / 4];
     const uint tx = (uint)get_local_id(0);
     const uint ty = (uint)get_local_id(1);
     const uint tid = ty * RC_WX + tx;
@@ -377,21 +379,22 @@ void gemm_rc(__global const T* A, ulong aoff, ulong a_i, ulong a_k, __global con
 #define RC_LOAD(t)                                                                                          \
     do {                                                                                                    \
         _Pragma("unroll") for (uint q = 0; q < RC_NA; q++)                                                  \
-            pa[q] = vload4(0, Ab + q * (RC_NT / (BK / 4)) * ai_ + (t) * BK);                                \
+            pa[q] = *(__global const float4*)(Ab + q * (RC_NT / (BK / 4)) * ai_ + (t) * BK);               \
         _Pragma("unroll") for (uint q = 0; q < RC_NB; q++)                                                  \
-            pb[q] = vload4(0, Bb + (q * (RC_NT / (BN / 4)) + (t) * BK) * bk_);                              \
+            pb[q] = *(__global const float4*)(Bb + (q * (RC_NT / (BN / 4)) + (t) * BK) * bk_);             \
     } while (0)
 #define RC_STORE(buf)                                                                                       \
     do {                                                                                                    \
         _Pragma("unroll") for (uint q = 0; q < RC_NA; q++) {                                                \
             uint r = arow + q * (RC_NT / (BK / 4));                                                         \
-            As[buf][ak][r] = LOAD_A(pa[q].x);                                                               \
-            As[buf][ak + 1][r] = LOAD_A(pa[q].y);                                                           \
-            As[buf][ak + 2][r] = LOAD_A(pa[q].z);                                                           \
-            As[buf][ak + 3][r] = LOAD_A(pa[q].w);                                                           \
+            __local float* as_ = (__local float*)As[buf];                                                   \
+            as_[ak * BM + r] = pa[q].x;                                                                     \
+            as_[(ak + 1) * BM + r] = pa[q].y;                                                               \
+            as_[(ak + 2) * BM + r] = pa[q].z;                                                               \
+            as_[(ak + 3) * BM + r] = pa[q].w;                                                               \
         }                                                                                                   \
         _Pragma("unroll") for (uint q = 0; q < RC_NB; q++)                                                  \
-            vstore4(pb[q], 0, &Bs[buf][brow + q * (RC_NT / (BN / 4))][bc]);                                 \
+            Bs[buf][brow + q * (RC_NT / (BN / 4))][bc / 4] = pb[q];                                         \
     } while (0)
     float acc[TM][TN];
 #pragma unroll
@@ -410,12 +413,12 @@ void gemm_rc(__global const T* A, ulong aoff, ulong a_i, ulong a_k, __global con
             float ar[TM], br[TN];
 #pragma unroll
             for (int g = 0; g < TM / 4; g++) {
-                float4 v = vload4(0, &As[cur][kk][ty * 4 + g * 4 * RC_WY]);
+                float4 v = As[cur][kk][ty + g * RC_WY];
                 ar[4 * g] = v.x; ar[4 * g + 1] = v.y; ar[4 * g + 2] = v.z; ar[4 * g + 3] = v.w;
             }
 #pragma unroll
             for (int g = 0; g < TN / 4; g++) {
-                float4 v = vload4(0, &Bs[cur][kk][tx * 4 + g * 4 * RC_WX]);
+                float4 v = Bs[cur][kk][tx + g * RC_WX];
                 br[4 * g] = v.x; br[4 * g + 1] = v.y; br[4 * g + 2] = v.z; br[4 * g + 3] = v.w;
             }
 #pragma unroll

@@ -126,19 +126,19 @@ static numleanopencl_kernel* gemm_reg_kernel(uint32_t kind, const char* opts, si
 }
 
 // `gemm_rc` (`opencl/gemm.cl`): `gemm_reg`'s tiling with vector loads and the next tile prefetched, for `Float32`
-// operands with unit stride along `k` (A) and `j` (B), dimensions multiples of the tile and 32-bit offsets (`rc_ok`,
-// decided by the caller). With FMA the wide tile (separate multiply and add leave too few registers for it). The bits
-// are those of `gemm_tiled`.
+// operands with unit stride along `k` (A) and `j` (B), 16-byte aligned rows, dimensions multiples of the tile and 32-bit
+// offsets (`rc_ok`, decided by the caller). Work-groups of 128 (two to four resident per compute unit at 127-128
+// registers); the tile per mode measured on an RTX 5070 Ti. The bits are those of `gemm_tiled`.
 static _Atomic int g_rc_unusable[2];
 
 static numleanopencl_kernel* gemm_rc_kernel(uint32_t kind, const char* opts, size_t I, size_t J, size_t Kn,
                                             gemm_reg_cfg* out) {
     const numleanopencl_runtime* rt = numleanopencl_rt();
     if (!rt || !rt->is_gpu || numleanopencl_local_size_cap() > 0 || kind != NUMLEANOPENCL_RING_FLOAT32) return NULL;
-    static const gemm_reg_cfg cfgs[] = {{128, 256, 16, 8, 16}, {128, 128, 16, 8, 8}};
+    static const gemm_reg_cfg cfgs[] = {{64, 128, 8, 8, 8}, {128, 64, 16, 8, 8}};
     int fma = strstr(opts, "USE_FMA") != NULL;
     size_t want_groups = rt->compute_units > 1 ? rt->compute_units / 2 : 1;
-    for (size_t c = fma ? 0 : 1; c < 2; c++) {
+    for (size_t c = fma ? 0 : 1; c < (fma ? 1u : 2u); c++) {
         const gemm_reg_cfg* g = &cfgs[c];
         if (Kn == 0 || I % g->bm || J % g->bn || Kn % g->bk) continue;
         if ((I / g->bm) * (J / g->bn) < want_groups) continue;
@@ -272,8 +272,14 @@ LEAN_EXPORT lean_obj_res numleanopencl_ring_gemm(b_lean_obj_arg n, b_lean_obj_ar
     size_t splits = gemm_splitk(I, J, Kn);
     // `gemm_rc` needs unit strides along `k` of A and `j` of B (packed operands are row-major) and 32-bit offsets.
     const size_t lim = (size_t)1 << 32;
+    // Its float4 reads of A's and B's rows need 16-byte alignment: offsets, row strides and batch strides multiples of 4
+    // (a packed operand is a fresh row-major buffer with `K` resp. `J` a multiple of the tile).
     int rc_ok = splits <= 1 && Kn > 0 && (pack_a || gemm_stride(&Gk, 0) == 1) && (pack_b || gemm_stride(&Gj, 0) == 1) &&
-                va.count < lim && vb.count < lim && vc.count < lim && I * Kn < lim && Kn * J < lim && I * J < lim;
+                va.count < lim && vb.count < lim && vc.count < lim && I * Kn < lim && Kn * J < lim && I * J < lim &&
+                (pack_a || (a_off % 4 == 0 && gemm_stride(&Gi, 0) % 4 == 0)) &&
+                (pack_b || (b_off % 4 == 0 && gemm_stride(&Gk, 1) % 4 == 0));
+    for (size_t d = 0; d < Gb.rank; d++)
+        if ((!pack_a && Gb.str[0][d] % 4) || (!pack_b && Gb.str[1][d] % 4)) rc_ok = 0;
     numleanopencl_kernel* k = rc_ok ? gemm_rc_kernel(kind, opts, I, J, Kn, &cfg) : NULL;
     int rc = k != NULL;
     if (!k && splits <= 1) k = gemm_reg_kernel(kind, opts, I, J, &cfg);

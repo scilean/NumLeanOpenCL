@@ -356,6 +356,16 @@ def runType (ty : GTy K) : IO Unit := do
   rowMajorCase (KCL := KCL) ty 17 33 9 1 (caps := true)
   rowMajorCase (KCL := KCL) ty 256 256 256 1 (caps := true)
   rowMajorCase (KCL := KCL) ty 1024 1024 1024 1
+  -- `gemm_rc`'s alignment condition (its float4 reads, `c/numleanopencl_gemm.c`): `A` at offset 1 falls back to
+  -- `gemm_reg`, `A` and `B` at offset 4 take `gemm_rc`; the same bits either way
+  gemmCase (KCL := KCL) ty "1024x1024x1024 row-major, A at offset 1"
+    (rowMajorAt (h(1024).prod h(1024)) (1024 * 1024 + 1) 1 (by simp [HTuple.numel]))
+    (rowMajorAt (h(1024).prod h(1024)) (1024 * 1024) 0 (by simp [HTuple.numel]))
+    (rowMajorAt (h(1024).prod h(1024)) (1024 * 1024) 0 (by simp [HTuple.numel])) (injective_rowMajorAt _ _ _ _) 1
+  gemmCase (KCL := KCL) ty "1024x1024x1024 row-major, A and B at offset 4"
+    (rowMajorAt (h(1024).prod h(1024)) (1024 * 1024 + 4) 4 (by simp [HTuple.numel]))
+    (rowMajorAt (h(1024).prod h(1024)) (1024 * 1024 + 4) 4 (by simp [HTuple.numel]))
+    (rowMajorAt (h(1024).prod h(1024)) (1024 * 1024) 0 (by simp [HTuple.numel])) (injective_rowMajorAt _ _ _ _) 1
   -- the sampled check of the fold order (independent of `ArrayType.tensorGemm`)
   rowMajorCase (KCL := KCL) ty 64 300 50 1 (sample := true)
   rowMajorCase (KCL := KCL) ty 5 0 7 1

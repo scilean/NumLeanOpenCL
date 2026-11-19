@@ -3984,4 +3984,11 @@ Ceilings on the RTX 5070 Ti (70 SMs, sustained 2860 MHz under load): device copy
    global loads removed the inner loop reaches 18.7 / 23.4 TFLOP/s, so the remaining gap is the inner loop's local-memory
    reads and instruction issue; closing it would need warp-level tiling or tensor-core-free cuBLAS-style register
    tiling, not attempted.
+4. **GEMM, float4 types** (`Benchmarks/gemm/`, the tuning tools): the PTX of step 3 showed `vload4` from a `float` local
+   array split into four scalar `ld.shared` (alignment unknown), and the global ones too. Local tiles declared `float4`,
+   global reads through `float4*` (the host requires A's and B's offsets, row strides and batch strides to be multiples
+   of 4; offset-1 and offset-4 cases at 1024³ in `RingGemm`), work-groups of 128 (127-128 registers, several resident
+   per SM): 128 x 64, BK = 16 exact, 64 x 128, BK = 8 with FMA. 19.2-19.7 TFLOP/s exact (78-80% of 24.7), 31-33 with FMA
+   (65-69% of 48). The SASS of a tile is clean (1024 FMUL + 1024 FADD + 64 LDS.128 exact); with the global loads removed
+   the loop reaches 20.6 / 36.1, so what remains is stalls (next: `ncu` through `Benchmarks/gemm/cuload.c`).
 
