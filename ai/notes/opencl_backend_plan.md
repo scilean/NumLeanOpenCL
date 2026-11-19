@@ -3939,8 +3939,8 @@ OpenCL's overloaded built-ins and `k_min`/`k_max` (NaN-propagating, `ROps.min`/`
 exact hexadecimal constants of the host value. Kernels: `kmap`/`kzip` through `numleanopencl_ring_launch` (in place; `x` is
 copied when it is `y`), `kmax_stage1/2` the order-preserving tree of Phase 9 (a), `ksum_stage1/2` the tree of `tensorSum`.
 Logical bodies (Q1): NumLean's generic `ArrayType` kernels for map, zip, mapMax; mapSum an admissible value
-(`tensorMapSum_admissible`, `tensorCMapSum_admissible`). No lawful instance. `CLComplexKernelScalar K R` has `R` as an
-`outParam`: without it instance search had to solve `CL R = CLFloat64` and timed out for `Complex64`. Up to 16 parameters per
+(`tensorMapSum_admissible`, `tensorCMapSum_admissible`). No lawful instance. The binders take NumLean's `RealScalarOf K R`
+(`R` an `outParam`) first: without it instance search had to solve `CL R = CLFloat64` and timed out for `Complex64`. Up to 16 parameters per
 kernel (`NUMLEANOPENCL_RING_MAX_EXTRA` 48). The audit covers `NumLeanOpenCL.Data.Kernel`.
 
 **(e) The `CLTensor` softmax family retired (s6, Q3).** Measured first (device µs, RTX 5070 Ti, `openclBenchmark --family`):

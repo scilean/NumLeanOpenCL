@@ -31,22 +31,22 @@ namespace CLKernel
 open Tensor
 open CLScalar (layoutExtents layoutOffset layoutStrides)
 
-/-- A complex host scalar type `K` whose kernel maps this backend prints, with its real scalar `R` (an `outParam`:
-the complex scalar determines the real one, so instance search never has to find `R` from `CL R`): the OpenCL
-spelling of a host literal. -/
-class CLComplexKernelScalar (K : Type) (R : outParam Type) where
+/-- A complex host scalar type `K` whose kernel maps this backend prints: the OpenCL spelling of a host literal. Its
+real scalar `R` comes from NumLean's `RealScalarOf K R` (an `outParam`), which every declaration below takes first, so
+instance search never has to find `R` from `CL R`. -/
+class CLComplexKernelScalar (K : Type) where
   /-- The literal `z` as an exact OpenCL constant of the vector type `T`. -/
   cLit : K → String
 
-instance : CLComplexKernelScalar Complex32 Float32 :=
+instance : CLComplexKernelScalar Complex32 :=
   ⟨fun z => s!"((T)({Float32.toCHexLiteral z.re}, {Float32.toCHexLiteral z.im}))"⟩
-instance : CLComplexKernelScalar Complex64 Float64 :=
+instance : CLComplexKernelScalar Complex64 :=
   ⟨fun z => s!"((T)({Float64.toCHexLiteral z.re}, {Float64.toCHexLiteral z.im}))"⟩
 
 section Print
 
 variable {R K RCL KCL : Type} [OpenCLType R RCL] [OpenCLType K KCL] [CLKernelScalar R]
-  [CLComplexKernelScalar K R] {nvar nrparam ncparam : Nat}
+  [CLComplexKernelScalar K] {nvar nrparam ncparam : Nat}
 
 mutual
 /-- The complex sort of the tree as an OpenCL expression of type `T` (see the module doc). -/
@@ -141,7 +141,7 @@ end Raw
 
 /-! ### `tensorMap`, `tensorZip` -/
 
-@[inline] unsafe def tensorCMapBufImpl {R K : Type} [CLComplexKernelScalar K R] {er e : Nat} [ByteRepr R er] [NeZero er] [ByteRepr K e]
+@[inline] unsafe def tensorCMapBufImpl {R K : Type} [RealScalarOf K R] [CLComplexKernelScalar K] {er e : Nat} [ByteRepr R er] [NeZero er] [ByteRepr K e]
     [NeZero e] {RCL KCL : Type} [OpenCLType R RCL] [OpenCLType K KCL] [CLScalar K (CL K)] [CLScalar R (CL R)]
     [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr (CL R) (CLBuffer R)] [ROps (CL R)]
     [RCOps (CL R) (CL K)] [CLKernelScalar R] [Inhabited R] [RingOps R] [Star R]
@@ -154,7 +154,7 @@ end Raw
     (layoutExtents shape) (layoutOffset xmap) (layoutStrides xmap)
 
 @[implemented_by tensorCMapBufImpl]
-def tensorCMapBuf {R K : Type} [CLComplexKernelScalar K R] {er e : Nat} [ByteRepr R er] [NeZero er] [ByteRepr K e]
+def tensorCMapBuf {R K : Type} [RealScalarOf K R] [CLComplexKernelScalar K] {er e : Nat} [ByteRepr R er] [NeZero er] [ByteRepr K e]
     [NeZero e] {RCL KCL : Type} [OpenCLType R RCL] [OpenCLType K KCL] [CLScalar K (CL K)] [CLScalar R (CL R)]
     [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr (CL R) (CLBuffer R)] [ROps (CL R)]
     [RCOps (CL R) (CL K)] [CLKernelScalar R] [Inhabited R] [RingOps R] [Star R]
@@ -165,7 +165,7 @@ def tensorCMapBuf {R K : Type} [CLComplexKernelScalar K R] {er e : Nat} [ByteRep
     CLBuffer K :=
   (ArrayType.tensorMap f xs xmap hxmap).data
 
-def tensorCMapImpl {R K : Type} [CLComplexKernelScalar K R] {er e : Nat} [ByteRepr R er] [NeZero er] [ByteRepr K e]
+def tensorCMapImpl {R K : Type} [RealScalarOf K R] [CLComplexKernelScalar K] {er e : Nat} [ByteRepr R er] [NeZero er] [ByteRepr K e]
     [NeZero e] {RCL KCL : Type} [OpenCLType R RCL] [OpenCLType K KCL] [CLScalar K (CL K)] [CLScalar R (CL R)]
     [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr (CL R) (CLBuffer R)] [ROps (CL R)]
     [RCOps (CL R) (CL K)] [CLKernelScalar R] [Inhabited R] [RingOps R] [Star R]
@@ -180,7 +180,7 @@ def tensorCMapImpl {R K : Type} [CLComplexKernelScalar K R] {er e : Nat} [ByteRe
 /-- `xs[xmap i] := f xs[xmap i]` on a complex device tensor: logically NumLean's `ArrayType.tensorMap`; at run time
 the printed tree as one kernel (in place when `xs` is exclusive). -/
 @[expose, implemented_by tensorCMapImpl]
-def tensorCMap {R K : Type} [CLComplexKernelScalar K R] {er e : Nat} [ByteRepr R er] [NeZero er] [ByteRepr K e]
+def tensorCMap {R K : Type} [RealScalarOf K R] [CLComplexKernelScalar K] {er e : Nat} [ByteRepr R er] [NeZero er] [ByteRepr K e]
     [NeZero e] {RCL KCL : Type} [OpenCLType R RCL] [OpenCLType K KCL] [CLScalar K (CL K)] [CLScalar R (CL R)]
     [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr (CL R) (CLBuffer R)] [ROps (CL R)]
     [RCOps (CL R) (CL K)] [CLKernelScalar R] [Inhabited R] [RingOps R] [Star R]
@@ -191,7 +191,7 @@ def tensorCMap {R K : Type} [CLComplexKernelScalar K R] {er e : Nat} [ByteRepr R
     (CL K)^[n] :=
   ArrayType.tensorMap f xs xmap hxmap
 
-@[inline] unsafe def tensorCZipBufImpl {R K : Type} [CLComplexKernelScalar K R] {er e : Nat} [ByteRepr R er] [NeZero er] [ByteRepr K e]
+@[inline] unsafe def tensorCZipBufImpl {R K : Type} [RealScalarOf K R] [CLComplexKernelScalar K] {er e : Nat} [ByteRepr R er] [NeZero er] [ByteRepr K e]
     [NeZero e] {RCL KCL : Type} [OpenCLType R RCL] [OpenCLType K KCL] [CLScalar K (CL K)] [CLScalar R (CL R)]
     [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr (CL R) (CLBuffer R)] [ROps (CL R)]
     [RCOps (CL R) (CL K)] [CLKernelScalar R] [Inhabited R] [RingOps R] [Star R]
@@ -204,7 +204,7 @@ def tensorCMap {R K : Type} [CLComplexKernelScalar K R] {er e : Nat} [ByteRepr R
     (layoutExtents shape) (layoutOffset xmap) (layoutStrides xmap) ys.data (layoutOffset ymap) (layoutStrides ymap)
 
 @[implemented_by tensorCZipBufImpl]
-def tensorCZipBuf {R K : Type} [CLComplexKernelScalar K R] {er e : Nat} [ByteRepr R er] [NeZero er] [ByteRepr K e]
+def tensorCZipBuf {R K : Type} [RealScalarOf K R] [CLComplexKernelScalar K] {er e : Nat} [ByteRepr R er] [NeZero er] [ByteRepr K e]
     [NeZero e] {RCL KCL : Type} [OpenCLType R RCL] [OpenCLType K KCL] [CLScalar K (CL K)] [CLScalar R (CL R)]
     [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr (CL R) (CLBuffer R)] [ROps (CL R)]
     [RCOps (CL R) (CL K)] [CLKernelScalar R] [Inhabited R] [RingOps R] [Star R]
@@ -215,7 +215,7 @@ def tensorCZipBuf {R K : Type} [CLComplexKernelScalar K R] {er e : Nat} [ByteRep
     (ys : (CL K)^[m]) (ymap : Layout shape h(m)) : CLBuffer K :=
   (ArrayType.tensorZip f xs xmap hxmap ys ymap).data
 
-def tensorCZipImpl {R K : Type} [CLComplexKernelScalar K R] {er e : Nat} [ByteRepr R er] [NeZero er] [ByteRepr K e]
+def tensorCZipImpl {R K : Type} [RealScalarOf K R] [CLComplexKernelScalar K] {er e : Nat} [ByteRepr R er] [NeZero er] [ByteRepr K e]
     [NeZero e] {RCL KCL : Type} [OpenCLType R RCL] [OpenCLType K KCL] [CLScalar K (CL K)] [CLScalar R (CL R)]
     [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr (CL R) (CLBuffer R)] [ROps (CL R)]
     [RCOps (CL R) (CL K)] [CLKernelScalar R] [Inhabited R] [RingOps R] [Star R]
@@ -230,7 +230,7 @@ def tensorCZipImpl {R K : Type} [CLComplexKernelScalar K R] {er e : Nat} [ByteRe
 /-- `xs[xmap i] := f xs[xmap i] ys[ymap i]` on complex device tensors: logically NumLean's `ArrayType.tensorZip`; at
 run time one kernel. -/
 @[expose, implemented_by tensorCZipImpl]
-def tensorCZip {R K : Type} [CLComplexKernelScalar K R] {er e : Nat} [ByteRepr R er] [NeZero er] [ByteRepr K e]
+def tensorCZip {R K : Type} [RealScalarOf K R] [CLComplexKernelScalar K] {er e : Nat} [ByteRepr R er] [NeZero er] [ByteRepr K e]
     [NeZero e] {RCL KCL : Type} [OpenCLType R RCL] [OpenCLType K KCL] [CLScalar K (CL K)] [CLScalar R (CL R)]
     [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr (CL R) (CLBuffer R)] [ROps (CL R)]
     [RCOps (CL R) (CL K)] [CLKernelScalar R] [Inhabited R] [RingOps R] [Star R]
@@ -243,7 +243,7 @@ def tensorCZip {R K : Type} [CLComplexKernelScalar K R] {er e : Nat} [ByteRepr R
 
 /-! ### `tensorMapMax`, `tensorMapSum`: real-valued -/
 
-@[inline] unsafe def tensorCMapMaxImpl {R K : Type} [CLComplexKernelScalar K R] {er e : Nat} [ByteRepr R er] [NeZero er] [ByteRepr K e]
+@[inline] unsafe def tensorCMapMaxImpl {R K : Type} [RealScalarOf K R] [CLComplexKernelScalar K] {er e : Nat} [ByteRepr R er] [NeZero er] [ByteRepr K e]
     [NeZero e] {RCL KCL : Type} [OpenCLType R RCL] [OpenCLType K KCL] [CLScalar K (CL K)] [CLScalar R (CL R)]
     [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr (CL R) (CLBuffer R)] [ROps (CL R)]
     [RCOps (CL R) (CL K)] [CLKernelScalar R] [Inhabited R] [RingOps R] [Star R]
@@ -257,7 +257,7 @@ def tensorCZip {R K : Type} [CLComplexKernelScalar K R] {er e : Nat} [ByteRepr R
 /-- The maximum of the real-valued `f` over the `m + 1` entries of the layout: logically NumLean's
 `ArrayType.tensorMapMax` (the left fold of `ROps.max`); at run time the order-preserving max tree, that fold. -/
 @[expose, implemented_by tensorCMapMaxImpl]
-def tensorCMapMax {R K : Type} [CLComplexKernelScalar K R] {er e : Nat} [ByteRepr R er] [NeZero er] [ByteRepr K e]
+def tensorCMapMax {R K : Type} [RealScalarOf K R] [CLComplexKernelScalar K] {er e : Nat} [ByteRepr R er] [NeZero er] [ByteRepr K e]
     [NeZero e] {RCL KCL : Type} [OpenCLType R RCL] [OpenCLType K KCL] [CLScalar K (CL K)] [CLScalar R (CL R)]
     [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr (CL R) (CLBuffer R)] [ROps (CL R)]
     [RCOps (CL R) (CL K)] [CLKernelScalar R] [Inhabited R] [RingOps R] [Star R]
@@ -269,7 +269,7 @@ def tensorCMapMax {R K : Type} [CLComplexKernelScalar K R] {er e : Nat} [ByteRep
 
 /-- The logical value of `tensorCMapSum`: what some lawful host kernel of the real scalar returns for the sum over
 `xmap` of the mapped (real) entries, moved to the device. -/
-noncomputable def tensorCMapSumSpec {R K : Type} [CLComplexKernelScalar K R] {er e : Nat} [ByteRepr R er] [NeZero er] [ByteRepr K e]
+noncomputable def tensorCMapSumSpec {R K : Type} [RealScalarOf K R] [CLComplexKernelScalar K] {er e : Nat} [ByteRepr R er] [NeZero er] [ByteRepr K e]
     [NeZero e] {RCL KCL : Type} [OpenCLType R RCL] [OpenCLType K KCL] [CLScalar K (CL K)] [CLScalar R (CL R)]
     [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr (CL R) (CLBuffer R)] [ROps (CL R)]
     [RCOps (CL R) (CL K)] [CLKernelScalar R] [Inhabited R] [RingOps R] [Star R]
@@ -279,7 +279,7 @@ noncomputable def tensorCMapSumSpec {R K : Type} [CLComplexKernelScalar K R] {er
   OpenCLType.toDevice (Classical.choose (CLRoundingSpec.sumOK_exists
     (Tensor.toHost (X := R) (Tensor.ofVector (xs.toVector.map f) : (CL R)^[n])) xmap))
 
-@[inline] unsafe def tensorCMapSumImpl {R K : Type} [CLComplexKernelScalar K R] {er e : Nat} [ByteRepr R er] [NeZero er] [ByteRepr K e]
+@[inline] unsafe def tensorCMapSumImpl {R K : Type} [RealScalarOf K R] [CLComplexKernelScalar K] {er e : Nat} [ByteRepr R er] [NeZero er] [ByteRepr K e]
     [NeZero e] {RCL KCL : Type} [OpenCLType R RCL] [OpenCLType K KCL] [CLScalar K (CL K)] [CLScalar R (CL R)]
     [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr (CL R) (CLBuffer R)] [ROps (CL R)]
     [RCOps (CL R) (CL K)] [CLKernelScalar R] [Inhabited R] [RingOps R] [Star R]
@@ -293,7 +293,7 @@ noncomputable def tensorCMapSumSpec {R K : Type} [CLComplexKernelScalar K R] {er
 /-- The sum of the real-valued `f` over the entries of the layout, in an unspecified order: logically an admissible
 value (`tensorCMapSum_admissible`); at run time the sum tree of `tensorSum` (two launches, no sync). -/
 @[expose, implemented_by tensorCMapSumImpl]
-def tensorCMapSum {R K : Type} [CLComplexKernelScalar K R] {er e : Nat} [ByteRepr R er] [NeZero er] [ByteRepr K e]
+def tensorCMapSum {R K : Type} [RealScalarOf K R] [CLComplexKernelScalar K] {er e : Nat} [ByteRepr R er] [NeZero er] [ByteRepr K e]
     [NeZero e] {RCL KCL : Type} [OpenCLType R RCL] [OpenCLType K KCL] [CLScalar K (CL K)] [CLScalar R (CL R)]
     [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr (CL R) (CLBuffer R)] [ROps (CL R)]
     [RCOps (CL R) (CL K)] [CLKernelScalar R] [Inhabited R] [RingOps R] [Star R]
@@ -303,7 +303,7 @@ def tensorCMapSum {R K : Type} [CLComplexKernelScalar K R] {er e : Nat} [ByteRep
     {r : Rank} {n : Nat} {shape : Shape r} (xs : (CL K)^[n]) (xmap : Layout shape h(n)) : CL R :=
   tensorCMapSumSpec (R := R) (er := er) (e := e) f xs xmap
 
-theorem tensorCMapSum_admissible {R K : Type} [CLComplexKernelScalar K R] {er e : Nat} [ByteRepr R er] [NeZero er] [ByteRepr K e]
+theorem tensorCMapSum_admissible {R K : Type} [RealScalarOf K R] [CLComplexKernelScalar K] {er e : Nat} [ByteRepr R er] [NeZero er] [ByteRepr K e]
     [NeZero e] {RCL KCL : Type} [OpenCLType R RCL] [OpenCLType K KCL] [CLScalar K (CL K)] [CLScalar R (CL R)]
     [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr (CL R) (CLBuffer R)] [ROps (CL R)]
     [RCOps (CL R) (CL K)] [CLKernelScalar R] [Inhabited R] [RingOps R] [Star R]
@@ -320,7 +320,7 @@ end CLKernel
 
 /-- NumLean's complex element-wise maps and real-valued map-reductions on device tensors of complex scalars run as
 kernels printed from the two-sorted tree (`CLKernel`); there is no lawful instance. -/
-instance instComplexTensorKernelOpsCLBuffer {R K : Type} [CLKernel.CLComplexKernelScalar K R] {er e : Nat}
+instance instComplexTensorKernelOpsCLBuffer {R K : Type} [RealScalarOf K R] [CLKernel.CLComplexKernelScalar K] {er e : Nat}
     [ByteRepr R er] [NeZero er] [ByteRepr K e] [NeZero e] {RCL KCL : Type} [OpenCLType R RCL] [OpenCLType K KCL]
     [CLScalar K (CL K)] [CLScalar R (CL R)] [HasDefaultFlatRepr (CL K) (CLBuffer K)]
     [HasDefaultFlatRepr (CL R) (CLBuffer R)] [ROps (CL R)] [RCOps (CL R) (CL K)] [CLKernel.CLKernelScalar R]
