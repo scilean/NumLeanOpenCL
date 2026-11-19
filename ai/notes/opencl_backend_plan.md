@@ -3813,7 +3813,7 @@ uploads alone got slower (≈ 1.29 against ≈ 0.98 ms per 16 MB: the flush, bar
 Test group `Transfer`: the default is off; a child process with it on runs 30 rounds of 8 MB uploads, additions and scalings
 with buffers returning to the pool and reused, then compares everything with the host bit for bit.
 
-## Phase 10: port to NumLean `master` (`132b211`), device kernel maps (2026-11-19) [planned]
+## Phase 10: port to NumLean `master` (`132b211`), device kernel maps (2026-11-19) [done]
 
 Owner decisions of 2026-11-19 (Tomáš):
 
@@ -3911,3 +3911,54 @@ All in `.lake/packages/NumLean`:
   (here `132b2114785870be9d2aab0072a1225452663e71`), never a branch name. The next toolchain tag replaces the hash.
 - **Q3. Yes.** Retire `CLRealTensorOps` and the `CLTensor` softmax family in favour of NumLean's functions on the
   device kernels (s6), after measuring that nothing is lost.
+
+### Settled in Phase 10
+
+**(a) Imports and names (s1).** The module moves of NumLean's layout tables and the names tables applied as written; the
+only proof that needed more than a rename is `Spec/MaxFloat32.tensorMaxWith_id_eq_maxEntry`: `Tensor.maxEntry` is now
+`mapMax` of the identity, so the closing `rfl` goes through `Tensor.maxEntry_eq_foldl` (the kernel law).
+
+**(b) Storage API (s2).** `CLBuffer.extract`'s logical body is `Buffer.extract` (law `Buffer.toArray_extract`); `CLComplex32`/
+`CLComplex64` print through `Complex32`/`Complex64`; the local product-storage instances of the tests are gone (NumLean's
+generic `HasDefaultFlatRepr (X × Y) Ks`); `.asView` in the end-to-end tests.
+
+**(c) GEMM and GEMV (s3).** `conjA`/`conjB` (complex kinds only) and `beta = none` are build options (`-DCONJ_A=1`,
+`-DCONJ_B=1`, `-DHAS_BETA=0|1`): no per-entry branch and, for `none`, no read of `C`/`y` in the kernel at all (a packed `C`
+is then not copied in). The batch is grid dimension 2 of `gemm_tiled`/`gemm_reg` when it merges to one axis and nothing is
+packed and split-K is not used (one launch); otherwise the host loops over the batch indices with shifted offsets (no
+sync, the temporaries allocated once). `tensorGemmNew`/`tensorGemvNew`: the extern allocates the output (not filled) and
+runs the product with `beta = none` into the dense row-major layout computed in Lean (`rowMajorStrides`). Admissibility
+(`GemvOK`, `GemmOK`, `GemvNewOK`, `GemmNewOK`), the rounding transfers (four fields, real and complex: `toReal`/`toComplex`
+rewritten as functions under `Option.map`), `OpenCL.Spec.tensorGemv` (with `starIf` and `gemvOut`) and `Vector.map_tensorGemm`
+(a map commuting with `star`) restated. `matMul`/`matVecMul` are one launch fewer (O11 closed).
+
+**(d) Kernel maps (s4, s5).** The program cache takes a generated *prelude* (`numleanopencl_get_kernel_prelude`, the text in
+the key). The Lean side prints `KF1`/`KF2`/`KR1`, `KPARAMS`, `KLOAD` (`Data/Kernel/Map.lean`, `ComplexMap.lean`); real names:
+OpenCL's overloaded built-ins and `k_min`/`k_max` (NaN-propagating, `ROps.min`/`max`); complex: `c_add`, `c_mul`, `c_div`,
+`c_conj`, `c_make`, `c_abs` of `kcmap.cl`, the device scalars' formulas (not `ComplexKernelExpr.toCExpr`). Literals are
+exact hexadecimal constants of the host value. Kernels: `kmap`/`kzip` through `numleanopencl_ring_launch` (in place; `x` is
+copied when it is `y`), `kmax_stage1/2` the order-preserving tree of Phase 9 (a), `ksum_stage1/2` the tree of `tensorSum`.
+Logical bodies (Q1): NumLean's generic `ArrayType` kernels for map, zip, mapMax; mapSum an admissible value
+(`tensorMapSum_admissible`, `tensorCMapSum_admissible`). No lawful instance. `CLComplexKernelScalar K R` has `R` as an
+`outParam`: without it instance search had to solve `CL R = CLFloat64` and timed out for `Complex64`. Up to 16 parameters per
+kernel (`NUMLEANOPENCL_RING_MAX_EXTRA` 48). The audit covers `NumLeanOpenCL.Data.Kernel`.
+
+**(e) The `CLTensor` softmax family retired (s6, Q3).** Measured first (device µs, RTX 5070 Ti, `openclBenchmark --family`):
+`maxEntry` 16.3/23.9 against 16.5/24.1 (`10⁶`/`10⁷`), `logSumExp` 39.8/66.5 against 40.2/66.1, `softmax` 46.4/172.8 against
+52.4/212.2. The owner chose to retire all of it and record the softmax difference as a NumLean gap (NumLean's softmax
+computes `exp` once and makes three passes over memory). Kept: `Spec/OrderedTree`, `MaxFloat32`/`64` (the justification of
+`mapMax`) and `Spec/SumExp` (the order of the device `sumExpSub`). The tests became `DeviceMaxEntry`, `DeviceSoftMax`,
+`DeviceSoftMax64` (same data and tolerances; `softmax` 6 launches).
+
+**(f) Test tolerances of transcendental maps** are relative to the sum of the magnitudes of the terms, not to the result: a
+sum like `log √(v² + 1) + cos v` cancels, and two entries of `Float64` failed a result-relative 8-ulp bound on pocl.
+
+### Phase 10 closing summary (2026-11-19)
+
+NumLeanOpenCL builds against NumLean `132b211` (pinned by its hash) and implements its new interfaces: the batched,
+conjugating GEMM/GEMV with `beta = none` and the fresh-output products, and `TensorKernelOps`/`ComplexTensorKernelOps` as
+kernels printed from NumLean's kernel expressions, so that NumLean's own element-wise code, `maxEntry`, `logSumExp` and
+`softmax` run on the device as written. The workarounds for gaps NumLean closed are gone (O1, O2, O3, O9, O11, O12), and
+`NUMLEAN_GAPS.md` lists what remains, now including the passes of `softmax`. `lake test` passes on the RTX 5070 Ti and on the
+pocl CPU device (new groups: `KernelMap`; changed: `RingGemm`, `RingGemv`, `RingInstance`, `RingMatrix`, `EndToEndMatrix`,
+`Runtime`, `Audit`, the three `Device*` groups).

@@ -18,8 +18,9 @@ Contents: [Setup](#setup) · [Design rules](#design-rules-in-short) · [API](#ap
 - **OpenCL.** An OpenCL ICD with a device (`libOpenCL.so`) and the OpenCL headers (`CL/cl.h`). The native library
   `libNumLeanOpenCLNative` (`c/*.c`, built with `-O2 -ffp-contract=off`, linked with `-lOpenCL`) contains the runtime and
   the kernel sources, which are embedded at build time from `opencl/*.cl` (nothing is read from a path at run time).
-- **NumLean** is a git dependency pinned to the tag `v4.35.0` of `github.com/scilean/NumLean` (private; SSH access needed for
-  `lake update`). Lake builds it in `.lake/packages/NumLean`, including its native library `libNumLeanNative`. Bumping the pin is a
+- **NumLean** is a git dependency of `github.com/scilean/NumLean` (private; SSH access needed for `lake update`), pinned to a
+  tag that follows a Lean/Mathlib release or, between releases, to a full commit hash (now `132b211…`, plan note Phase 10).
+  Lake builds it in `.lake/packages/NumLean`, including its native library `libNumLeanNative`. Bumping the pin is a
   deliberate, separate change. Lean code here is compiled with `-mfma -ffp-contract=off`, as NumLean requires of downstream
   packages.
 - **Device selection.** The context, device and in-order queue are created on first use. The environment variable
@@ -39,7 +40,7 @@ Contents: [Setup](#setup) · [Design rules](#design-rules-in-short) · [API](#ap
 ```bash
 lake build                                  # the library
 lake test                                   # lists the OpenCL devices and runs all test groups
-NUMLEAN_TEST_ONLY=EndToEnd lake test        # one group (Runtime, CLBuffer, …, Scalar64, …, RingMatrix, OrderedTreeSpec, DeviceMaxEntry, DeviceSoftMax, EndToEnd, EndToEndMatrix, Profiling, Audit)
+NUMLEAN_TEST_ONLY=EndToEnd lake test        # one group (Runtime, CLBuffer, …, Scalar64, …, RingMatrix, OrderedTreeSpec, KernelMap, DeviceMaxEntry, DeviceSoftMax, EndToEnd, EndToEndMatrix, Profiling, Audit)
 NUMLEAN_OPENCL_DEVICE=0 lake test           # a device by index (see OpenCL.deviceNames)
 lake exe powerIteration [n [iterations [interval]]]   # defaults 1024 200 20
 lake exe openclBenchmark [--quick]          # the benchmark; --quick runs the smallest sizes (about 2 s)
@@ -109,21 +110,17 @@ All names are in namespace `NumLean` (the runtime in `NumLean.OpenCL`).
   `inner (CL Float32) x y`, `RNorm.rnorm x`, `Tensor.matVecMul A x`, `Tensor.vecMatMul x A`, `Tensor.matMul A B`,
   `Tensor.gather x map`, `Tensor.scatterAdd`, `Tensor.View.scatterAdd`, slices `x[2:7]&`, `A[1:5, 2:7]&`, `A[:, 3]&`,
   `A[2, :]&` with `InjectiveView.set`/`fill`, `reshape`, `reindex`. The scalar `a` may be a host scalar or a pending one.
-- **The max and softmax family, as backend functions** (namespace `NumLean.CLTensor`, on `(CL Float32)^[n + 1]` and
-  `(CL Float64)^[n + 1]`; the per-type definitions and host-image theorems are `CLTensor.F32.*` / `CLTensor.F64.*`, picked by
-  the class `CLRealTensorOps`), a constant number of kernels with 0 syncs, 0 bytes up and 0 bytes down:
-  - `CLTensor.maxEntry x : CL Float32` (2 launches, 2 allocations): **equal to `Tensor.maxEntry x` bit for bit**, NaN payloads
-    and signed zeros included (`maxEntry_eq`, `Spec.tensorMax_eq_maxEntry_cl`: the order-preserving tree equals the sequential fold). The kernel picks the
-    number of work-groups from the length (more for longer vectors, about 800 GB/s at 10⁸ elements on an RTX 5070 Ti), every
-    choice being the same tree up to associativity (`Spec.maxTreeAt_eq_maxTree`), so the bits do not change.
-  - `CLTensor.sumExpSub x m` (`Σ exp (x[i] - m)`, `m` host or pending; 2 launches, 2 allocations),
-    `CLTensor.logSumExp x` (`m + log (sumExpSub x m)`, `m = maxEntry x`; 6 launches, 4 allocations) and `CLTensor.softmax x`
-    (`exp (x[i] - m) / s`; 5 launches, 4 allocations for an exclusive `x`, 5 for a shared one): a tree sum and the device
-    `exp`/`log`/`/`, so they agree with NumLean's `Rounding.*` only within the documented bounds (host-image theorems
-    `toHost_sumExpSub`, `toHost_logSumExp`, `toHost_softmax`; tolerance tests).
-  - **Routing.** Until NumLean has the `tensorMax` / op-code `map` hook (`NUMLEAN_GAPS.md`, "A vectorized element-wise `map`
-    hook"), NumLean's generic `Tensor.maxEntry`, `Tensor.logSumExp` and `Tensor.softmax` stay per-element paths on the
-    device. GPU code calls the `CLTensor.*` versions.
+- **Element-wise maps and map-reductions as kernels** (NumLean's `TensorKernelOps` / `ComplexTensorKernelOps`,
+  `NumLeanOpenCL/Data/Kernel/`): `x.map f`, `Tensor.zipWith f x y`, `x.mapMax f`, `x.mapSum f` on `(CL Float32)^[n]`,
+  `(CL Float64)^[n]`, and `x.cmap`, `czipWith`, `cmapMax`, `cmapSum` on `(CL Complex32)^[n]`, `(CL Complex64)^[n]`. NumLean's
+  `compile_kernel` turns `f` into a `KernelExpr`; this backend prints it as OpenCL C (`opencl/kmap.cl`, `kcmap.cl`) and
+  compiles each printed kernel once per process: a map or zip is **1 launch** (in place when the input is exclusive), a
+  reduction **2 launches and 2 allocations**, 0 syncs. Captured scalars are kernel parameters (host by value, pending read on
+  the device). `+ - * /` maps match the host bit for bit; `exp`, `sin`, `log`, … are the device's (within a few ulps).
+  `mapMax` is the order-preserving max tree, **equal to the host's left fold bit for bit** (NaN payloads and signed zeros
+  included, `Spec.maxTreeAt_eq_foldl`); `mapSum` is the sum tree of `tensorSum` (an admissible value, within NumLean's
+  rounding bounds). NumLean's own `Tensor.maxEntry` (2 launches), `sumExpSub` (2), `logSumExp` (6) and `softmax` (6)
+  are built on these and so run on the device as they are.
 
 - **Device-resident lookup maps** (`NumLeanOpenCL/Data/CLTensor/Lookup.lean`): `CLLookupMap.ofHost map` uploads a
   NumLean `LookupMap m n` once (with its CSR by destination); `CLTensor.gather x dmap` (= `Tensor.gather x map`, 1 launch,
@@ -173,7 +170,11 @@ original is unchanged), `n > 0`; all have 0 syncs, 0 bytes down and 0 scalar tra
 | `RNorm.rnorm x` | 3 | 2 | `sqrt` of the pending dot, in place |
 | `(inner x y) • z + w` / `Axpy.axpy (inner x y) x y` | 4 / 3 | 2 / 2 | the scalar never reaches the host |
 | `(RNorm.rnorm x)⁻¹ • x` | 5 | 2 | normalization on the device |
-| `Tensor.matVecMul`, `vecMatMul`, `matMul` | 2 | 1 | the zero-filled output of NumLean's definition (`fill`) plus the GEMV/GEMM kernel; a wide GEMV (fewer than 512 rows of at least 4096 columns) splits rows over work-groups: 3 launches, 2 allocations; a GEMM with a small output (fewer than 64 tiles of 16×16) and a long inner dimension splits `k` (split-K): 3 launches, 2 allocations |
+| `Tensor.matVecMul`, `vecMatMul`, `matMul` | 1 | 1 | a fresh output (`tensorGemvNew`/`tensorGemmNew`, not filled) and the GEMV/GEMM kernel; a wide GEMV (fewer than 512 rows of at least 4096 columns) splits rows over work-groups: 2 launches, 2 allocations; a GEMM with a small output (fewer than 64 tiles of 16×16) and a long inner dimension splits `k` (split-K): 2 launches, 2 allocations |
+| `TensorRingOps.tensorGemm` with a batch | 1 | 0 | the batch is grid dimension 2 when it merges to one axis; otherwise one launch per batch index (host loop, no sync). `conjA`/`conjB` and `beta = none` are build options of the kernel |
+| `x.map f`, `Tensor.zipWith f x y` (and `cmap`, `czipWith`) | 1 | 0 | one kernel printed from `f`'s `KernelExpr` |
+| `x.mapMax f`, `x.mapSum f` (and `cmapMax`, `cmapSum`) | 2 | 2 | the partials and the pending result |
+| `Tensor.maxEntry`, `sumExpSub` / `logSumExp` / `softmax` | 2 / 2 / 6 / 6 | 2 / 2 / 4 / 4 | NumLean's definitions on the kernel maps |
 | `Tensor.gather x map` | 1 | 2 | the table is uploaded per call: `8m` bytes up |
 | `Tensor.scatterAdd`, injective destination | 1 | 0 | |
 | `Tensor.scatterAdd`, non-injective destination (row sums, all into one) | 1 | 3 | host-built CSR, `8·(2·ndest + 1 + N)` bytes up; no atomics |
@@ -194,11 +195,11 @@ command and often one allocation per element:
 | `Tensor.ofFn`, `ofFn` | 1 allocation plus one staged write (host scalar) or device copy (pending scalar) per element | build the host tensor, `Tensor.ofHost` it |
 | `View.extract` (NumLean's own path, not `TensorType`) | contiguous: 2 launches, 2 allocations; `k` elements otherwise: 0 launches, `1 + k` allocations | `InjectiveView.set`/`fill`, `copySlice` |
 | `x[i]` / `x.set i v` in a loop, and nested `x[i]` (4 allocations per row, 2 per pair) | 1 allocation (`set` on an exclusive tensor: 0) and one command per access | slices and the kernels above |
-| `Fin.foldl`/`ofFn` over `x[i]`: `Tensor.maxEntry`, `Tensor.logSumExp`, `softmax` | `O(n)` launches (999, 4001, 6999 launches on 1000 elements) | `CLTensor.maxEntry`, `CLTensor.logSumExp`, `CLTensor.softmax` (2, 6, 5 launches); NumLean's generic ones cannot route to them until the hook of `NUMLEAN_GAPS.md`, "A vectorized element-wise `map` hook", exists |
+| `Fin.foldl` over `x[i]`, `Tensor.ofFn fun i => f x[i]` | `O(n)` launches | `x.map f`, `x.mapSum f`, `x.mapMax f` (one or two kernels) |
 | `OpenCLType.toHost x[i]` per element | 1 allocation and **1 sync** each | one `Tensor.toHost` |
 | `toArray` | one bulk download, 1 sync | only at the end of a computation |
 
-There is no tensor-level element-wise `map`/`exp`/`abs` kernel yet; see `NUMLEAN_GAPS.md`.
+Element-wise code is `x.map f` (and the other kernel maps above), not `Tensor.ofFn fun i => f x[i]`.
 
 ## The sync model
 
@@ -283,7 +284,8 @@ converges to the known eigenvalue and agrees with the same iteration on `Float32
 ## Benchmarks
 
 `lake exe openclBenchmark [--quick]` (`Benchmarks/OpenCLBenchmark.lean`) times `Axpy.axpy`, `inner`, `Tensor.matVecMul`,
-`Tensor.matMul`, `CLTensor.maxEntry`, `CLTensor.logSumExp` and `CLTensor.softmax` on `(CL Float32)^[…]` against NumLean's `Float32^[…]` (single-threaded Lean code on the host). GPU wall
+`Tensor.matMul`, `Tensor.maxEntry`, `Tensor.logSumExp` and `Tensor.softmax` on `(CL Float32)^[…]` against NumLean's `Float32^[…]`
+(single-threaded Lean code on the host); `--family` runs only the last three. GPU wall
 time includes a final readback; device time comes from the profiling events. One full run on an Intel Core i7-1280P with
 an Intel Iris Xe GPU (OpenCL 3.0 NEO), 2026-10-23, speedup = CPU / GPU wall:
 
@@ -293,9 +295,9 @@ an Intel Iris Xe GPU (OpenCL 3.0 NEO), 2026-10-23, speedup = CPU / GPU wall:
 | dot `n = 10⁶` / `10⁷` | 6× / 9× |
 | gemv `1000²` / `3162²` | 7× / 19× |
 | gemm `256³` / `1024³` / `2048³` | 76× / 439× / 420× |
-| `CLTensor.maxEntry` `n = 10⁶` / `10⁷` | 25× / 15× |
-| `CLTensor.logSumExp` `n = 10⁶` / `10⁷` | 15× / 40× |
-| `CLTensor.softmax` `n = 10⁶` / `10⁷` | 45× / 46× |
+| `CLTensor.maxEntry` `n = 10⁶` / `10⁷` (retired in Phase 10) | 25× / 15× |
+| `CLTensor.logSumExp` `n = 10⁶` / `10⁷` (retired) | 15× / 40× |
+| `CLTensor.softmax` `n = 10⁶` / `10⁷` (retired) | 45× / 46× |
 | axpy, dot, gemv at `n = 4096` | 0.13×, 0.02×, 0.02× (launch and readback bound; the GPU loses) |
 
 The max tree reads at 9 GB/s at `n = 10⁷` (device time) against 48 GB/s for `tensorSum`: its contiguous chunk per lane is not
@@ -312,11 +314,16 @@ GEMM sustains about 150 GFLOP/s on the device (tile 16, no register blocking) ag
 | dot `n = 4096` / `10⁶` / `10⁷` | 171 / 8, 360 / 11, 715 / 109 | 15 / 7, 24 / 17, 222 / 165 | 0.09× / 15× / 17× |
 | gemv `1000²` / `3162²` | 85 / 23, 607 / 62 | 24 / 17, 89 / 25 | 14× / 40× |
 | gemm `1024³` / `2048³` (device GFLOP/s) | 2486, 1623 | 9285, 11578 | 10600× / 19500× |
-| `CLTensor.logSumExp` `n = 10⁶` / `10⁷` | 772 / 26, 1497 / 77 | 53 / 32, 135 / 75 | 84× / 324× |
-| `CLTensor.softmax` `n = 10⁶` / `10⁷` | 935 / 87, 3226 / 722 | 49 / 29, 404 / 178 | 141× / 168× |
+| `CLTensor.logSumExp` `n = 10⁶` / `10⁷` (retired in Phase 10) | 772 / 26, 1497 / 77 | 53 / 32, 135 / 75 | 84× / 324× |
+| `CLTensor.softmax` `n = 10⁶` / `10⁷` (retired) | 935 / 87, 3226 / 722 | 49 / 29, 404 / 178 | 141× / 168× |
 | axpy / dot f64 `n = 10⁷` | — | 783 / 431, 321 / 261 | 7× / 14× |
 | gemv wide `1×10⁷` / `64×10⁶` (rows split over work-groups) | device ≈ 2000 / ≈ 3700 (one work-group per row) | 129 / 122, 597 / 534 | 29× / 40× |
 | gemv f64 `3162²`, gemm f64 `1024³` | — | 228 / 168, 204 GFLOP/s (fp64 rate) | 20×, 470× |
+
+**Phase 10** (2026-11-19, same machine, load about 2.5 from another user's process on another core; device µs, median):
+the backend's `CLTensor` family against NumLean's own functions on the kernel maps, before the former was retired —
+`maxEntry` `10⁶` / `10⁷`: 16.3 / 23.9 against 16.5 / 24.1; `logSumExp`: 39.8 / 66.5 against 40.2 / 66.1; `softmax`: 46.4 /
+172.8 against 52.4 / 212.2 (NumLean's algorithm makes three passes over memory, `NUMLEAN_GAPS.md`).
 
 The changes behind these: the layout index split without run-time-indexed private arrays (NVIDIA spilled them to local
 memory), a register-blocked GEMM, a device-buffer pool (a fresh buffer costs 90–240 µs at first use on this driver) and
@@ -337,13 +344,15 @@ short measurements) are in the plan note, "Settled in Phase 6" (e) and (f).
   `tensorGemv` and `tensorGemm` satisfy `LawfulRoundingTensorRingOps`/`LawfulRoundingComplexTensorRingOps` (bounds valid for
   every summation order), and nothing more is provable about their values. The current kernels add GEMM terms and short
   GEMV rows in NumLean's order (bit for bit on the test devices), sums, dots and long rows in other fixed orders (within the
-  bounds). There is no exact `LawfulTensorRingOps` instance (float sums are not the exact ones). `CLTensor.maxEntry` is
-  still exactly `Tensor.maxEntry` (an order-preserving tree).
-- **Scalar types.** `Float32`, `Complex32`, `Float64` and `Complex64` (the last two need `cl_khr_fp64`). The `CLTensor.*` max and
-  softmax family is `Float32` only (a `Float64` version needs the binary64 version of `Spec/MaxFloat32.lean`). Data-movement
-  kernels work for any `ByteRepr` element.
-- **One device, one queue.** No streams, no multiple devices, no compiling of Lean lambdas to kernels (element-wise
-  `map` over a tensor is a per-element path).
+  bounds). There is no exact `LawfulTensorRingOps` instance (float sums are not the exact ones). The kernel map `mapMax`
+  (and so `Tensor.maxEntry`) is still exactly the host's left fold (an order-preserving tree).
+- **Kernel maps are not lawful.** There is no `LawfulTensorKernelOps` / `LawfulComplexTensorKernelOps` instance: the
+  device's `exp`, `sin`, `log`, … are not the host's (plan note, Phase 10 Q1). The logical bodies of `map`, `zip` and
+  `mapMax` are NumLean's generic kernels (under the float-semantics assumption above), `mapSum` an admissible value.
+- **Scalar types.** `Float32`, `Complex32`, `Float64` and `Complex64` (the last two need `cl_khr_fp64`), for the algebra and
+  the kernel maps alike. Data-movement kernels work for any `ByteRepr` element.
+- **One device, one queue.** No streams, no multiple devices. Lean lambdas become kernels only through NumLean's
+  `compile_kernel` (the operations of `KernelExpr`: no element index, array reads or branches in a map).
 - **Scatter-add** takes affine layouts (NumLean's `TensorScatterAddOps`), not a `LookupMap`.
 
 ## Where to read more
@@ -351,6 +360,6 @@ short measurements) are in the plan note, "Settled in Phase 6" (e) and (f).
 - `ai/notes/opencl_backend_plan.md`: the brief, the design rules, and per phase the "Settled" decisions, the exact counts
   and the closing summaries. Phase 6: (a) end-to-end vector algebra, (b) matrices, gather, scatter-add and slices,
   (c) the power-iteration example, (d) queue profiling, (e)–(f) benchmark method and results, (g) the audit.
-- `NUMLEAN_GAPS.md`: everything NumLean lacked or made awkward, each with a suggested API (a vectorized element-wise `map`
-  hook, device-scalar-friendly binders, the zero-filled output of `matVecMul`/`matMul`, `View.extract`, ...).
+- `NUMLEAN_GAPS.md`: what NumLean still lacks or makes awkward, each with a suggested API (the passes of `softmax`,
+  device-scalar-friendly binders, `View.extract`, a device-resident `LookupMap`, ...), and the gaps NumLean has closed.
 - `Tests/OpenCLTests/`: one module per area, each documenting what it asserts; `Examples/`, `Benchmarks/`.

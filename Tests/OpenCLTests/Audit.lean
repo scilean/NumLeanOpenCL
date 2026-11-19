@@ -2,7 +2,7 @@ import Lean
 import NumLeanOpenCL
 
 /-!
-# Audit of `NumLeanOpenCL.Data.CLBuffer.*`, `NumLeanOpenCL.Data.Scalar.*`, `NumLeanOpenCL.Data.Tensor.*`, `NumLeanOpenCL.Data.Ring.*`, `NumLeanOpenCL.Data.CLTensor.*` and `NumLeanOpenCL.Spec.*` (checked at build time)
+# Audit of `NumLeanOpenCL.Data.CLBuffer.*`, `NumLeanOpenCL.Data.Scalar.*`, `NumLeanOpenCL.Data.Tensor.*`, `NumLeanOpenCL.Data.Ring.*`, `NumLeanOpenCL.Data.CLTensor.*`, `NumLeanOpenCL.Data.Kernel.*` and `NumLeanOpenCL.Spec.*` (checked at build time)
 
 `run_cmd` below fails the build unless, for every constant of those modules:
 
@@ -158,8 +158,8 @@ run_cmd audit ringTarget
 
 run_cmd audit specTarget
 
-/-- Backend tensor functions (`CLTensor.maxEntry`, …): as `ringTarget`, the runnable definitions are
-`@[implemented_by]` bodies that call the externs. -/
+/-- Backend tensor functions (the device lookup maps `CLTensor.gather`, `scatterAdd`): as `ringTarget`, the runnable
+definitions are `@[implemented_by]` bodies that call the externs. -/
 def clTensorTarget : Target :=
   { modPrefix := `NumLeanOpenCL.Data.CLTensor,
     structs := [`NumLean.CLBuffer, `NumLean.CLFloat32, `NumLean.CLComplex32, `NumLean.CLFloat64, `NumLean.CLComplex64,
@@ -167,6 +167,16 @@ def clTensorTarget : Target :=
     minConstants := 5 }
 
 run_cmd audit clTensorTarget
+
+/-- The kernel maps (`NumLeanOpenCL/Data/Kernel/`): as `ringTarget`: the logical bodies are NumLean's generic kernels
+or admissible values, the runnable definitions `@[implemented_by]` bodies that call the externs, and the printers
+(`prelude`, `cexprC`, …) are plain string functions that do not use the model. -/
+def kernelTarget : Target :=
+  { modPrefix := `NumLeanOpenCL.Data.Kernel,
+    structs := [`NumLean.CLBuffer, `NumLean.CLFloat32, `NumLean.CLComplex32, `NumLean.CLFloat64, `NumLean.CLComplex64],
+    strict := false, minConstants := 20 }
+
+run_cmd audit kernelTarget
 
 /-- Runtime foundations only: externs and structures of the runtime, no model structures. -/
 def runtimeTarget : Target :=
