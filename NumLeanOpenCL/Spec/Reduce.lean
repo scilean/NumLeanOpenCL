@@ -8,8 +8,8 @@ public import NumLean
 `treeReduce` is the order in which the OpenCL reduction kernels currently add (`tensorSum`, `tensorDot` and
 the unsplit row dots of `tensorGemv`); the tests compare the kernels against it. It is no longer their
 logical body: that is an admissible value (`Data/Ring/Admissible.lean`), so the kernels may change order. It may
-reassociate and permute, but its constants are literals (`reduceLog2Lanes`, `reduceLog2Groups`),
-never queried from the device. A device with smaller work-groups emulates the lanes by loops in the
+reassociate and permute, but its constants are literals (`reduceLog2Lanes`, and the group count
+`reduceLog2GroupsFor N`, a function of the length only), never queried from the device. A device with smaller work-groups emulates the lanes by loops in the
 same order.
 
 With `L = 2^lgL` lanes per group, `G = 2^lgG` groups and `P = L * G` lanes in all, for `N` terms:
@@ -78,12 +78,26 @@ def treeReduce (lgL lgG N : Nat) (f : Fin N → K) : K :=
 /-- `log₂` of the lanes per work-group of the reduction kernels: 256 lanes. -/
 def reduceLog2Lanes : Nat := 8
 
-/-- `log₂` of the work-groups of the reduction kernels: 64 groups. -/
+/-- `log₂` of the fewest work-groups of the sum tree: 64 groups. -/
 def reduceLog2Groups : Nat := 6
 
-/-- The reduction tree of `tensorSum`, `tensorDot` and the row dots of `tensorGemv`. -/
+/-- `log₂` of the most work-groups of the sum tree: 1024 (the local buffer of stage 2). -/
+def reduceMaxLog2Groups : Nat := 10
+
+/-- The sum tree doubles its groups while a lane would add more than this many terms. -/
+def reduceLaneTerms : Nat := 32
+
+/-- `log₂` of the work-groups of the sum tree for `N` terms, a function of the length only (`c/numleanopencl_ring.c`,
+`numleanopencl_reduce_groups`): from `reduceLog2Groups`, one more for every doubling `2^lgG · 2^lgL · reduceLaneTerms < N`,
+at most `reduceMaxLog2Groups`. More groups keep the device's memory busy (plan note, Phase 11). -/
+def reduceLog2GroupsFor (N : Nat) : Nat :=
+  reduceLog2Groups + ((List.range (reduceMaxLog2Groups - reduceLog2Groups)).filter fun k =>
+    2 ^ (reduceLog2Groups + k) * 2 ^ reduceLog2Lanes * reduceLaneTerms < N).length
+
+/-- The reduction tree of `tensorSum`, `tensorDot` and the long-row dots of `tensorGemv`: `2^reduceLog2Lanes` lanes per
+group, `2^(reduceLog2GroupsFor N)` groups. -/
 def treeSum (N : Nat) (f : Fin N → K) : K :=
-  treeReduce reduceLog2Lanes reduceLog2Groups N f
+  treeReduce reduceLog2Lanes (reduceLog2GroupsFor N) N f
 
 end Tree
 
@@ -120,7 +134,7 @@ theorem groupSum_def [Zero K] (lgL lgG N : Nat) (f : Fin N → K) (g : Fin (2 ^ 
       halvingTree lgL fun l => laneSum (lanes lgL lgG) N (g.1 * 2 ^ lgL + l.1) f := rfl
 
 theorem treeSum_def [Zero K] (N : Nat) (f : Fin N → K) :
-    treeSum N f = treeReduce reduceLog2Lanes reduceLog2Groups N f := rfl
+    treeSum N f = treeReduce reduceLog2Lanes (reduceLog2GroupsFor N) N f := rfl
 
 theorem fold_eq_foldl [Zero K] {N : Nat} (f : Fin N → K) :
     ∀ (m : Nat) (hm : m ≤ N) (g : (k : Nat) → k < m → K → K),

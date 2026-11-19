@@ -298,7 +298,18 @@ LEAN_EXPORT lean_obj_res numleanopencl_ring_mul(b_lean_obj_arg n, b_lean_obj_arg
 // ---------------------------------------------------------------------------------------------
 
 #define REDUCE_LANES ((size_t)1 << NUMLEANOPENCL_REDUCE_LOG2_LANES)
-#define REDUCE_GROUPS ((size_t)1 << NUMLEANOPENCL_REDUCE_LOG2_GROUPS)
+
+// The groups of the sum tree for `total` terms, a function of the length only (`Spec.reduceLog2GroupsFor`): from
+// 2^NUMLEANOPENCL_REDUCE_LOG2_GROUPS, doubled while a lane would add more than NUMLEANOPENCL_REDUCE_LANE_TERMS terms, at
+// most 2^NUMLEANOPENCL_REDUCE_MAX_LOG2_GROUPS (the local buffer of stage 2). Few groups leave a device memory-latency
+// bound: 64 groups read 10^8 Float32 at about 200 GB/s, 1024 at the copy bandwidth (RTX 5070 Ti, plan note Phase 11).
+size_t numleanopencl_reduce_groups(size_t total) {
+    size_t g = (size_t)1 << NUMLEANOPENCL_REDUCE_LOG2_GROUPS;
+    while (g < ((size_t)1 << NUMLEANOPENCL_REDUCE_MAX_LOG2_GROUPS) &&
+           g * REDUCE_LANES * NUMLEANOPENCL_REDUCE_LANE_TERMS < total)
+        g *= 2;
+    return g;
+}
 
 // See `c/numleanopencl.h`.
 cl_int numleanopencl_reduce_pack(const numleanopencl_layout* L, size_t l, size_t eb, cl_mem src, cl_mem* out, char* err,
@@ -388,7 +399,9 @@ static lean_obj_res reduce_run(uint32_t kind, b_lean_obj_arg n, size_t nl, b_lea
             L.ext[0] = L.total;
         }
     }
-    if (e == CL_SUCCESS) partials = numleanopencl_alloc(REDUCE_GROUPS * eb, CL_MEM_READ_WRITE, NULL, &e);
+    size_t groups = numleanopencl_reduce_groups(L.total);
+    cl_ulong ngroups = (cl_ulong)groups;
+    if (e == CL_SUCCESS) partials = numleanopencl_alloc(groups * eb, CL_MEM_READ_WRITE, NULL, &e);
     if (e == CL_SUCCESS) out = numleanopencl_alloc(eb, CL_MEM_READ_WRITE, NULL, &e);
     if (e == CL_SUCCESS) {
         // Stage 1: `(x, xoff, [y, yoff,] total, rank, ext, xstr, [ystr,] partials)`, `G` work-groups.
@@ -412,14 +425,14 @@ static lean_obj_res reduce_run(uint32_t kind, b_lean_obj_arg n, size_t nl, b_lea
         args[na++] = (numleanopencl_arg){sizeof ext, &ext};
         for (size_t l = 0; l < nl; l++) args[na++] = (numleanopencl_arg){sizeof str[l], &str[l]};
         args[na++] = (numleanopencl_arg){sizeof partials, &partials};
-        size_t local1 = numleanopencl_local_size(k1, REDUCE_LANES), global1 = REDUCE_GROUPS * local1;
+        size_t local1 = numleanopencl_local_size(k1, REDUCE_LANES), global1 = groups * local1;
         e = numleanopencl_launch(k1, na, args, 1, &global1, &local1);
         what = "reduce stage 1 kernel";
         if (e == CL_SUCCESS) {
-            // Stage 2: `(partials, out)`, one work-group.
-            numleanopencl_arg args2[2] = {{sizeof partials, &partials}, {sizeof out, &out}};
-            size_t local2 = numleanopencl_local_size(k2, REDUCE_GROUPS), global2 = local2;
-            e = numleanopencl_launch(k2, 2, args2, 1, &global2, &local2);
+            // Stage 2: `(partials, out, ngroups)`, one work-group.
+            numleanopencl_arg args2[3] = {{sizeof partials, &partials}, {sizeof out, &out}, {sizeof ngroups, &ngroups}};
+            size_t local2 = numleanopencl_local_size(k2, groups < REDUCE_LANES ? groups : REDUCE_LANES), global2 = local2;
+            e = numleanopencl_launch(k2, 3, args2, 1, &global2, &local2);
             what = "reduce stage 2 kernel";
         }
     }

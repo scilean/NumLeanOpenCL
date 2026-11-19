@@ -37,6 +37,9 @@
 #define SUM_LOG2_GROUPS 6
 #define SUM_LANES (1u << SUM_LOG2_LANES)
 #define SUM_GROUPS (1u << SUM_LOG2_GROUPS)
+// The most groups of the sum tree (`NUMLEANOPENCL_REDUCE_MAX_LOG2_GROUPS`): the group count is chosen from the length by
+// the host (`numleanopencl_reduce_groups`, `Spec.reduceLog2GroupsFor`), stage 1 reads it as `get_num_groups(0)`.
+#define MAX_SUM_GROUPS 1024u
 
 #ifndef T
 #error "kmap.cl: define T (the real scalar type)"
@@ -194,7 +197,7 @@ __kernel void ksum_stage1(__global const T* x, ulong xoff, ulong total, uint ran
     uint lid = (uint)get_local_id(0);
     uint lsz = (uint)get_local_size(0);
     ulong g = (ulong)get_group_id(0);
-    ulong stride = (ulong)SUM_LANES * (ulong)SUM_GROUPS;
+    ulong stride = (ulong)SUM_LANES * (ulong)get_num_groups(0);
     for (uint v = lid; v < SUM_LANES; v += lsz) {
         T acc = s_zero();
         if (rank <= 1) {
@@ -220,12 +223,12 @@ __kernel void ksum_stage1(__global const T* x, ulong xoff, ulong total, uint ran
 }
 
 // Stage 2 (`reduce_stage2`): the halving tree of the `G` group sums.
-__kernel void ksum_stage2(__global const T* partials, __global T* out) {
-    __local T buf[SUM_GROUPS];
+__kernel void ksum_stage2(__global const T* partials, __global T* out, ulong ngroups) {
+    __local T buf[MAX_SUM_GROUPS];
     uint lid = (uint)get_local_id(0);
     uint lsz = (uint)get_local_size(0);
-    for (uint v = lid; v < SUM_GROUPS; v += lsz) buf[v] = partials[v];
-    halving_tree(buf, SUM_GROUPS, lid, lsz);
+    for (uint v = lid; v < (uint)ngroups; v += lsz) buf[v] = partials[v];
+    halving_tree(buf, (uint)ngroups, lid, lsz);
     if (lid == 0) out[0] = buf[0];
 }
 #endif  // KF1

@@ -13,7 +13,6 @@
 #define KMAP_MAX_PARAMS 16
 #define KMAP_LANES ((size_t)1 << NUMLEANOPENCL_ROPS_LOG2_LANES)
 #define KMAP_SUM_LANES ((size_t)1 << NUMLEANOPENCL_REDUCE_LOG2_LANES)
-#define KMAP_SUM_GROUPS ((size_t)1 << NUMLEANOPENCL_REDUCE_LOG2_GROUPS)
 
 // The program options of a kernel map: real (`eb` 4: `Float32`, 8: `Float64`) or complex (`eb` 8: `Complex32`,
 // 16: `Complex64`); any other element size is an internal panic.
@@ -182,7 +181,7 @@ static size_t kmap_max_groups(size_t total) {
 }
 
 // The two-stage reductions `kmax_stage1/2` (`max = 1`, `G` from `kmap_max_groups`) and `ksum_stage1/2` (the sum
-// tree, `KMAP_SUM_GROUPS` groups) of `KF1` over the layout of the borrowed `xs`, as a pending device scalar (a
+// tree, `numleanopencl_reduce_groups` groups) of `KF1` over the layout of the borrowed `xs`, as a pending device scalar (a
 // one-element buffer object). No index: the host scalar `empty`. More than `MAX_RANK` axes after merging: `xs` is
 // packed into a contiguous temporary first. Then 2 launches and 2 allocations (the partials, released after the
 // enqueue, and the result), 0 syncs.
@@ -242,7 +241,7 @@ static lean_obj_res kmap_reduce(const char* fname, int max, int complex, b_lean_
         }
     }
     size_t lanes = max ? KMAP_LANES : KMAP_SUM_LANES;
-    size_t groups = max ? kmap_max_groups(L.total) : KMAP_SUM_GROUPS;
+    size_t groups = max ? kmap_max_groups(L.total) : numleanopencl_reduce_groups(L.total);
     cl_ulong ngroups = (cl_ulong)groups;
     if (e == CL_SUCCESS) partials = numleanopencl_alloc(groups * eb, CL_MEM_READ_WRITE, NULL, &e);
     if (e == CL_SUCCESS) out = numleanopencl_alloc(eb, CL_MEM_READ_WRITE, NULL, &e);
@@ -270,8 +269,8 @@ static lean_obj_res kmap_reduce(const char* fname, int max, int complex, b_lean_
         if (e == CL_SUCCESS) {
             // Stage 2: `(partials, out[, ngroups])`, one work-group.
             numleanopencl_arg args2[3] = {{sizeof partials, &partials}, {sizeof out, &out}, {sizeof ngroups, &ngroups}};
-            size_t local2 = numleanopencl_local_size(k2, max ? lanes : groups), global2 = local2;
-            e = numleanopencl_launch(k2, max ? 3 : 2, args2, 1, &global2, &local2);
+            size_t local2 = numleanopencl_local_size(k2, max ? lanes : (groups < lanes ? groups : lanes)), global2 = local2;
+            e = numleanopencl_launch(k2, 3, args2, 1, &global2, &local2);
             what = "stage 2 kernel";
         }
     }

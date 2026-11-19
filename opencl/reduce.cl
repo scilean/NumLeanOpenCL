@@ -29,6 +29,9 @@
 #define LOG2_GROUPS 6
 #define LANES (1u << LOG2_LANES)
 #define GROUPS (1u << LOG2_GROUPS)
+// The most groups of the sum tree (`NUMLEANOPENCL_REDUCE_MAX_LOG2_GROUPS`): the group count is chosen from the length by
+// the host (`numleanopencl_reduce_groups`, `Spec.reduceLog2GroupsFor`), stage 1 reads it as `get_num_groups(0)`.
+#define MAX_SUM_GROUPS 1024u
 
 #ifndef T
 #error "reduce.cl: define T (the scalar type)"
@@ -165,7 +168,7 @@ __kernel void reduce_sum_stage1(__global const T* x, ulong xoff, ulong total, ui
     uint lid = (uint)get_local_id(0);
     uint lsz = (uint)get_local_size(0);
     ulong g = (ulong)get_group_id(0);
-    ulong stride = (ulong)LANES * (ulong)GROUPS;
+    ulong stride = (ulong)LANES * (ulong)get_num_groups(0);
     for (uint v = lid; v < LANES; v += lsz) {
         T acc = s_zero();
         if (rank <= 1) {
@@ -194,7 +197,7 @@ __kernel void reduce_dot_stage1(__global const T* x, ulong xoff, __global const 
     uint lid = (uint)get_local_id(0);
     uint lsz = (uint)get_local_size(0);
     ulong g = (ulong)get_group_id(0);
-    ulong stride = (ulong)LANES * (ulong)GROUPS;
+    ulong stride = (ulong)LANES * (ulong)get_num_groups(0);
     for (uint v = lid; v < LANES; v += lsz) {
         T acc = s_zero();
         if (rank <= 1) {
@@ -219,11 +222,11 @@ __kernel void reduce_dot_stage1(__global const T* x, ulong xoff, __global const 
 }
 
 // Stage 2, one work-group: `out[0]` is the halving tree of the `G` group sums (`treeReduce`).
-__kernel void reduce_stage2(__global const T* partials, __global T* out) {
-    __local T buf[GROUPS];
+__kernel void reduce_stage2(__global const T* partials, __global T* out, ulong ngroups) {
+    __local T buf[MAX_SUM_GROUPS];
     uint lid = (uint)get_local_id(0);
     uint lsz = (uint)get_local_size(0);
-    for (uint v = lid; v < GROUPS; v += lsz) buf[v] = partials[v];
-    halving_tree(buf, GROUPS, lid, lsz);
+    for (uint v = lid; v < (uint)ngroups; v += lsz) buf[v] = partials[v];
+    halving_tree(buf, (uint)ngroups, lid, lsz);
     if (lid == 0) out[0] = buf[0];
 }

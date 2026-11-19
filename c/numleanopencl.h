@@ -362,6 +362,12 @@ cl_int numleanopencl_layout_swap(const numleanopencl_layout* L, size_t eb, cl_me
 // `NumLean.OpenCL.Spec.reduceLog2Lanes` / `reduceLog2Groups` and LOG2_LANES / LOG2_GROUPS in reduce.cl.
 #define NUMLEANOPENCL_REDUCE_LOG2_LANES 8
 #define NUMLEANOPENCL_REDUCE_LOG2_GROUPS 6
+// The sum tree's groups grow with the length (`numleanopencl_reduce_groups`): at most 2^10 (`MAX_SUM_GROUPS` of the
+// kernels), doubled while a lane has more than 32 terms. Must equal `Spec.reduceMaxLog2Groups`, `reduceLaneTerms`.
+#define NUMLEANOPENCL_REDUCE_MAX_LOG2_GROUPS 10
+#define NUMLEANOPENCL_REDUCE_LANE_TERMS 32
+// The groups of the sum tree for `total` terms (`c/numleanopencl_ring.c`; `NumLean.OpenCL.Spec.reduceLog2GroupsFor`).
+size_t numleanopencl_reduce_groups(size_t total);
 // The largest tile size of `opencl/gemm.cl` (`c/numleanopencl_gemm.c`): `TS×TS` work-groups, `TS` halved
 // until the device, the kernel and the test cap allow it. The result does not depend on `TS`.
 #define NUMLEANOPENCL_GEMM_TS 16
