@@ -114,10 +114,10 @@ instance instTensorTypeCLBuffer {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] {
   copyGather := CLScalar.copyGather
   toVector_copyGather := ArrayType.toVector_copyGather
   copySlice := CLScalar.copySlice
-  toVector_copySlice _ _ _ _ _ := Tensor.toVector_ofVector _
+  toVector_copySlice _ _ _ _ _ := Tensor.Lemmas.toVector_ofVector _
   copySliceSelf := CLScalar.copySliceSelf
-  toVector_copySliceSelf _ _ _ _ _ := Tensor.toVector_ofVector _
+  toVector_copySliceSelf _ _ _ _ _ := Tensor.Lemmas.toVector_ofVector _
   swapSliceSelf := CLScalar.swapSliceSelf
-  toVector_swapSliceSelf _ _ _ _ _ _ := Tensor.toVector_ofVector _
+  toVector_swapSliceSelf _ _ _ _ _ _ := Tensor.Lemmas.toVector_ofVector _
 
 end NumLean

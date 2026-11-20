@@ -63,8 +63,8 @@ abbrev rowMajorAt {r : Rank} (shape : Shape r) (n off : Nat) (h : off + shape.nu
 
 theorem injective_rowMajorAt {r : Rank} (shape : Shape r) (n off : Nat)
     (h : off + shape.numel ≤ n) : (rowMajorAt shape n off h).Injective :=
-  FinHTupleMap.injective_comp _ _ (FinHTupleMap.injective_contiguous1D _ _)
-    (FinHTupleMap.injective_rowMajorMap _)
+  FinHTupleMap.Lemmas.injective_comp _ _ (FinHTupleMap.Lemmas.injective_contiguous1D _ _)
+    (FinHTupleMap.Lemmas.injective_rowMajorMap _)
 
 /-- `i ↦ off + colMajor i`. -/
 abbrev colMajorAt {r : Rank} (shape : Shape r) (n off : Nat) (h : off + shape.numel ≤ n) :
@@ -72,8 +72,8 @@ abbrev colMajorAt {r : Rank} (shape : Shape r) (n off : Nat) (h : off + shape.nu
   (Layout.contiguous1D off h).comp (Layout.colMajor shape)
 theorem injective_colMajorAt {r : Rank} (shape : Shape r) (n off : Nat)
     (h : off + shape.numel ≤ n) : (colMajorAt shape n off h).Injective :=
-  FinHTupleMap.injective_comp _ _ (FinHTupleMap.injective_contiguous1D _ _)
-    (FinHTupleMap.bijective_colMajorMap _).1
+  FinHTupleMap.Lemmas.injective_comp _ _ (FinHTupleMap.Lemmas.injective_contiguous1D _ _)
+    (FinHTupleMap.Lemmas.bijective_colMajorMap _).1
 
 /-- The host reference: NumLean's `TensorType.copySlice` on `Buffer K`. -/
 def hostCopySlice {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] [HasDefaultFlatRepr K (Buffer K)]
@@ -161,10 +161,10 @@ def runAll {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] [HasDefaultFlatRepr K 
   let t := fun (s : String) => s!"{label} {s}"
   -- contiguous: 37 elements from offset 5 of 50 to offset 11 of 60
   runLayouts (t "contiguous") gen (Layout.contiguous1D (n := 50) (len := 37) 5 (by omega))
-    (Layout.contiguous1D (n := 60) 11 (by omega)) (FinHTupleMap.injective_contiguous1D _ _) 1
+    (Layout.contiguous1D (n := 60) 11 (by omega)) (FinHTupleMap.Lemmas.injective_contiguous1D _ _) 1
   -- strided: every third element from 2 into every second one from 1
   runLayouts (t "strided") gen (FinHTupleMap.strided1D (len := 20) (n := 70) 2 3 (by omega))
-    (FinHTupleMap.strided1D (n := 45) 1 2 (by omega)) (FinHTupleMap.injective_strided1D _ _ _) 1
+    (FinHTupleMap.strided1D (n := 45) 1 2 (by omega)) (FinHTupleMap.Lemmas.injective_strided1D _ _ _) 1
   -- rank-2 transposed source: a column-major 5×7 block read into a row-major one
   runLayouts (t "transposed") gen (colMajorAt h(5, 7) 40 3 (by decide))
     (rowMajorAt h(5, 7) 39 4 (by decide)) (injective_rowMajorAt _ _ _ _) 1
@@ -187,7 +187,7 @@ def runAll {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] [HasDefaultFlatRepr K 
   runLayouts (t "rank 0") gen (at0 7 4) (at0 9 2) (injective_rank0 _) 1
   -- empty shapes: no OpenCL call
   runLayouts (t "empty 1D") gen (Layout.contiguous1D (len := 0) (n := 5) 2 (by omega))
-    (Layout.contiguous1D (n := 3) 1 (by omega)) (FinHTupleMap.injective_contiguous1D _ _) 0
+    (Layout.contiguous1D (n := 3) 1 (by omega)) (FinHTupleMap.Lemmas.injective_contiguous1D _ _) 0
   runLayouts (t "empty 2D") gen (rowMajorAt h(3, 0) 4 1 (by decide))
     (colMajorAt h(3, 0) 2 0 (by decide)) (injective_colMajorAt _ _ _ _) 0
   -- rank 5, row-major on both sides: merges to one axis, one launch
@@ -280,19 +280,19 @@ def runSelfBoth {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] [HasDefaultFlatRe
 theorem injective_linearize_pair {p q p' q' : Rank} {src : Shape p} {dst : Shape q} {src' : Shape p'}
     {dst' : Shape q'} {f : FinHTupleMap src dst} {g : FinHTupleMap src' dst'} (hf : f.Injective)
     (hg : g.Injective) : (f.pair g).linearizeRowMajor.Injective :=
-  FinHTupleMap.injective_comp _ _ (FinHTupleMap.injective_rowMajorMap _)
-    (FinHTupleMap.injective_of_pair hf hg)
+  FinHTupleMap.Lemmas.injective_comp _ _ (FinHTupleMap.Lemmas.injective_rowMajorMap _)
+    (FinHTupleMap.Lemmas.injective_of_pair hf hg)
 
 /-- Two blocks `[a, a + len)` and `[b, b + len)` of one buffer are disjoint when `a + len ≤ b`. -/
 theorem disjoint_contiguous1D {len n : Nat} (a b : Nat) (ha : a + len ≤ n) (hb : b + len ≤ n)
     (hab : a + len ≤ b) :
     Disjoint (Layout.contiguous1D (len := len) a ha).range (Layout.contiguous1D (len := len) b hb).range := by
-  apply FinHTupleMap.disjoint_range_of_eval_ne
+  apply FinHTupleMap.Lemmas.disjoint_range_of_eval_ne
   rintro ⟨i, hi⟩ ⟨j, hj⟩
   cases i with | leaf i =>
   cases j with | leaf j =>
   simp at hi hj
-  simp [FinHTupleMap.eval_contiguous1D]
+  simp [FinHTupleMap.Lemmas.eval_contiguous1D]
   omega
 
 /-- A row of 6 broadcast over 4 rows, read from `[2, 8)`, against the row-major block `[10, 34)`. -/
@@ -300,15 +300,15 @@ theorem disjoint_broadcast :
     Disjoint
       ((Layout.contiguous1D (len := 6) (n := 40) 2 (by omega)).comp (FinHTupleMap.sndMap h(4) h(6))).range
       (rowMajorAt (h(4).prod h(6)) 40 10 (by decide)).range := by
-  apply FinHTupleMap.disjoint_range_of_eval_ne
+  apply FinHTupleMap.Lemmas.disjoint_range_of_eval_ne
   intro i j
   rcases i with ⟨i, hi⟩
   cases i with | prod il ir =>
   cases il with | leaf a =>
   cases ir with | leaf b =>
   simp at hi
-  simp [FinHTupleMap.eval_contiguous1D]
-  erw [FinHTupleMap.eval_contiguous1D]
+  simp [FinHTupleMap.Lemmas.eval_contiguous1D]
+  erw [FinHTupleMap.Lemmas.eval_contiguous1D]
   simp
   omega
 
@@ -319,42 +319,42 @@ def runSelfAll {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] [HasDefaultFlatRep
   runSelfBoth (n := n) (t "interleaved") gen
     ((FinHTupleMap.id h(37)).pair (FinHTupleMap.point h(2) h(0))).linearizeRowMajor
     ((FinHTupleMap.id h(37)).pair (FinHTupleMap.point h(2) h(1))).linearizeRowMajor
-    (injective_linearize_pair (FinHTupleMap.injective_id _) (FinHTupleMap.injective_point _ _))
-    (injective_linearize_pair (FinHTupleMap.injective_id _) (FinHTupleMap.injective_point _ _))
-    (FinHTupleMap.disjoint_range_linearize
-      (FinHTupleMap.disjoint_range_pair_right (FinHTupleMap.disjoint_range_point (by simp)))) 1
+    (injective_linearize_pair (FinHTupleMap.Lemmas.injective_id _) (FinHTupleMap.Lemmas.injective_point _ _))
+    (injective_linearize_pair (FinHTupleMap.Lemmas.injective_id _) (FinHTupleMap.Lemmas.injective_point _ _))
+    (FinHTupleMap.Lemmas.disjoint_range_linearize
+      (FinHTupleMap.Lemmas.disjoint_range_pair_right (FinHTupleMap.Lemmas.disjoint_range_point (by simp)))) 1
   -- the same with a column of an 8×3 matrix against another one (strides 3)
   runSelfBoth (n := n) (t "columns") gen
     ((FinHTupleMap.id h(8)).pair (FinHTupleMap.point h(3) h(0))).linearizeRowMajor
     ((FinHTupleMap.id h(8)).pair (FinHTupleMap.point h(3) h(2))).linearizeRowMajor
-    (injective_linearize_pair (FinHTupleMap.injective_id _) (FinHTupleMap.injective_point _ _))
-    (injective_linearize_pair (FinHTupleMap.injective_id _) (FinHTupleMap.injective_point _ _))
-    (FinHTupleMap.disjoint_range_linearize
-      (FinHTupleMap.disjoint_range_pair_right (FinHTupleMap.disjoint_range_point (by simp)))) 1
+    (injective_linearize_pair (FinHTupleMap.Lemmas.injective_id _) (FinHTupleMap.Lemmas.injective_point _ _))
+    (injective_linearize_pair (FinHTupleMap.Lemmas.injective_id _) (FinHTupleMap.Lemmas.injective_point _ _))
+    (FinHTupleMap.Lemmas.disjoint_range_linearize
+      (FinHTupleMap.Lemmas.disjoint_range_pair_right (FinHTupleMap.Lemmas.disjoint_range_point (by simp)))) 1
   -- two blocks of 10 elements of 30
   runSelfBoth (n := n) (t "blocks") gen
     (Layout.contiguous1D (len := 10) (n := 30) 2 (by omega))
     (Layout.contiguous1D (len := 10) (n := 30) 15 (by omega))
-    (FinHTupleMap.injective_contiguous1D _ _) (FinHTupleMap.injective_contiguous1D _ _)
+    (FinHTupleMap.Lemmas.injective_contiguous1D _ _) (FinHTupleMap.Lemmas.injective_contiguous1D _ _)
     (disjoint_contiguous1D 2 15 (by omega) (by omega) (by omega)) 1
   -- adjacent blocks: the first block ends where the second starts
   runSelfBoth (n := n) (t "adjacent blocks") gen
     (Layout.contiguous1D (len := 12) (n := 24) 0 (by omega))
     (Layout.contiguous1D (len := 12) (n := 24) 12 (by omega))
-    (FinHTupleMap.injective_contiguous1D _ _) (FinHTupleMap.injective_contiguous1D _ _)
+    (FinHTupleMap.Lemmas.injective_contiguous1D _ _) (FinHTupleMap.Lemmas.injective_contiguous1D _ _)
     (disjoint_contiguous1D 0 12 (by omega) (by omega) (by omega)) 1
   -- rank 2: rows 0 and 3 of a 4×6 matrix (`pair`, `point`)
   runSelfBoth (n := n) (t "rows") gen
     ((FinHTupleMap.point h(4) h(0)).pair (FinHTupleMap.id h(6))).linearizeRowMajor ((FinHTupleMap.point h(4) h(3)).pair (FinHTupleMap.id h(6))).linearizeRowMajor
-    (injective_linearize_pair (FinHTupleMap.injective_point _ _) (FinHTupleMap.injective_id _))
-    (injective_linearize_pair (FinHTupleMap.injective_point _ _) (FinHTupleMap.injective_id _))
-    (FinHTupleMap.disjoint_range_linearize
-      (FinHTupleMap.disjoint_range_pair_left (FinHTupleMap.disjoint_range_point (by simp)))) 1
+    (injective_linearize_pair (FinHTupleMap.Lemmas.injective_point _ _) (FinHTupleMap.Lemmas.injective_id _))
+    (injective_linearize_pair (FinHTupleMap.Lemmas.injective_point _ _) (FinHTupleMap.Lemmas.injective_id _))
+    (FinHTupleMap.Lemmas.disjoint_range_linearize
+      (FinHTupleMap.Lemmas.disjoint_range_pair_left (FinHTupleMap.Lemmas.disjoint_range_point (by simp)))) 1
   -- empty shape: no OpenCL call
   runSelfBoth (n := n) (t "empty") gen
     (Layout.contiguous1D (len := 0) (n := 5) 1 (by omega))
     (Layout.contiguous1D (len := 0) (n := 5) 3 (by omega))
-    (FinHTupleMap.injective_contiguous1D _ _) (FinHTupleMap.injective_contiguous1D _ _)
+    (FinHTupleMap.Lemmas.injective_contiguous1D _ _) (FinHTupleMap.Lemmas.injective_contiguous1D _ _)
     (disjoint_contiguous1D 1 3 (by omega) (by omega) (by omega)) 0
   -- `copySliceSelf` with a broadcast source (not injective): a row of 6 read from `[2, 8)` copied
   -- to every row of the block `[10, 34)`

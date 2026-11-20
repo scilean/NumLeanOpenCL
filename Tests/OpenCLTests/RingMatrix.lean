@@ -361,13 +361,13 @@ def gemmCase (ty : GTy K) (tag : String) {an bn cn : Nat} {ri rj rk : Rank} {is 
     let alphaBack ← scalarVal (K := K) al
     let betaBack ← scalarVal (K := K) be
     let expected := (viaGemm (Ks := Buffer K) false false alphaBack (some betaBack) AH amap.unitBatch BH bmap.unitBatch CH cmap.unitBatch
-      (FinHTupleMap.injective_unitBatch hc)).data
+      (FinHTupleMap.Lemmas.injective_unitBatch hc)).data
     let (res, d) ← exec mk (fun C => viaGemm (Ks := CLBuffer K) false false al (some be) AD amap.unitBatch BD bmap.unitBatch C cmap.unitBatch
-      (FinHTupleMap.injective_unitBatch hc))
+      (FinHTupleMap.Lemmas.injective_unitBatch hc))
     traffic s!"{label} {nm}" d
     report s!"{label} {nm}" (← compare ty.toTy s!"{label} {nm}" res.data.toBuffer expected)
   let f := fun (C : (CL K)^[cn]) => viaGemm (Ks := CLBuffer K) false false aP (some bH) AD amap.unitBatch BD bmap.unitBatch C
-    cmap.unitBatch (FinHTupleMap.injective_unitBatch hc)
+    cmap.unitBatch (FinHTupleMap.Lemmas.injective_unitBatch hc)
   det label mk f (tensorBits ty.toTy)
   if caps then
     withCaps label do
@@ -390,7 +390,7 @@ def gemmLarge (ty : GTy K) : IO Unit := do
   let al : CL K := OpenCLType.toDevice ty.alpha
   let be : CL K := OpenCLType.toDevice ty.beta
   let f := fun (C : (CL K)^[(N * N)]) => viaGemm (Ks := CLBuffer K) false false al (some be) AD amap.unitBatch BD amap.unitBatch C
-    amap.unitBatch (FinHTupleMap.injective_unitBatch hc)
+    amap.unitBatch (FinHTupleMap.Lemmas.injective_unitBatch hc)
   let (res, d) ← exec mk f
   traffic label d (some 1)
   let got := res.data.toBuffer.toArray
@@ -416,7 +416,7 @@ def syncScalOf (ty : Ty K) (useDot : Bool) : IO Unit := do
   let label := s!"{ty.label} tensorScal ({if useDot then "tensorDot x y" else "tensorSum x"}) z"
   let n := 4096
   let idm : Layout h(n) h(n) := Layout.id h(n)
-  have hid : idm.Injective := FinHTupleMap.injective_id _
+  have hid : idm.Injective := FinHTupleMap.Lemmas.injective_id _
   let xH := hostTensor ty.gen n 0
   let yH := hostTensor ty.gen n 777
   let zH := hostTensor ty.gen n 3000
@@ -479,7 +479,7 @@ def injFlatPair (g : Rng) (a : Ax) (as : List Ax) (b : Ax) (bs : List Ax) :
   | some ⟨f, hf⟩, some ⟨f', hf'⟩ =>
     if h : off + ((spc a as).prod (spc b bs)).numel ≤ nn then
       return some ⟨nn, flatten col off nn h (f.pair f'),
-        injective_flatten col off nn h (FinHTupleMap.injective_of_pair hf hf')⟩
+        injective_flatten col off nn h (FinHTupleMap.Lemmas.injective_of_pair hf hf')⟩
     else return none
   | _, _ => return none
 
@@ -525,9 +525,9 @@ def selfRand (g : Rng) (ty : Ty K) (tag : String) (rank eMin eMax : Nat) (bcast 
     let nn := off + Dp.numel + sl
     if hn : off + Dp.numel ≤ nn then
       let hdis : Disjoint (A.pair p0).range (B.pair p1).range :=
-        FinHTupleMap.disjoint_range_pair_right (FinHTupleMap.disjoint_range_point (by simp))
+        FinHTupleMap.Lemmas.disjoint_range_pair_right (FinHTupleMap.Lemmas.disjoint_range_point (by simp))
       axpySelfCase (KCL := KCL) ty t (flatten col off nn hn (A.pair p0)) (flatten col off nn hn (B.pair p1))
-        (injective_flatten col off nn hn (FinHTupleMap.injective_of_pair hB (FinHTupleMap.injective_point h(2) h(1))))
+        (injective_flatten col off nn hn (FinHTupleMap.Lemmas.injective_of_pair hB (FinHTupleMap.Lemmas.injective_point h(2) h(1))))
         (disjoint_flatten col off nn hn hdis) L
     else check false s!"{t}: size"
   else
@@ -535,9 +535,9 @@ def selfRand (g : Rng) (ty : Ty K) (tag : String) (rank eMin eMax : Nat) (bcast 
     let nn := off + Dp.numel + sl
     if hn : off + Dp.numel ≤ nn then
       let hdis : Disjoint (p0.pair A).range (p1.pair B).range :=
-        FinHTupleMap.disjoint_range_pair_left (FinHTupleMap.disjoint_range_point (by simp))
+        FinHTupleMap.Lemmas.disjoint_range_pair_left (FinHTupleMap.Lemmas.disjoint_range_point (by simp))
       axpySelfCase (KCL := KCL) ty t (flatten col off nn hn (p0.pair A)) (flatten col off nn hn (p1.pair B))
-        (injective_flatten col off nn hn (FinHTupleMap.injective_of_pair (FinHTupleMap.injective_point h(2) h(1)) hB))
+        (injective_flatten col off nn hn (FinHTupleMap.Lemmas.injective_of_pair (FinHTupleMap.Lemmas.injective_point h(2) h(1)) hB))
         (disjoint_flatten col off nn hn hdis) L
     else check false s!"{t}: size"
 
@@ -567,7 +567,7 @@ def matrixRand (g : Rng) (ty : GTy K) (tag : String) (rr rc eMin eMax cMin cMax 
 def sizesVec (ty : GTy K) : IO Unit := do
   for n in [0, 1, 31, 4096, 1000000] do
     let idn : Layout h(n) h(n) := Layout.id h(n)
-    have hid : idn.Injective := FinHTupleMap.injective_id _
+    have hid : idn.Injective := FinHTupleMap.Lemmas.injective_id _
     let L := if n == 0 then 0 else 1
     let t := s!"contiguous n={n}"
     scalCase (KCL := KCL) ty.toTy t idn hid L
@@ -580,7 +580,7 @@ def sizesVec (ty : GTy K) : IO Unit := do
     scatterCase (KCL := KCL) ty.toTy (t ++ " all into one") idn cst
     let lo : Layout h(n) h(2 * n) := Layout.contiguous1D (len := n) (n := 2 * n) 0 (by omega)
     let hi : Layout h(n) h(2 * n) := Layout.contiguous1D (len := n) (n := 2 * n) n (by omega)
-    axpySelfCase (KCL := KCL) ty.toTy (t ++ " halves of 2n") lo hi (FinHTupleMap.injective_contiguous1D _ _)
+    axpySelfCase (KCL := KCL) ty.toTy (t ++ " halves of 2n") lo hi (FinHTupleMap.Lemmas.injective_contiguous1D _ _)
       (disjoint_contiguous1D 0 n (by omega) (by omega) (by omega)) L
 
 /-- A row- or column-major `m × k` matrix layout. -/
@@ -598,7 +598,7 @@ def sizesMat (ty : GTy K) : IO Unit := do
     for col in [false, true] do
       let ⟨A, _⟩ := mat col m c
       gemvCase (KCL := KCL) ty s!"{m}x{c} {orient col}" A (Layout.id h(c)) (Layout.id h(m))
-        (FinHTupleMap.injective_id _)
+        (FinHTupleMap.Lemmas.injective_id _)
         (caps := (m, c) == (17, 33) || (m, c) == (31, 4096) || (m, c) == (1000, 1000)) (cm := col && m ≥ 64)
   for (m, c) in [(1, 1), (17, 33), (1000, 1000)] do
     for col in [false, true] do

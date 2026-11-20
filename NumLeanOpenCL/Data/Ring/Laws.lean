@@ -43,7 +43,7 @@ theorem map_vector_map {α β : Type} (φ : α → β) {n : Nat} {r : Rank} {sha
     (hfg : ∀ i x, φ (f i x) = g i (φ x)) :
     (Layout.map layout xs f).map φ = Layout.map layout (xs.map φ) g := by
   ext k hk
-  simp only [Vector.getElem_map, Layout.getElem_map _ _ _ hlayout]
+  simp only [Vector.getElem_map, Layout.Lemmas.getElem_map _ _ _ hlayout]
   split
   · exact hfg _ _
   · rfl
@@ -55,7 +55,7 @@ theorem map₂_vector_map {α β : Type} (φ : α → β) {n : Nat} {r : Rank} {
     (hfg : ∀ i x y, φ (f i x y) = g i (φ x) (φ y)) :
     (Layout.map₂ layout layout' xs f).map φ = Layout.map₂ layout layout' (xs.map φ) g := by
   ext k hk
-  simp only [Vector.getElem_map, Layout.getElem_map₂ _ _ _ _ hlayout h]
+  simp only [Vector.getElem_map, Layout.Lemmas.getElem_map₂ _ _ _ _ hlayout h]
   split
   · simp [hfg]
   · rfl
@@ -85,7 +85,7 @@ theorem map_tensorScatterAddAt {K K' : Type} [Add K] [Add K'] (φ : K → K')
   rw [map_foldl_scalar φ _ _ (fun acc i =>
     if (dstMap i.1 : Nat) = destination.1 then
       acc + getElem (src.map φ) (srcMap i.1 : Nat) (by
-        simpa using srcMap.eval_toScalar_lt_of_mem i.1 i.2)
+        simpa using FinHTupleMap.Lemmas.eval_toScalar_lt_of_mem srcMap i.1 i.2)
     else acc)]
   · simp
   · intro a i

@@ -244,20 +244,20 @@ def runType (ty : GTy K) : IO Unit := do
       (1000000, 1)] do
     let caps := (m, n) == (17, 33) || (m, n) == (31, 4096) || (m, n) == (1000, 1000)
     gemvCase (KCL := KCL) ty s!"{m}x{n} row-major" (rowMajorAt (h(m).prod h(n)) (m * n) 0 (by simp [HTuple.numel]))
-      (Layout.id h(n)) (Layout.id h(m)) (FinHTupleMap.injective_id _) 1 (caps := caps)
+      (Layout.id h(n)) (Layout.id h(m)) (FinHTupleMap.Lemmas.injective_id _) 1 (caps := caps)
   -- transposed (column-major) `A`
   -- (at least 64 rows: the column-major kernel `gemv_cm`; `4096x31` one slice, bit for bit; `1000x1000` and
   -- `4096x4096` several slices, checked by the rounding bound)
   for (m, n) in [(17, 33), (31, 4096), (4096, 31), (1000, 1000), (4096, 4096)] do
     gemvCase (KCL := KCL) ty s!"{m}x{n} transposed" (colMajorAt (h(m).prod h(n)) (m * n) 0 (by simp [HTuple.numel]))
-      (Layout.id h(n)) (Layout.id h(m)) (FinHTupleMap.injective_id _) 1 (cm := m ≥ 64)
+      (Layout.id h(n)) (Layout.id h(m)) (FinHTupleMap.Lemmas.injective_id _) 1 (cm := m ≥ 64)
   -- strided `x` and `y`
   gemvCase (KCL := KCL) ty "17x33 strided x, y" (rowMajorAt (h(17).prod h(33)) 600 7 (by decide))
     (FinHTupleMap.strided1D (len := 33) (n := 100) 1 3 (by omega))
-    (FinHTupleMap.strided1D (len := 17) (n := 40) 2 2 (by omega)) (FinHTupleMap.injective_strided1D _ _ _) 1
+    (FinHTupleMap.strided1D (len := 17) (n := 40) 2 2 (by omega)) (FinHTupleMap.Lemmas.injective_strided1D _ _ _) 1
   gemvCase (KCL := KCL) ty "31x4096 strided x, y" (colMajorAt (h(31).prod h(4096)) 126976 0 (by decide))
     (FinHTupleMap.strided1D (len := 4096) (n := 8200) 3 2 (by omega))
-    (FinHTupleMap.strided1D (len := 31) (n := 100) 1 3 (by omega)) (FinHTupleMap.injective_strided1D _ _ _) 1
+    (FinHTupleMap.strided1D (len := 31) (n := 100) 1 3 (by omega)) (FinHTupleMap.Lemmas.injective_strided1D _ _ _) 1
   -- rank-2 row and column shapes
   gemvCase (KCL := KCL) ty "rows (3,4) cols (5,6)" (rowMajorAt (h(3, 4).prod h(5, 6)) 400 3 (by decide))
     (rowMajorAt h(5, 6) 31 1 (by decide)) (colMajorAt h(3, 4) 12 0 (by decide)) (injective_colMajorAt _ _ _ _) 1
@@ -268,12 +268,12 @@ def runType (ty : GTy K) : IO Unit := do
     (Layout.id h(4)) (colMajorAt h(3, 2, 3, 2, 2) 72 0 (by decide)) (injective_colMajorAt _ _ _ _) 3
   -- rank-5 columns without merges: `A` and `x` packed first (2 allocations, 12 + 3 copy launches)
   gemvCase (KCL := KCL) ty "rank 5 columns" (colMajorAt (h(4).prod h(3, 2, 3, 2, 2)) 288 0 (by decide))
-    (colMajorAt h(3, 2, 3, 2, 2) 72 0 (by decide)) (Layout.id h(4)) (FinHTupleMap.injective_id _) 16 2
+    (colMajorAt h(3, 2, 3, 2, 2) 72 0 (by decide)) (Layout.id h(4)) (FinHTupleMap.Lemmas.injective_id _) 16 2
   -- no row: no OpenCL call; no column: `alpha * 0 + beta * y`
   gemvCase (KCL := KCL) ty "0x7" (rowMajorAt (h(0).prod h(7)) 3 0 (by decide)) (Layout.id h(7))
-    (Layout.id h(0)) (FinHTupleMap.injective_id _) 0
+    (Layout.id h(0)) (FinHTupleMap.Lemmas.injective_id _) 0
   gemvCase (KCL := KCL) ty "5x0" (rowMajorAt (h(5).prod h(0)) 3 0 (by decide)) (Layout.id h(0))
-    (Layout.id h(5)) (FinHTupleMap.injective_id _) 1
+    (Layout.id h(5)) (FinHTupleMap.Lemmas.injective_id _) 1
 
 end Cases
 

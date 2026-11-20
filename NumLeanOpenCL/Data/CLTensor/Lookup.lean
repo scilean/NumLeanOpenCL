@@ -2,7 +2,7 @@ module
 
 public import NumLeanOpenCL.Data.Ring.Basic
 public import NumLeanOpenCL.Data.CLBuffer.Gather
-public import NumLean.Tensor.Gather
+public import NumLean.Tensor.IndirectLemmas
 
 /-!
 # Device-resident lookup maps: `CLLookupMap`, `CLTensor.gather`, `CLTensor.scatterAdd`
@@ -104,7 +104,7 @@ theorem gather_def {m n : Nat} (x : (CL K)^[n]) (map : CLLookupMap m n) :
 
 @[simp] theorem getElem_gather {m n : Nat} (x : (CL K)^[n]) (map : CLLookupMap m n) (i : Fin m) :
     (gather x map)[i] = x[map.toHost.get i] :=
-  Tensor.getElem_gather x map.toHost i
+  Tensor.Lemmas.getElem_gather x map.toHost i
 
 /-- The logical value of `scatterAdd`: the ordered fold `dst[map i] := dst[map i] + src[i]`, `i = 0, …, m - 1`. -/
 @[expose] def scatterAddSpec [Add (CL K)] {m n : Nat} (dst : (CL K)^[n]) (map : CLLookupMap m n)

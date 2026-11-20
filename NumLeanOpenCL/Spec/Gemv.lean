@@ -92,6 +92,6 @@ theorem toVector_tensorGemv [Add K] [Zero K] [Mul K] [Star K] {an xn yn : Nat} {
     (ymap : Layout rows h(yn)) (hymap : ymap.Injective) :
     (tensorGemv conjA alpha beta A amap x xmap y ymap hymap).toVector =
       Layout.map ymap y.toVector fun i yi => gemvOut alpha beta (gemvRowDot conjA A amap x xmap i) yi :=
-  Tensor.toVector_ofVector _
+  Tensor.Lemmas.toVector_ofVector _
 
 end NumLean.OpenCL.Spec

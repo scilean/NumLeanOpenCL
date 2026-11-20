@@ -1,8 +1,8 @@
 module
 
 public import NumLeanOpenCL.Data.CLBuffer.Basic
-public import NumLean.Storage.BufferOps
-public import NumLean.Storage.BufferOpsLemmas
+public import NumLean.Storage.Buffer.Ops
+public import NumLean.Storage.Buffer.OpsLemmas
 
 /-!
 # `CLBuffer`: `push`, `pop` and `emptyWithCapacity`

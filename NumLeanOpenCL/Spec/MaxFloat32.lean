@@ -278,8 +278,8 @@ theorem foldl_entryAt_id (g : R → R → R) (z : R) {n : Nat} (x : Tensor R (Fi
         (fun acc j => g acc (entryAt x (Layout.id h(n)) j)) z =
       Fin.foldl n (fun acc k => g acc x[k]) z :=
   fin_foldl_cast g z (by simp) _ (fun k => x[k]) fun j =>
-    (atLayout_def x _ _).trans ((getElem_nat_congr x (layout_id_fromFin n j) _ (by simpa using j.2)).trans
-      (getElem_fin_eq_getElem_nat x (Fin.cast (by simp) j)).symm)
+    (Lemmas.atLayout_def x _ _).trans ((Lemmas.getElem_nat_congr x (Lemmas.layout_id_fromFin n j) _ (by simpa using j.2)).trans
+      (Lemmas.getElem_fin_eq_getElem_nat x (Fin.cast (by simp) j)).symm)
 
 /-- For a type whose `ROps.max` is associative with a two-sided identity `e`, the order-preserving
 tree of the max kernel over a vector is NumLean's sequential `Tensor.maxEntry`. -/
@@ -289,8 +289,7 @@ theorem tensorMaxWith_id_eq_maxEntry {e : R}
     (x : Tensor R (Fin (n + 1))) :
     tensorMaxWith ROps.max e x (Layout.id h(n + 1)) = Tensor.maxEntry x := by
   rw [tensorMaxWith_eq_foldl hassoc hleft hright, foldl_entryAt_id, Fin.foldl_succ, hleft,
-    Tensor.maxEntry_eq_foldl]
-  rfl
+    Tensor.Lemmas.maxEntry_eq_foldl]
 
 /-- **The max kernel's logical body is `Tensor.maxEntry`, bit for bit**, on host `Float32` vectors. -/
 theorem tensorMax_eq_maxEntry {n : Nat} (x : Float32^[n + 1]) :

@@ -54,13 +54,13 @@ def gemmCheck (ty : OpenCLTests.RingElementwise.Ty K) (label : String) (I Kn J :
   let runOnce : IO (Buffer K) := do
     let C : (CL K)^[I * J] ← inside Tensor.ofHost CH
     let r ← inside (fun C : (CL K)^[I * J] => CLScalar.tensorGemm false false one (some one) AD amap.unitBatch BD bmap.unitBatch C
-      cmap.unitBatch (FinHTupleMap.injective_unitBatch hc)) C
+      cmap.unitBatch (FinHTupleMap.Lemmas.injective_unitBatch hc)) C
     return r.data.toBuffer
   let got ← runOnce
   check (OpenCLTests.RingElementwise.allBits ty (← runOnce) == OpenCLTests.RingElementwise.allBits ty got)
     s!"{label}: repeated runs differ"
   let seq := (ArrayType.tensorGemm (Ks := Buffer K) false false ty.scalar (some ty.scalar) AH amap.unitBatch BH
-    bmap.unitBatch CH cmap.unitBatch (FinHTupleMap.injective_unitBatch hc)).data
+    bmap.unitBatch CH cmap.unitBatch (FinHTupleMap.Lemmas.injective_unitBatch hc)).data
   let g := got.toArray
   let q := seq.toArray
   let a := AH.data.toArray
@@ -92,7 +92,7 @@ def axpyCheck (ty : OpenCLTests.RingElementwise.Ty K) (label : String) (n : Nat)
   let x : (CL K)^[n] ← inside Tensor.ofHost xH
   let y : (CL K)^[n] ← inside Tensor.ofHost yH
   let idm := Layout.id h(n)
-  let hid : idm.Injective := FinHTupleMap.injective_id _
+  let hid : idm.Injective := FinHTupleMap.Lemmas.injective_id _
   let r ← inside (fun p : (CL K)^[n] × (CL K)^[n] =>
     CLScalar.tensorAxpy (OpenCLType.toDevice ty.scalar) p.1 idm p.2 idm hid) (x, y)
   let rH : Tensor K (Fin n) ← inside Tensor.toHost r

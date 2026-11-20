@@ -56,14 +56,14 @@ theorem tensorGemv_eq_of_lt {an xn yn : Nat} {ra rc : Rank} {rows : Shape ra} {c
     (ymap : Layout rows h(yn)) (hymap : ymap.Injective) (h : HTuple.numel cols < gemvTreeMinCols) :
     tensorGemv conjA alpha beta A amap x xmap y ymap hymap =
       ArrayType.tensorGemv conjA alpha beta A amap x xmap y ymap hymap := by
-  apply Tensor.toVector_injective
+  apply Tensor.Lemmas.toVector_injective
   rw [toVector_tensorGemv, ArrayType.toVector_tensorGemv]
   ext k hk
   unfold Vector.tensorGemv
-  rw [Layout.getElem_map _ _ _ hymap, Layout.getElem_map _ _ _ hymap]
+  rw [Layout.Lemmas.getElem_map _ _ _ hymap, Layout.Lemmas.getElem_map _ _ _ hymap]
   split
   · rw [gemvRowDot_eq_fold_of_lt A amap conjA x xmap _ h, LawfulFold.fold_eq_foldl]
-    simp only [atLayout_eq_getElem_toVector]
+    simp only [Lemmas.atLayout_eq_getElem_toVector]
     cases beta <;> rfl
   · rfl
 

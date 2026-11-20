@@ -202,7 +202,7 @@ def runType (ty : Ty K) : IO Unit := do
   let a : CL K := OpenCLType.toDevice ty.scalar
   let b : CL K := OpenCLType.toDevice ty.scalar
   let id4096 : Layout h(4096) h(4096) := Layout.id h(4096)
-  let inj4096 : id4096.Injective := FinHTupleMap.injective_id _
+  let inj4096 : id4096.Injective := FinHTupleMap.Lemmas.injective_id _
   let one : OpenCL.Counters := { kernelLaunches := 1 }
   let two : OpenCL.Counters := { kernelLaunches := 2, allocations := 2 }
   -- vectors
@@ -224,7 +224,7 @@ def runType (ty : Ty K) : IO Unit := do
   -- the two halves of 8192 elements
   let lo : Layout h(4096) h(8192) := Layout.contiguous1D (len := 4096) (n := 8192) 0 (by omega)
   let hi : Layout h(4096) h(8192) := Layout.contiguous1D (len := 4096) (n := 8192) 4096 (by omega)
-  let hhi : hi.Injective := FinHTupleMap.injective_contiguous1D _ _
+  let hhi : hi.Injective := FinHTupleMap.Lemmas.injective_contiguous1D _ _
   let hdis : Disjoint lo.range hi.range := disjoint_contiguous1D 0 4096 (by omega) (by omega) (by omega)
   both (lab "tensorAxpySelf") (dev (KCL := KCL) (N := 8192) ty 0)
     (fun d => viaAxpySelf (Ks := CLBuffer K) a d lo hi hhi hdis)
@@ -242,8 +242,8 @@ def runType (ty : Ty K) : IO Unit := do
   both (lab "tensorGemv") (do return (← dev (KCL := KCL) (N := 561) ty 0, ← dev (KCL := KCL) (N := 33) ty 5,
       ← dev (KCL := KCL) (N := 17) ty 9))
     (fun p => viaGemv (Ks := CLBuffer K) false a (some b) p.1 a1733 p.2.1 c33 p.2.2 r17
-      (FinHTupleMap.injective_id _))
-    (fun p => CLScalar.tensorGemv false a (some b) p.1 a1733 p.2.1 c33 p.2.2 r17 (FinHTupleMap.injective_id _))
+      (FinHTupleMap.Lemmas.injective_id _))
+    (fun p => CLScalar.tensorGemv false a (some b) p.1 a1733 p.2.1 c33 p.2.2 r17 (FinHTupleMap.Lemmas.injective_id _))
     (tensorBits ty) one
   both (lab "tensorGemvNew") (do return (← dev (KCL := KCL) (N := 561) ty 0, ← dev (KCL := KCL) (N := 33) ty 5))
     (fun p => viaGemvNew (Ks := CLBuffer K) true a p.1 a1733 p.2 c33)
@@ -262,9 +262,9 @@ def runType (ty : Ty K) : IO Unit := do
   both (lab "tensorGemm") (do return (← dev (KCL := KCL) (N := 561) ty 0, ← dev (KCL := KCL) (N := 297) ty 5,
       ← dev (KCL := KCL) (N := 153) ty 9))
     (fun p => viaGemm (Ks := CLBuffer K) false false a (some b) p.1 a1733.unitBatch p.2.1 b339.unitBatch p.2.2
-      c179.unitBatch (FinHTupleMap.injective_unitBatch hc179))
+      c179.unitBatch (FinHTupleMap.Lemmas.injective_unitBatch hc179))
     (fun p => CLScalar.tensorGemm false false a (some b) p.1 a1733.unitBatch p.2.1 b339.unitBatch p.2.2
-      c179.unitBatch (FinHTupleMap.injective_unitBatch hc179)) (tensorBits ty) one
+      c179.unitBatch (FinHTupleMap.Lemmas.injective_unitBatch hc179)) (tensorBits ty) one
   both (lab "tensorGemmNew") (do return (← dev (KCL := KCL) (N := 561) ty 0, ← dev (KCL := KCL) (N := 297) ty 5))
     (fun p => viaGemmNew (Ks := CLBuffer K) true false a p.1 a1733.unitBatch p.2 b339.unitBatch)
     (fun p => CLScalar.tensorGemmNew true false a p.1 a1733.unitBatch p.2 b339.unitBatch) (tensorBits ty)

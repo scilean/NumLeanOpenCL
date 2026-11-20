@@ -93,7 +93,7 @@ def softTests : IO Unit := do
       -- softmax
       let x2 : (CL Float64)^[m + 1] ← inside Tensor.ofHost xH
       let (y, d) ← OpenCL.withCounters (inside (fun t : (CL Float64)^[m + 1] => Tensor.softmax t) x2)
-      check (d.kernelLaunches == 6 && d.hostSyncs == 0) s!"softmax n={n}: counters {repr d}"
+      check (d.kernelLaunches == 5 && d.hostSyncs == 0) s!"softmax n={n}: counters {repr d}"
       let yH : Float64^[m + 1] ← inside Tensor.toHost y
       let yW := Tensor.softmax xH
       let mut worst : Float64 := 0

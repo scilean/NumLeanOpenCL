@@ -1,8 +1,8 @@
 module
 
 public import NumLeanOpenCL.Data.CLBuffer.Basic
-public import NumLean.Storage.BufferBuild
-public import NumLean.Storage.BufferBuildLemmas
+public import NumLean.Storage.Buffer.Build
+public import NumLean.Storage.Buffer.BuildLemmas
 
 /-!
 # `CLBuffer`: `uninit` and `replicate` on the device

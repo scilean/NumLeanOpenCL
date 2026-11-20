@@ -97,7 +97,7 @@ def chAt (cs : List Ch) (d : Nat) : Ch := cs.getD d { o := 0, inc := 1 }
 /-- `i ↦ o + i·inc` into the space axis. -/
 def axMap (a : Ax) (c : Ch) : Option {f : Layout h(a.e) h(a.N) // f.Injective} :=
   if h : c.o + a.e * c.inc ≤ a.N ∧ c.inc ≠ 0 then
-    some ⟨FinHTupleMap.strided1D c.o c.inc h, FinHTupleMap.injective_strided1D _ _ _⟩
+    some ⟨FinHTupleMap.strided1D c.o c.inc h, FinHTupleMap.Lemmas.injective_strided1D _ _ _⟩
   else none
 
 /-- An injective layout of the shape into the space: one `strided1D` per axis, `pair`ed. -/
@@ -107,7 +107,7 @@ def injMap (cs : List Ch) (d : Nat) (a : Ax) :
   | b :: bs => do
     let ⟨f, hf⟩ ← axMap a (chAt cs d)
     let ⟨g, hg⟩ ← injMap cs (d + 1) b bs
-    pure ⟨f.pair g, FinHTupleMap.injective_of_pair hf hg⟩
+    pure ⟨f.pair g, FinHTupleMap.Lemmas.injective_of_pair hf hg⟩
 
 /-- The origin of the space, with its bound (every space axis is non-empty). -/
 def origin (a : Ax) : (as : List Ax) → Option {x : Shape (rk as) // x <ₑ spc a as}
@@ -158,20 +158,20 @@ theorem injective_flatten {r q : Rank} {S : Shape r} {D : Shape q} (col : Bool) 
     (h : off + D.numel ≤ n) {f : Layout S D} (hf : f.Injective) :
     (flatten col off n h f).Injective := by
   unfold flatten
-  apply FinHTupleMap.injective_comp _ _ (FinHTupleMap.injective_contiguous1D _ _)
+  apply FinHTupleMap.Lemmas.injective_comp _ _ (FinHTupleMap.Lemmas.injective_contiguous1D _ _)
   cases col
-  · exact FinHTupleMap.injective_comp _ _ (FinHTupleMap.injective_rowMajorMap _) hf
-  · exact FinHTupleMap.injective_comp _ _ (FinHTupleMap.bijective_colMajorMap _).1 hf
+  · exact FinHTupleMap.Lemmas.injective_comp _ _ (FinHTupleMap.Lemmas.injective_rowMajorMap _) hf
+  · exact FinHTupleMap.Lemmas.injective_comp _ _ (FinHTupleMap.Lemmas.bijective_colMajorMap _).1 hf
 
 theorem disjoint_flatten {r r' q : Rank} {S : Shape r} {S' : Shape r'} {D : Shape q} (col : Bool)
     (off n : Nat) (h : off + D.numel ≤ n) {f : Layout S D} {g : Layout S' D}
     (hfg : Disjoint f.range g.range) :
     Disjoint (flatten col off n h f).range (flatten col off n h g).range := by
   unfold flatten
-  apply FinHTupleMap.disjoint_range_comp_of_injective _ (FinHTupleMap.injective_contiguous1D _ _)
+  apply FinHTupleMap.Lemmas.disjoint_range_comp_of_injective _ (FinHTupleMap.Lemmas.injective_contiguous1D _ _)
   cases col
-  · exact FinHTupleMap.disjoint_range_linearize hfg
-  · exact FinHTupleMap.disjoint_range_comp_of_injective hfg (FinHTupleMap.bijective_colMajorMap _).1
+  · exact FinHTupleMap.Lemmas.disjoint_range_linearize hfg
+  · exact FinHTupleMap.Lemmas.disjoint_range_comp_of_injective hfg (FinHTupleMap.Lemmas.bijective_colMajorMap _).1
 
 /-- The expected number of launches (see the module docstring): no axis of extent ≥ 2 merges. -/
 def expectLaunches (ext : List Nat) : Nat :=
@@ -331,13 +331,13 @@ def selfCase (g : Rng) (tag : String) (gen : Nat → K) (rank eMin eMax : Nat) (
     let nn := off + Dp.numel + sl
     if hn : off + Dp.numel ≤ nn then
       let hdis : Disjoint (A.pair p0).range (B.pair p1).range :=
-        FinHTupleMap.disjoint_range_pair_right (FinHTupleMap.disjoint_range_point (by simp))
+        FinHTupleMap.Lemmas.disjoint_range_pair_right (FinHTupleMap.Lemmas.disjoint_range_point (by simp))
       selfRun (n := n) (tag ++ " interleaved") gen (flatten col off nn hn (A.pair p0))
         (flatten col off nn hn (B.pair p1))
         (hA?.map fun ⟨hA⟩ => PLift.up <| injective_flatten col off nn hn
-          (FinHTupleMap.injective_of_pair hA (FinHTupleMap.injective_point h(2) h(0))))
+          (FinHTupleMap.Lemmas.injective_of_pair hA (FinHTupleMap.Lemmas.injective_point h(2) h(0))))
         (injective_flatten col off nn hn
-          (FinHTupleMap.injective_of_pair hB (FinHTupleMap.injective_point h(2) h(1))))
+          (FinHTupleMap.Lemmas.injective_of_pair hB (FinHTupleMap.Lemmas.injective_point h(2) h(1))))
         (disjoint_flatten col off nn hn hdis) L
     else check false s!"{tag}: size"
   else
@@ -345,13 +345,13 @@ def selfCase (g : Rng) (tag : String) (gen : Nat → K) (rank eMin eMax : Nat) (
     let nn := off + Dp.numel + sl
     if hn : off + Dp.numel ≤ nn then
       let hdis : Disjoint (p0.pair A).range (p1.pair B).range :=
-        FinHTupleMap.disjoint_range_pair_left (FinHTupleMap.disjoint_range_point (by simp))
+        FinHTupleMap.Lemmas.disjoint_range_pair_left (FinHTupleMap.Lemmas.disjoint_range_point (by simp))
       selfRun (n := n) (tag ++ " blocks") gen (flatten col off nn hn (p0.pair A))
         (flatten col off nn hn (p1.pair B))
         (hA?.map fun ⟨hA⟩ => PLift.up <| injective_flatten col off nn hn
-          (FinHTupleMap.injective_of_pair (FinHTupleMap.injective_point h(2) h(0)) hA))
+          (FinHTupleMap.Lemmas.injective_of_pair (FinHTupleMap.Lemmas.injective_point h(2) h(0)) hA))
         (injective_flatten col off nn hn
-          (FinHTupleMap.injective_of_pair (FinHTupleMap.injective_point h(2) h(1)) hB))
+          (FinHTupleMap.Lemmas.injective_of_pair (FinHTupleMap.Lemmas.injective_point h(2) h(1)) hB))
         (disjoint_flatten col off nn hn hdis) L
     else check false s!"{tag}: size"
   return L
@@ -399,7 +399,7 @@ def matrix (label : String) (gen : Nat → K) (seed : UInt64) : IO Unit := do
     check (L == 0) s!"{label}: empty copySlice expects no launch"
     copies := copies + 1
   copyRun (n := n) (t "copySlice n = 0") gen (Layout.contiguous1D (len := 0) (n := 0) 0 (by omega))
-    (Layout.contiguous1D (n := 0) 0 (by omega)) (FinHTupleMap.injective_contiguous1D _ _) 0
+    (Layout.contiguous1D (n := 0) 0 (by omega)) (FinHTupleMap.Lemmas.injective_contiguous1D _ _) 0
   copies := copies + 1
   -- ranks 5 and 6 (every extent ≥ 2): the host loop
   for (rank, eMax) in [(5, 3), (6, 2)] do
@@ -419,8 +419,8 @@ def matrix (label : String) (gen : Nat → K) (seed : UInt64) : IO Unit := do
   let L ← selfCase (n := n) g (t "self empty") gen 2 0 0 false true
   check (L == 0) s!"{label}: empty self expects no launch"
   selfRun (n := n) (t "self n = 0") gen (Layout.contiguous1D (len := 0) (n := 0) 0 (by omega))
-    (Layout.contiguous1D (len := 0) (n := 0) 0 (by omega)) (some ⟨FinHTupleMap.injective_contiguous1D _ _⟩)
-    (FinHTupleMap.injective_contiguous1D _ _) (disjoint_contiguous1D 0 0 (by omega) (by omega) (by omega)) 0
+    (Layout.contiguous1D (len := 0) (n := 0) 0 (by omega)) (some ⟨FinHTupleMap.Lemmas.injective_contiguous1D _ _⟩)
+    (FinHTupleMap.Lemmas.injective_contiguous1D _ _) (disjoint_contiguous1D 0 0 (by omega) (by omega) (by omega)) 0
   selfs := selfs + 2
   -- ranks 5 and 6 self layouts: the host loop
   for (rank, il) in [(5, true), (6, false)] do

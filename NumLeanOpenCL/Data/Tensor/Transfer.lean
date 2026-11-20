@@ -70,7 +70,7 @@ syncs). `XCL` is the device element type, taken from the expected type. -/
 theorem getComp_getElem_toHost (x : Tensor XCL I) (i : I) (j : Nat) (hj : j < nX) :
     HasFlatRepr.getComp (Ks := Buffer K) (toHost (X := X) x)[i] j hj =
       OpenCLType.toHost (HasFlatRepr.getComp (Ks := CLBuffer K) x[i] j hj) := by
-  simp only [getComp_getElem_eq_get, data_toHost]
+  simp only [Lemmas.getComp_getElem_eq_get, data_toHost]
   rw [CLScalar.arrayGet_eq]
   simp [ArrayType.get]
 
@@ -78,7 +78,7 @@ theorem getComp_getElem_toHost (x : Tensor XCL I) (i : I) (j : Nat) (hj : j < nX
 theorem getComp_getElem_ofHost (x : Tensor X I) (i : I) (j : Nat) (hj : j < nX) :
     HasFlatRepr.getComp (Ks := CLBuffer K) (ofHost (XCL := XCL) x)[i] j hj =
       OpenCLType.toDevice (HasFlatRepr.getComp (Ks := Buffer K) x[i] j hj) := by
-  simp only [getComp_getElem_eq_get, data_ofHost]
+  simp only [Lemmas.getComp_getElem_eq_get, data_ofHost]
   rw [CLScalar.arrayGet_eq]
   simp [ArrayType.get]
 

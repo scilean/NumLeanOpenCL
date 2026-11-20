@@ -129,7 +129,7 @@ theorem tensorDot_admissible {m n : Nat} {r : Rank} {shape : Shape r}
 theorem atLayout_toHost {n : Nat} {r : Rank} {shape : Shape r}
     (xs : (CL K)^[n]) (xmap : Layout shape h(n)) (i : FinHTuple shape) :
     (Tensor.toHost (X := K) xs).atLayout xmap i = OpenCLType.toHost (xs.atLayout xmap i) := by
-  rw [atLayout_eq_getElem_toVector, atLayout_eq_getElem_toVector, toVector_toHost, Vector.getElem_map]
+  rw [Lemmas.atLayout_eq_getElem_toVector, Lemmas.atLayout_eq_getElem_toVector, toVector_toHost, Vector.getElem_map]
 
 end CLScalar
 

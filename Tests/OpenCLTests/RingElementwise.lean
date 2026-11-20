@@ -461,14 +461,14 @@ def gerCase (ty : Ty K) (tag : String) {rr rc : Rank} {rows : Shape rr} {cols : 
 def runType (ty : Ty K) : IO Unit := do
   for n in [0, 1, 31, 4096, 1000000] do
     let L := if n == 0 then 0 else 1
-    scalCase (KCL := KCL) ty s!"contiguous n={n}" (Layout.id h(n)) (FinHTupleMap.injective_id _) L
+    scalCase (KCL := KCL) ty s!"contiguous n={n}" (Layout.id h(n)) (FinHTupleMap.Lemmas.injective_id _) L
     axpyCase (KCL := KCL) ty s!"contiguous n={n}" (Layout.id h(n)) (Layout.id h(n))
-      (FinHTupleMap.injective_id _) L
+      (FinHTupleMap.Lemmas.injective_id _) L
   -- strided: every third element from 2, into every second one from 1
   scalCase (KCL := KCL) ty "strided" (FinHTupleMap.strided1D (len := 20) (n := 70) 2 3 (by omega))
-    (FinHTupleMap.injective_strided1D _ _ _) 1
+    (FinHTupleMap.Lemmas.injective_strided1D _ _ _) 1
   axpyCase (KCL := KCL) ty "strided" (FinHTupleMap.strided1D (len := 20) (n := 70) 2 3 (by omega))
-    (FinHTupleMap.strided1D (n := 45) 1 2 (by omega)) (FinHTupleMap.injective_strided1D _ _ _) 1
+    (FinHTupleMap.strided1D (n := 45) 1 2 (by omega)) (FinHTupleMap.Lemmas.injective_strided1D _ _ _) 1
   -- rank-2 transposed: a column-major 5×7 block against a row-major one
   scalCase (KCL := KCL) ty "transposed" (colMajorAt h(5, 7) 40 3 (by decide))
     (injective_colMajorAt _ _ _ _) 1
@@ -490,9 +490,9 @@ def runType (ty : Ty K) : IO Unit := do
   -- `tensorMul` on the same layouts
   for n in [0, 1, 31, 4096, 1000000] do
     mulCase (KCL := KCL) ty s!"contiguous n={n}" (Layout.id h(n)) (Layout.id h(n))
-      (FinHTupleMap.injective_id _) (if n == 0 then 0 else 1)
+      (FinHTupleMap.Lemmas.injective_id _) (if n == 0 then 0 else 1)
   mulCase (KCL := KCL) ty "strided" (FinHTupleMap.strided1D (len := 20) (n := 70) 2 3 (by omega))
-    (FinHTupleMap.strided1D (n := 45) 1 2 (by omega)) (FinHTupleMap.injective_strided1D _ _ _) 1
+    (FinHTupleMap.strided1D (n := 45) 1 2 (by omega)) (FinHTupleMap.Lemmas.injective_strided1D _ _ _) 1
   mulCase (KCL := KCL) ty "transposed" (colMajorAt h(5, 7) 40 3 (by decide))
     (rowMajorAt h(5, 7) 39 4 (by decide)) (injective_rowMajorAt _ _ _ _) 1
   mulCase (KCL := KCL) ty "broadcast x"
@@ -507,47 +507,47 @@ def runType (ty : Ty K) : IO Unit := do
     axpySelfBoth (KCL := KCL) ty s!"halves n={n}"
       (Layout.contiguous1D (len := n) (n := 2 * n) 0 (by omega))
       (Layout.contiguous1D (len := n) (n := 2 * n) n (by omega))
-      (FinHTupleMap.injective_contiguous1D _ _) (FinHTupleMap.injective_contiguous1D _ _)
+      (FinHTupleMap.Lemmas.injective_contiguous1D _ _) (FinHTupleMap.Lemmas.injective_contiguous1D _ _)
       (disjoint_contiguous1D 0 n (by omega) (by omega) (by omega)) (if n == 0 then 0 else 1)
   -- interleaved ranges: the even and the odd elements of 74
   axpySelfBoth (KCL := KCL) ty "interleaved"
     ((FinHTupleMap.id h(37)).pair (FinHTupleMap.point h(2) h(0))).linearizeRowMajor
     ((FinHTupleMap.id h(37)).pair (FinHTupleMap.point h(2) h(1))).linearizeRowMajor
-    (injective_linearize_pair (FinHTupleMap.injective_id _) (FinHTupleMap.injective_point _ _))
-    (injective_linearize_pair (FinHTupleMap.injective_id _) (FinHTupleMap.injective_point _ _))
-    (FinHTupleMap.disjoint_range_linearize
-      (FinHTupleMap.disjoint_range_pair_right (FinHTupleMap.disjoint_range_point (by simp)))) 1
+    (injective_linearize_pair (FinHTupleMap.Lemmas.injective_id _) (FinHTupleMap.Lemmas.injective_point _ _))
+    (injective_linearize_pair (FinHTupleMap.Lemmas.injective_id _) (FinHTupleMap.Lemmas.injective_point _ _))
+    (FinHTupleMap.Lemmas.disjoint_range_linearize
+      (FinHTupleMap.Lemmas.disjoint_range_pair_right (FinHTupleMap.Lemmas.disjoint_range_point (by simp)))) 1
   -- two columns of an 8×3 matrix
   axpySelfBoth (KCL := KCL) ty "columns"
     ((FinHTupleMap.id h(8)).pair (FinHTupleMap.point h(3) h(0))).linearizeRowMajor
     ((FinHTupleMap.id h(8)).pair (FinHTupleMap.point h(3) h(2))).linearizeRowMajor
-    (injective_linearize_pair (FinHTupleMap.injective_id _) (FinHTupleMap.injective_point _ _))
-    (injective_linearize_pair (FinHTupleMap.injective_id _) (FinHTupleMap.injective_point _ _))
-    (FinHTupleMap.disjoint_range_linearize
-      (FinHTupleMap.disjoint_range_pair_right (FinHTupleMap.disjoint_range_point (by simp)))) 1
+    (injective_linearize_pair (FinHTupleMap.Lemmas.injective_id _) (FinHTupleMap.Lemmas.injective_point _ _))
+    (injective_linearize_pair (FinHTupleMap.Lemmas.injective_id _) (FinHTupleMap.Lemmas.injective_point _ _))
+    (FinHTupleMap.Lemmas.disjoint_range_linearize
+      (FinHTupleMap.Lemmas.disjoint_range_pair_right (FinHTupleMap.Lemmas.disjoint_range_point (by simp)))) 1
   -- two blocks of 10 elements of 30, and two adjacent blocks
   axpySelfBoth (KCL := KCL) ty "blocks"
     (Layout.contiguous1D (len := 10) (n := 30) 2 (by omega))
     (Layout.contiguous1D (len := 10) (n := 30) 15 (by omega))
-    (FinHTupleMap.injective_contiguous1D _ _) (FinHTupleMap.injective_contiguous1D _ _)
+    (FinHTupleMap.Lemmas.injective_contiguous1D _ _) (FinHTupleMap.Lemmas.injective_contiguous1D _ _)
     (disjoint_contiguous1D 2 15 (by omega) (by omega) (by omega)) 1
   axpySelfBoth (KCL := KCL) ty "adjacent blocks"
     (Layout.contiguous1D (len := 12) (n := 24) 0 (by omega))
     (Layout.contiguous1D (len := 12) (n := 24) 12 (by omega))
-    (FinHTupleMap.injective_contiguous1D _ _) (FinHTupleMap.injective_contiguous1D _ _)
+    (FinHTupleMap.Lemmas.injective_contiguous1D _ _) (FinHTupleMap.Lemmas.injective_contiguous1D _ _)
     (disjoint_contiguous1D 0 12 (by omega) (by omega) (by omega)) 1
   -- rows 0 and 3 of a 4×6 matrix
   axpySelfBoth (KCL := KCL) ty "rows"
     ((FinHTupleMap.point h(4) h(0)).pair (FinHTupleMap.id h(6))).linearizeRowMajor ((FinHTupleMap.point h(4) h(3)).pair (FinHTupleMap.id h(6))).linearizeRowMajor
-    (injective_linearize_pair (FinHTupleMap.injective_point _ _) (FinHTupleMap.injective_id _))
-    (injective_linearize_pair (FinHTupleMap.injective_point _ _) (FinHTupleMap.injective_id _))
-    (FinHTupleMap.disjoint_range_linearize
-      (FinHTupleMap.disjoint_range_pair_left (FinHTupleMap.disjoint_range_point (by simp)))) 1
+    (injective_linearize_pair (FinHTupleMap.Lemmas.injective_point _ _) (FinHTupleMap.Lemmas.injective_id _))
+    (injective_linearize_pair (FinHTupleMap.Lemmas.injective_point _ _) (FinHTupleMap.Lemmas.injective_id _))
+    (FinHTupleMap.Lemmas.disjoint_range_linearize
+      (FinHTupleMap.Lemmas.disjoint_range_pair_left (FinHTupleMap.Lemmas.disjoint_range_point (by simp)))) 1
   -- an empty shape: no OpenCL call
   axpySelfBoth (KCL := KCL) ty "empty"
     (Layout.contiguous1D (len := 0) (n := 5) 1 (by omega))
     (Layout.contiguous1D (len := 0) (n := 5) 3 (by omega))
-    (FinHTupleMap.injective_contiguous1D _ _) (FinHTupleMap.injective_contiguous1D _ _)
+    (FinHTupleMap.Lemmas.injective_contiguous1D _ _) (FinHTupleMap.Lemmas.injective_contiguous1D _ _)
     (disjoint_contiguous1D 1 3 (by omega) (by omega) (by omega)) 0
   -- a broadcast source (not injective): a row of 6 read from `[2, 8)` added to every row of `[10, 34)`
   axpySelfCase (KCL := KCL) ty "broadcast source"
@@ -615,12 +615,12 @@ def c64Ty : Ty Complex64 :=
 def scalLiteral : IO Unit := do
   let xH : Tensor Float32 (Fin 4096) := hostTensor f32 4096 0
   let expected := (ArrayType.tensorScal (Ks := Buffer Float32) 2 xH (Layout.id h(4096))
-    (FinHTupleMap.injective_id _)).data
+    (FinHTupleMap.Lemmas.injective_id _)).data
   let x : Tensor CLFloat32 (Fin 4096) ← inside Tensor.ofHost xH
   let ref ← IO.mkRef (some x)
   let (res?, d) ← OpenCL.withCounters do
     ref.modifyGet fun o =>
-      (o.map fun x => CLScalar.tensorScal (2 : CLFloat32) x (Layout.id h(4096)) (FinHTupleMap.injective_id _), none)
+      (o.map fun x => CLScalar.tensorScal (2 : CLFloat32) x (Layout.id h(4096)) (FinHTupleMap.Lemmas.injective_id _), none)
   let some res := res? | check false "tensorScal 2 x: lost"
   check (d == { kernelLaunches := 1 }) s!"tensorScal 2 x: counters {repr d} (expected 1 launch, 0 bytes up)"
   report "Float32 tensorScal 2 x" (← compare f32Ty "tensorScal 2 x" res.data.toBuffer expected)

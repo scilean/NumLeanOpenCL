@@ -39,7 +39,7 @@ variable {K KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLType K KCL] [
   [HasDefaultFlatRepr K (Buffer K)] [HasDefaultFlatRepr KCL (CLBuffer K)] [RingOps K] [Star K]
   [RingOps KCL] [Star KCL] [CLRingScalar K KCL]
 
-def runType (label : String) (gen : Nat → K) (m n : Nat) (hn : 0 < n) : IO Unit := do
+def runType (label : String) (gen : Nat → K) (m n : Nat) (_hn : 0 < n) : IO Unit := do
   let map ← mkMap m n
   let (dmap, d) ← OpenCL.withCounters (inside (fun mp : LookupMap m n => CLLookupMap.ofHost mp) map)
   if m > 0 then

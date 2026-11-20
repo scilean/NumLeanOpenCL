@@ -3,32 +3,13 @@
 Everything this backend had to work around, each with a suggested NumLean API. The workaround is
 local and keeps the logical bodies of the `CLBuffer` operations in terms of NumLean's definitions.
 
-Checked against NumLean `132b211` (plan note, Phase 10). Closed by NumLean since `v4.35.0` and removed here: `Buffer.extract`
+Checked against NumLean `v4.36.0` (`ef79f55`). Closed by NumLean since `v4.35.0` and removed here: `Buffer.extract`
 (O1), `ToString`/`Repr` of `Complex32` (O2), the generic `HasDefaultFlatRepr (X × Y) Ks` (O3), the class methods at a
 concrete storage (they elaborate now, e.g. `TensorRingOps.tensorAxpy (Ks := CLBuffer Float32) …`), the element-wise `map`
 hook (O9: `TensorKernelOps`/`ComplexTensorKernelOps`, implemented here as kernels printed from the `KernelExpr`), the zero
 fill of `matVecMul`/`matMul` (O11: `tensorGemvNew`/`tensorGemmNew`), `Tensor.head` and `Tensor.asView` (O12a/b), and the
 operators' exclusivity contract and the pure evaluation of tensor expressions (documented in NumLean's `Tensor.instAdd`, …
-and `ArrayType` docstrings).
-
-## `Tensor.softmax` makes three passes over memory
-
-**Awkward.** NumLean's `softmax` (`NumLean/Algorithms/LogSumExp.lean`) is `m := maxEntry x; e := x.map (exp (· - m));
-s := e.mapSum id; e.map (· / s)`: `exp` once per entry, which is what a host wants, but three reads and two writes of
-the vector after the maximum. On the device (the kernel maps, `Data/Kernel/Map.lean`) that is 6 launches and about `6n`
-elements of traffic, where a two-pass form `s := x.mapSum (exp (· - m)); x.map (exp (· - m) / s)` is 5 launches and
-`4n`: the GPU recomputes `exp` much more cheaply than it reads memory. Measured on the RTX 5070 Ti (device time,
-`openclBenchmark --family`, 2026-11-19): 212 µs against 173 µs for the former backend kernel `CLTensor.softmax` (the
-two-pass form) at `10^7`, 52 against 46 µs at `10^6`; `maxEntry` and `logSumExp` are equal.
-
-**Local workaround.** None (owner, Phase 10 Q3: the backend's own `CLTensor` softmax family was retired, NumLean's
-functions are used). Code that needs the fastest device softmax writes the two-pass form with `mapSum` and `map`.
-
-**Suggested API.** Either the two-pass form in NumLean (one extra `exp` per entry on the host), or a choice the storage
-makes: a `TensorKernelOps` method or a flag (`recomputeIsCheap : Bool`) that `softmax` reads to pick the form. The
-results differ only in rounding (the two forms divide the same rounded `exp` values; the sum is formed from the
-same terms), so the specification `getElem_softmax` is unchanged.
-
+and `ArrayType` docstrings), and the two-pass `Tensor.softmax` (5 device launches; since `v4.36.0`).
 
 ## A device-resident `LookupMap` table
 

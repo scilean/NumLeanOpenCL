@@ -111,7 +111,7 @@ def gemmCase (ty : GTy K) (tag : String) {an bn cn : Nat} {ri rj rk : Rank} {is 
   let t0 ← IO.monoMsNow
   let expected? : Option (Buffer K) := if sample then none else
     some (ArrayType.tensorGemm (Ks := Buffer K) false false alphaBack (some betaBack) ABack amap.unitBatch BBack
-      bmap.unitBatch CBack cmap.unitBatch (FinHTupleMap.injective_unitBatch hcmap)).data
+      bmap.unitBatch CBack cmap.unitBatch (FinHTupleMap.Lemmas.injective_unitBatch hcmap)).data
   if let some ex := expected? then discard <| inside (fun (b : Buffer K) => b.size) ex
   let t1 ← IO.monoMsNow
   if !sample then IO.println s!"RingGemm: {label}: host ArrayType.tensorGemm on Buffer K took {t1 - t0} ms"
@@ -125,7 +125,7 @@ def gemmCase (ty : GTy K) (tag : String) {an bn cn : Nat} {ri rj rk : Rank} {is 
   let runWith (conjA conjB : Bool) (alpha : CL K) (beta : Option (CL K)) (A : (CL K)^[an]) (C : (CL K)^[cn]) :
       (CL K)^[cn] :=
     CLScalar.tensorGemm conjA conjB alpha beta A amap.unitBatch BD bmap.unitBatch C cmap.unitBatch
-      (FinHTupleMap.injective_unitBatch hcmap)
+      (FinHTupleMap.Lemmas.injective_unitBatch hcmap)
   let run (alpha beta : CL K) (A : (CL K)^[an]) (C : (CL K)^[cn]) : (CL K)^[cn] :=
     runWith false false alpha (some beta) A C
   -- exclusive `C`, all four combinations of host and pending scalars
@@ -150,7 +150,7 @@ def gemmCase (ty : GTy K) (tag : String) {an bn cn : Nat} {ri rj rk : Rank} {is 
         ("conjB", false, true, some bH, some betaBack), ("beta none", false, false, none, none),
         ("conjA conjB beta none", true, true, none, none)] do
       let exp := (ArrayType.tensorGemm (Ks := Buffer K) cA cB alphaBack betaH ABack amap.unitBatch BBack
-        bmap.unitBatch CBack cmap.unitBatch (FinHTupleMap.injective_unitBatch hcmap)).data
+        bmap.unitBatch CBack cmap.unitBatch (FinHTupleMap.Lemmas.injective_unitBatch hcmap)).data
       let C : (CL K)^[cn] ← inside Tensor.ofHost CH
       let ref ← IO.mkRef (some C)
       let (res?, d) ← OpenCL.withCounters do
@@ -248,7 +248,7 @@ def splitKCase (ty : GTy K) (I Kn J : Nat) : IO Unit := do
   let bH : CL K := OpenCLType.toDevice ty.beta
   let run (C : (CL K)^[I * J]) : (CL K)^[I * J] :=
     CLScalar.tensorGemm false false aP (some bH) AD amap.unitBatch BD bmap.unitBatch C cmap.unitBatch
-      (FinHTupleMap.injective_unitBatch hc)
+      (FinHTupleMap.Lemmas.injective_unitBatch hc)
   let fresh : IO (Buffer K × OpenCL.Counters) := do
     let C : (CL K)^[I * J] ← inside Tensor.ofHost CH
     let ref ← IO.mkRef (some C)
@@ -258,7 +258,7 @@ def splitKCase (ty : GTy K) (I Kn J : Nat) : IO Unit := do
   let (got, d) ← fresh
   check (d == { kernelLaunches := 2, allocations := 1 }) s!"{label}: counters {repr d}"
   let seq := (ArrayType.tensorGemm (Ks := Buffer K) false false ty.alpha (some ty.beta) AH amap.unitBatch BH
-    bmap.unitBatch CH cmap.unitBatch (FinHTupleMap.injective_unitBatch hc)).data
+    bmap.unitBatch CH cmap.unitBatch (FinHTupleMap.Lemmas.injective_unitBatch hc)).data
   let g := got.toArray
   let q := seq.toArray
   let a := AH.data.toArray
@@ -304,14 +304,14 @@ def batchedCase (ty : GTy K) (rowMajor sharedB : Bool) (I Kn J : Nat) (conjA con
   let bs := h(2, 3)
   have hnb : HTuple.numel bs = nb := by decide
   let amap : Layout (bs.prod (h(I).prod h(Kn))) h(nb * (I * Kn)) :=
-    if rowMajor then rowMajorAt _ _ 0 (by simp [HTuple.numel, hnb] <;> omega)
-    else colMajorAt _ _ 0 (by simp [HTuple.numel, hnb] <;> omega)
+    if rowMajor then rowMajorAt _ _ 0 (by simp [HTuple.numel, hnb])
+    else colMajorAt _ _ 0 (by simp [HTuple.numel, hnb])
   let bmap : Layout (bs.prod (h(Kn).prod h(J))) h(nb * (Kn * J)) :=
     if sharedB then
-      (rowMajorAt (h(Kn).prod h(J)) (nb * (Kn * J)) 0 (by simp [HTuple.numel] <;> omega)).comp
+      (rowMajorAt (h(Kn).prod h(J)) (nb * (Kn * J)) 0 (by simp [HTuple.numel]; omega)).comp
         (FinHTupleMap.sndMap bs (h(Kn).prod h(J)))
-    else rowMajorAt _ _ 0 (by simp [HTuple.numel, hnb] <;> omega)
-  let cmap : Layout (bs.prod (h(I).prod h(J))) h(nb * (I * J)) := rowMajorAt _ _ 0 (by simp [HTuple.numel, hnb] <;> omega)
+    else rowMajorAt _ _ 0 (by simp [HTuple.numel, hnb])
+  let cmap : Layout (bs.prod (h(I).prod h(J))) h(nb * (I * J)) := rowMajorAt _ _ 0 (by simp [HTuple.numel, hnb])
   let hc : cmap.Injective := injective_rowMajorAt _ _ _ _
   let AH := hostTensor ty.gen (nb * (I * Kn)) 0
   let BH := hostTensor ty.gen (nb * (Kn * J)) 5000
@@ -443,7 +443,7 @@ def measureGemm : IO Unit := do
     let t0 ← IO.monoNanosNow
     let res? ← ref.modifyGet fun o =>
       (o.map fun C => CLScalar.tensorGemm false false (1.25 : CLFloat32) (some (0.5 : CLFloat32)) A m.unitBatch B
-        m.unitBatch C m.unitBatch (FinHTupleMap.injective_unitBatch hm), none)
+        m.unitBatch C m.unitBatch (FinHTupleMap.Lemmas.injective_unitBatch hm), none)
     let some res := res? | check false "measure: lost"
     read res
     let t1 ← IO.monoNanosNow
@@ -458,7 +458,7 @@ def measureGemm : IO Unit := do
   let t2 ← IO.monoNanosNow
   let r ← inside (fun (X : Tensor Float32 (Fin (k * k))) =>
     (ArrayType.tensorGemm (Ks := Buffer Float32) false false 1.25 (some 0.5) X mk.unitBatch X mk.unitBatch X
-      mk.unitBatch (FinHTupleMap.injective_unitBatch (injective_rowMajorAt _ _ _ _))).data.size) AH2
+      mk.unitBatch (FinHTupleMap.Lemmas.injective_unitBatch (injective_rowMajorAt _ _ _ _))).data.size) AH2
   let t3 ← IO.monoNanosNow
   IO.println s!"RingGemm: measure host ArrayType.tensorGemm 256³ Float32: {(t3 - t2).toFloat / 1e6} ms ({r} entries)"
 

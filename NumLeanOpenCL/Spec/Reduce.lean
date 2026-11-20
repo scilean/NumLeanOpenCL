@@ -354,7 +354,7 @@ theorem entries_zeroRange_map_val {p : HTuple.Profile} (ns : HTuple Nat p) :
 theorem entries_zeroRange_map_ofEntry {p : HTuple.Profile} (ns : HTuple Nat p) :
     (NumLean.entries ((0 : HTuple Nat p)...ns)).map FinHTuple.ofEntry =
       List.ofFn (fun j : Fin ns.numel => (FinHTuple.equivFin ns).symm j) := by
-  apply List.map_injective_iff.2 (fun (a b : FinHTuple ns) (h : a.val = b.val) => FinHTuple.ext h)
+  apply List.map_injective_iff.2 (fun (a b : FinHTuple ns) (h : a.val = b.val) => FinHTuple.Lemmas.ext h)
   rw [List.map_map, List.map_ofFn]
   exact entries_zeroRange_map_val ns
 

@@ -28,13 +28,13 @@ vector `(CL Float32)^[N]` from raw bit patterns and checks the result against:
 
 **`Tensor.softmax`** (kernels `kmax_*`, `kmap` (`exp (v - m)`), `ksum_*`, `kmap` (`v / s`)) is compared per element
 with `exp (x[i] - m) / s` on the host, `m = Tensor.maxEntry` and `s` the tree sum `Spec.sumExpSub` of the host data (the
-device sums the rounded `exp (xᵢ - m)` that the first map wrote, the same terms) within `2.1·2^-20 + 2^-22` relative (the `exp` ulps of the numerator and of the
+device sums the rounded `exp (xᵢ - m)`, the same terms as the numerators) within `2.1·2^-20 + 2^-22` relative (the `exp` ulps of the numerator and of the
 device's `s`, and one division that is correctly rounded only on some devices) plus `2^-125` absolute, and with
 NumLean's `Tensor.softmax` on `Float32^[N]` (`N ≤ 10^6`) with the relative error of its sequential sum added (the
 bound of the sum above divided by `W`). The sum of the outputs is close to 1: `|Σ yᵢ − 1| ≤ 2·2^-20 + 2^-22 + 2·γ(⌈N/P⌉
 + 16)` (the depth of the tree: the terms of a lane and the 14 levels above it). Exact counters before readback: for an
-exclusive `x` 6 launches (max 2, map 1, sum 2, map 1) and 4 allocations (the two maps write in place), for a shared `x`
-6 launches and 5 allocations (a device copy; the original is intact and re-checked); 0 syncs, 0 bytes up and down.
+exclusive `x` 5 launches (max 2, sum of `exp (xᵢ - m)` 2, map 1) and 4 allocations (the map writes in place), for a
+shared `x` 5 launches and 5 allocations (a device copy; the original is intact and re-checked); 0 syncs, 0 bytes up and down.
 The readback of the output is 1 sync and `4·N` bytes down.
 
 Where the host results are NaN (a NaN entry; a `+∞` maximum, `∞ - ∞`; all entries `-∞`), the device result must
@@ -250,7 +250,7 @@ def softmaxCase (label : String) (m : Nat) (bits : Array UInt32) : IO Unit := do
   let xH : Float32^[m + 1] ← inside (Tensor.toHost (X := Float32)) xD
   -- a shared `x`: 5 launches, 5 allocations (a device copy), the original intact
   let (y, d) ← OpenCL.withCounters (inside Tensor.softmax xD)
-  check (d == { kernelLaunches := 6, allocations := 5 }) s!"{label}: softmax (shared x) counters {repr d}"
+  check (d == { kernelLaunches := 5, allocations := 5 }) s!"{label}: softmax (shared x) counters {repr d}"
   let (yH, dr) ← OpenCL.withCounters (inside (Tensor.toHost (X := Float32)) y)
   check (dr == { hostSyncs := 1, bytesDown := 4 * N, scalarTransfers := 0 }) s!"{label}: readback counters {repr dr}"
   let xH' : Float32^[m + 1] ← inside (Tensor.toHost (X := Float32)) xD
@@ -258,7 +258,7 @@ def softmaxCase (label : String) (m : Nat) (bits : Array UInt32) : IO Unit := do
   -- an exclusive `x`: written in place, 4 allocations, the same bits
   let x2 ← devVec m bits
   let (y2, d2) ← OpenCL.withCounters (insideOwned Tensor.softmax x2)
-  check (d2 == { kernelLaunches := 6, allocations := 4 }) s!"{label}: softmax (exclusive x) counters {repr d2}"
+  check (d2 == { kernelLaunches := 5, allocations := 4 }) s!"{label}: softmax (exclusive x) counters {repr d2}"
   let yH2 : Float32^[m + 1] ← inside (Tensor.toHost (X := Float32)) y2
   check (hashBits (entries yH2) == hashBits (entries yH)) s!"{label}: the in-place result differs from the copy's"
   -- against the spec on the host and NumLean's sequential `Tensor.softmax`

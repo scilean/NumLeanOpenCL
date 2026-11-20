@@ -82,7 +82,7 @@ theorem sumExpSubWith_eq_sum [AddCommMonoid K] [Sub K] (ex : K → K) {n : Nat} 
     (xmap : Layout shape h(n)) (m : K) :
     sumExpSubWith ex xs xmap m = ∑ i : FinHTuple shape, ex (xs.atLayout xmap i - m) := by
   rw [sumExpSubWith, treeSum_eq_sum]
-  exact FinHTuple.sum_fromFin shape (fun i => ex (xs.atLayout xmap i - m))
+  exact FinHTuple.Lemmas.sum_fromFin shape (fun i => ex (xs.atLayout xmap i - m))
 
 end Tensor
 

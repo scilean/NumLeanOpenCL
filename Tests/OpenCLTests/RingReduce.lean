@@ -197,7 +197,7 @@ def scalOfSum (ty : Ty K) : IO Unit := do
   let xH := hostTensor ty.gen n 0
   let yH := hostTensor ty.gen n 3000
   let idm := Layout.id h(n)
-  let hid : idm.Injective := FinHTupleMap.injective_id _
+  let hid : idm.Injective := FinHTupleMap.Lemmas.injective_id _
   let x : (CL K)^[n] ← inside Tensor.ofHost xH
   let y : (CL K)^[n] ← inside Tensor.ofHost yH
   let ref ← IO.mkRef (some (x, y))
@@ -286,7 +286,7 @@ def conjugation : IO Unit := do
 def capElementwise : IO Unit := do
   let xH : Tensor Float32 (Fin 1000) := hostTensor mixed 1000 0
   let idm := Layout.id h(1000)
-  let hid : idm.Injective := FinHTupleMap.injective_id _
+  let hid : idm.Injective := FinHTupleMap.Lemmas.injective_id _
   let scal := fun (x : Tensor CLFloat32 (Fin 1000)) => CLScalar.tensorScal (1.5 : CLFloat32) x idm hid
   let x0 : Tensor CLFloat32 (Fin 1000) ← inside Tensor.ofHost xH
   let base ← inside (fun t => (Tensor.toHost (X := Float32) t).data) (← inside scal x0)

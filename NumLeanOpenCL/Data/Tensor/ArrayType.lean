@@ -202,7 +202,7 @@ theorem toBuffer_ofFn (m : Nat) (f : Fin m → CL K) :
 
 theorem toArray_toBuffer_ofFn (m : Nat) (f : Fin m → CL K) :
     (ofFn (K := K) m f).toBuffer.toArray.map OpenCLType.toDevice = Array.ofFn f := by
-  simp [toBuffer_ofFn, Buffer.toArray_ofFn, Array.map_ofFn, Function.comp_def]
+  simp [toBuffer_ofFn, Buffer.Lemmas.toArray_ofFn, Array.map_ofFn, Function.comp_def]
 
 theorem toArray_size_ofFnBlocks (m w : Nat) {α : Type} (f : Fin m → α) (g : α → Fin w → CL K) :
     ((ofFnBlocks (K := K) m w f g).toBuffer.toArray.map OpenCLType.toDevice).size = m * w :=
@@ -238,26 +238,26 @@ copy, 0 syncs), `set`/`uset`/`push` write a device scalar in place when the buff
   uget xs i h := CLScalar.ofElem xs i.toNat h
   uget_eq _ _ _ := rfl
   set := CLScalar.setElem
-  toArray_set xs i x h := by simp [Buffer.toArray_set]
+  toArray_set xs i x h := by simp [Buffer.Lemmas.toArray_set]
   uset xs i x h := CLScalar.setElem xs i.toNat x h
   uset_eq _ _ _ _ := rfl
   push := CLScalar.pushElem
-  toArray_push xs x := by simp [Buffer.toArray_push]
+  toArray_push xs x := by simp [Buffer.Lemmas.toArray_push]
   pop := CLBuffer.pop
-  toArray_pop xs := by simp [CLBuffer.toBuffer_pop, Buffer.toArray_pop]
+  toArray_pop xs := by simp [CLBuffer.toBuffer_pop, Buffer.Lemmas.toArray_pop]
   append := CLBuffer.append
-  toArray_append xs ys := by simp [CLBuffer.toBuffer_append, Buffer.toArray_append]
+  toArray_append xs ys := by simp [CLBuffer.toBuffer_append, Buffer.Lemmas.toArray_append]
   swap := CLBuffer.swap
   toArray_swap xs i j hi hj := by
-    simp [CLBuffer.toBuffer_swap, Buffer.toArray_swap, CLScalar.map_swap]
+    simp [CLBuffer.toBuffer_swap, Buffer.Lemmas.toArray_swap, CLScalar.map_swap]
   replicate := CLScalar.replicate
-  toArray_replicate m x := by simp [Buffer.toArray_replicate]
+  toArray_replicate m x := by simp [Buffer.Lemmas.toArray_replicate]
   copyRange := CLBuffer.copyRange
   toArray_copyRange src srcOff dst dstOff len hsrc hdst := by
-    simp [CLBuffer.toBuffer_copyRange, Buffer.toArray_copyRange]
+    simp [CLBuffer.toBuffer_copyRange, Buffer.Lemmas.toArray_copyRange]
   emptyWithCapacity := CLBuffer.emptyWithCapacity
   toArray_emptyWithCapacity c := by
-    simp [CLBuffer.toBuffer_emptyWithCapacity, Buffer.toArray_emptyWithCapacity]
+    simp [CLBuffer.toBuffer_emptyWithCapacity, Buffer.Lemmas.toArray_emptyWithCapacity]
   ofFn := CLScalar.ofFn
   toArray_ofFn := CLScalar.toArray_toBuffer_ofFn
   ofFnBlocks := CLScalar.ofFnBlocks

@@ -1,8 +1,8 @@
 module
 
 public import NumLeanOpenCL.Data.CLBuffer.Basic
-public import NumLean.Storage.BufferBuild
-public import NumLean.Storage.BufferBuildLemmas
+public import NumLean.Storage.Buffer.Build
+public import NumLean.Storage.Buffer.BuildLemmas
 
 /-!
 # `CLBuffer`: `append`, `extract` and `swap` by device copies
@@ -71,7 +71,7 @@ theorem toBuffer_append (xs ys : CLBuffer K) :
 
 theorem toArray_toBuffer_extract (xs : CLBuffer K) (s e : Nat) :
     (extract xs s e).toBuffer.toArray = xs.toBuffer.toArray.extract s e := by
-  simp [extract, Buffer.toArray_extract]
+  simp [extract, Buffer.Lemmas.toArray_extract]
 
 @[simp] theorem size_swap (xs : CLBuffer K) (i j : Nat) (hi : i < xs.size) (hj : j < xs.size) :
     (swap xs i j hi hj).size = xs.size := by

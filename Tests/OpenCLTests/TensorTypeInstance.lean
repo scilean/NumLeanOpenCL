@@ -134,10 +134,10 @@ def tensorOps (label : String) (gen : Nat → K) : IO Unit := do
   selfCase (KCL := KCL) (t "interleaved") gen
     ((FinHTupleMap.id h(37)).pair (FinHTupleMap.point h(2) h(0))).linearizeRowMajor
     ((FinHTupleMap.id h(37)).pair (FinHTupleMap.point h(2) h(1))).linearizeRowMajor
-    (injective_linearize_pair (FinHTupleMap.injective_id _) (FinHTupleMap.injective_point _ _))
-    (injective_linearize_pair (FinHTupleMap.injective_id _) (FinHTupleMap.injective_point _ _))
-    (FinHTupleMap.disjoint_range_linearize
-      (FinHTupleMap.disjoint_range_pair_right (FinHTupleMap.disjoint_range_point (by simp))))
+    (injective_linearize_pair (FinHTupleMap.Lemmas.injective_id _) (FinHTupleMap.Lemmas.injective_point _ _))
+    (injective_linearize_pair (FinHTupleMap.Lemmas.injective_id _) (FinHTupleMap.Lemmas.injective_point _ _))
+    (FinHTupleMap.Lemmas.disjoint_range_linearize
+      (FinHTupleMap.Lemmas.disjoint_range_pair_right (FinHTupleMap.Lemmas.disjoint_range_point (by simp))))
   gatherCase (KCL := KCL) (t "gather w=3") gen 7 6 3 [5, 5, 0, 3, 3, 1, 0]
   gatherCase (KCL := KCL) (t "gather w=16") gen 6 5 16 [4, 0, 2, 2, 1, 4]
 

@@ -107,12 +107,12 @@ scalars. -/
 theorem toVector_toHost {N : Nat} (x : (CL K)^[N]) :
     (Tensor.toHost (X := K) x).toVector = x.toVector.map OpenCLType.toHost := by
   ext k hk
-  simp only [Tensor.getElem_toVector, Vector.getElem_map, Tensor.getElem_toHost]
+  simp only [Tensor.Lemmas.getElem_toVector, Vector.getElem_map, Tensor.getElem_toHost]
 
 /-- A tensor on the host is determined by the host values of its device scalars. -/
 theorem toHost_eq_of_toVector {N : Nat} (x : (CL K)^[N]) (y : Tensor K (Fin N))
     (h : x.toVector.map OpenCLType.toHost = y.toVector) : Tensor.toHost (X := K) x = y :=
-  Tensor.toVector_injective (by rw [toVector_toHost, h])
+  Tensor.Lemmas.toVector_injective (by rw [toVector_toHost, h])
 
 end CLScalar
 
