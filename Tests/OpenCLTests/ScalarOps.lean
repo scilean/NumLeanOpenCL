@@ -229,6 +229,15 @@ def binaryValues : Array Float32 :=
     Float32.ofBits 0x7f7fffff, Float32.ofBits 0x7f800000, Float32.ofBits 0xff800000,
     Float32.ofBits 0x7fc00000]
 
+/-- `ROps.fma` on device scalars is the host's single rounding, on a case where it differs from `x * y + z`. -/
+def fmaScalar : IO Unit := do
+  let x : Float32 := 1 + Float32.ofBits 0x39800000   -- 1 + 2^-12
+  let z : Float32 := -(1 + Float32.ofBits 0x3a000000) -- -(1 + 2^-11)
+  let r : CLFloat32 := ROps.fma (OpenCLType.toDevice x) (OpenCLType.toDevice x) (OpenCLType.toDevice z)
+  check (r.toHost.toBits == (Float32.fma x x z).toBits) s!"fma: {r.toHost}"
+  check (r.toHost.toBits != (x * x + z).toBits) "fma: the test case does not separate fma from x * y + z"
+  IO.println "OpenCLTests.ScalarOps: fma on scalars: ok"
+
 def moreOps : IO Unit := do
   let ops ← mkOperands unaryValues
   unopTests ops "abs" 0 CLFloat32.abs Float32.abs
@@ -392,6 +401,7 @@ def run : IO Unit := do
   chainCounts
   inReuse
   moreOps
+  fmaScalar
   IO.println "OpenCLTests.ScalarOps: ok"
 
 end OpenCLTests.ScalarOps

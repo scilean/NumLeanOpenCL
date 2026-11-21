@@ -9,7 +9,7 @@ package NumLeanOpenCL where
   -- NumLean's generic code specialised here calls `fma` (`NumLean/Interfaces/README.md`)
   moreLeancArgs := #["-mfma", "-ffp-contract=off"]
 
-require NumLean from git "git@github.com:scilean/NumLean.git" @ "v4.36.0"
+require NumLean from git "git@github.com:scilean/NumLean.git" @ "fd77f9cb93a0daec4689c08a7b2b1d2896dd0ab0"
 
 /-- NumLean's native library (built in `.lake/packages/NumLean`), needed by executables that use NumLean's externs. -/
 def numLeanNativeLinkArgs : Array String :=

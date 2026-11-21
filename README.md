@@ -19,7 +19,7 @@ Contents: [Setup](#setup) · [Design rules](#design-rules-in-short) · [API](#ap
   `libNumLeanOpenCLNative` (`c/*.c`, built with `-O2 -ffp-contract=off`, linked with `-lOpenCL`) contains the runtime and
   the kernel sources, which are embedded at build time from `opencl/*.cl` (nothing is read from a path at run time).
 - **NumLean** is a git dependency of `github.com/scilean/NumLean` (private; SSH access needed for `lake update`), pinned to a
-  tag that follows a Lean/Mathlib release or, between releases, to a full commit hash (now `v4.36.0`).
+  tag that follows a Lean/Mathlib release or, between releases, to a full commit hash (now `fd77f9cb`, NumLean master with `ROps.fma`).
   Lake builds it in `.lake/packages/NumLean`, including its native library `libNumLeanNative`. Bumping the pin is a
   deliberate, separate change. Lean code here is compiled with `-mfma -ffp-contract=off`, as NumLean requires of downstream
   packages.

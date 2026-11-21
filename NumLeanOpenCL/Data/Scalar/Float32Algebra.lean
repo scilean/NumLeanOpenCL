@@ -178,6 +178,15 @@ def isNaN (x : CLFloat32) : Bool := Float32.isNaN (toHost x)
 def isFinite (x : CLFloat32) : Bool := Float32.isFinite (toHost x)
 def isInf (x : CLFloat32) : Bool := Float32.isInf (toHost x)
 
+/-- Fused multiply-add of scalars, `x * y + z` rounded once: computed on the host with `Float32.fma` and stored
+again (syncs only for pending operands). A scalar is one value, so nothing is gained by a launch; fused
+arithmetic on tensors is done by the kernels. -/
+def fma (x y z : CLFloat32) : CLFloat32 := toDevice (Float32.fma (toHost x) (toHost y) (toHost z))
+
+@[simp] theorem toHost_fma (x y z : CLFloat32) :
+    (fma x y z).toHost = Float32.fma x.toHost y.toHost z.toHost := by
+  simp [fma]
+
 instance : ROps CLFloat32 where
   exp := CLFloat32.exp
   sin := CLFloat32.sin
@@ -185,6 +194,7 @@ instance : ROps CLFloat32 where
   pow := CLFloat32.pow
   log := CLFloat32.log
   sqrt := CLFloat32.sqrt
+  fma := CLFloat32.fma
   floor := CLFloat32.floor
   ceil := CLFloat32.ceil
   round := CLFloat32.round
