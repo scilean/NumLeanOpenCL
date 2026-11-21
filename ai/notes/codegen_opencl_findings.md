@@ -46,6 +46,15 @@ and 4 barriers, not 3 (`KernelWorkGroups`); `sumPartials`, `dotPartials`, `sumT`
 launches into fresh outputs, so each makes one allocation (`KernelReduce`, `KernelGemv`: the counters are
 asserted with the allocation).
 
+### PoCL, second pass
+
+`NUMLEAN_OPENCL_DEVICE=0 NUMLEAN_TEST_ONLY='Kernel*' lake test` (PoCL 5.0, the CPU): **the 25 groups `Kernel*`
+pass**, with the same 1985 bit-for-bit checks as on the RTX: the kernels of `Lib/Reduce*.lean` (zeros and a
+wrong value in the first pass: F1), `gemvLanesN8`, the conjugate-gradient solver, the lane reductions through
+`tensorRingOpsOfKernels`, the complex kernels on `real[2]` buffers, the fresh outputs. F1 is gone with the two
+kernels `kmain`/`kmain_in`. The one line printed is the known failure of `KernelIntBuffers` (a plain
+`AnyBuf.ofInt32` buffer gives a 64-bit launch), as on the RTX.
+
 ## First pass (2026-11-21, NumLean `ccd6ee49`)
 
 ### Summary of the first pass
