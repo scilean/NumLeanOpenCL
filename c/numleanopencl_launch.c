@@ -241,50 +241,201 @@ LEAN_EXPORT lean_obj_res numleanopencl_launch_args(b_lean_obj_arg source, b_lean
 }
 
 // ---------------------------------------------------------------------------------------------
-// A memo of pure functions of an object (`memoFor`): what a driver computes once per kernel object.
+// A memo of pure functions of an object (`memoFor`): what a driver computes once per kernel.
 // ---------------------------------------------------------------------------------------------
 
-// Entries are found by the address of the key object and a tag. The table holds a reference to the key, so that
-// its address is never another object's while the entry is there. A slot is overwritten on a collision.
+// Two tables. An entry of the first is found by the address of the key object and a tag; the table holds a
+// reference to the key, so that its address is never another object's while the entry is there. An entry of the
+// second is found by the *structure* of the key (a hash of the whole object graph, then a comparison of the whole
+// graphs): a key that is built again for every call (a kernel made from another kernel object by a function) is
+// found there. A slot is overwritten on a collision. A key whose graph is too large to walk, or that contains an
+// object that cannot be compared by its contents (a thunk, a task, a reference, an external object), is in the
+// first table only.
 #define MEMO_SLOTS 4096
+#define SMEMO_SLOTS 1024
+#define MEMO_BUDGET 200000  // objects visited by one hash or one comparison
+#define MEMO_DEPTH 20000    // nesting of one hash or one comparison
 typedef struct {
     lean_object* key;  // owned; NULL: empty
     uint64_t tag;
+    uint64_t hash;     // the structural table only
     lean_object* val;  // owned
 } memo_entry;
 static memo_entry g_memo[MEMO_SLOTS];
+static memo_entry g_smemo[SMEMO_SLOTS];
 static pthread_mutex_t g_memo_mutex = PTHREAD_MUTEX_INITIALIZER;
 
-// `memoFor (key : @& α) (tag : UInt64) (make : Unit → β) : β`: `make ()`, computed once per (key object, tag) while
-// the entry stays in the table.
+static inline uint64_t mix64(uint64_t h, uint64_t x) {
+    h ^= x + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+    return h * 0xD6E8FEB86659FD93ull;
+}
+
+static uint64_t hash_bytes(uint64_t h, const uint8_t* p, size_t n) {
+    for (size_t i = 0; i < n; i++) h = (h ^ p[i]) * 0x100000001B3ull;
+    return h;
+}
+
+// The structural hash of an object graph: 0 on failure (too large, too deep, or an object without contents to
+// compare), else 1 with the hash in `*out`. Objects that are equal by `deep_eq` have the same hash.
+static int deep_hash(lean_object* o, uint64_t* out, long* budget, int depth) {
+    if (lean_is_scalar(o)) {
+        *out = mix64(0x51, (uint64_t)(size_t)o);
+        return 1;
+    }
+    if (--*budget < 0 || depth > MEMO_DEPTH) return 0;
+    unsigned tag = lean_ptr_tag(o);
+    uint64_t h = mix64(0x7A, tag), c;
+    if (tag <= LeanMaxCtorTag) {
+        unsigned n = lean_ctor_num_objs(o);
+        size_t sz = lean_object_byte_size(o), head = sizeof(lean_ctor_object) + n * sizeof(void*);
+        if (sz < head) return 0;
+        h = mix64(h, n);
+        h = hash_bytes(h, (const uint8_t*)o + head, sz - head);
+        for (unsigned i = 0; i < n; i++) {
+            if (!deep_hash(lean_ctor_get(o, i), &c, budget, depth + 1)) return 0;
+            h = mix64(h, c);
+        }
+    } else if (tag == LeanClosure) {
+        unsigned n = lean_closure_num_fixed(o);
+        h = mix64(mix64(mix64(h, (uint64_t)(size_t)lean_closure_fun(o)), lean_closure_arity(o)), n);
+        for (unsigned i = 0; i < n; i++) {
+            if (!deep_hash(lean_closure_get(o, i), &c, budget, depth + 1)) return 0;
+            h = mix64(h, c);
+        }
+    } else if (tag == LeanArray) {
+        size_t n = lean_array_size(o);
+        h = mix64(h, n);
+        for (size_t i = 0; i < n; i++) {
+            if (!deep_hash(lean_array_get_core(o, i), &c, budget, depth + 1)) return 0;
+            h = mix64(h, c);
+        }
+    } else if (tag == LeanScalarArray) {
+        size_t n = lean_sarray_size(o) * lean_sarray_elem_size(o);
+        h = hash_bytes(mix64(h, n), lean_sarray_cptr(o), n);
+    } else if (tag == LeanString) {
+        h = hash_bytes(mix64(h, lean_string_size(o)), (const uint8_t*)lean_string_cstr(o), lean_string_size(o));
+    } else if (tag == LeanMPZ) {
+        // equal big numbers have the same hash: none of their digits is read
+    } else {
+        return 0;
+    }
+    *out = h;
+    return 1;
+}
+
+// The two object graphs are the same: the same constructors with the same scalars, the same closures (the same
+// code and the same captured values), the same arrays, strings and numbers. 0 also when that cannot be decided
+// (too large, too deep, an object without contents to compare).
+static int deep_eq(lean_object* a, lean_object* b, long* budget, int depth) {
+    if (a == b) return 1;
+    if (lean_is_scalar(a) || lean_is_scalar(b)) return 0;
+    if (--*budget < 0 || depth > MEMO_DEPTH) return 0;
+    unsigned tag = lean_ptr_tag(a);
+    if (tag != lean_ptr_tag(b)) return 0;
+    if (tag <= LeanMaxCtorTag) {
+        unsigned n = lean_ctor_num_objs(a);
+        size_t sz = lean_object_byte_size(a), head = sizeof(lean_ctor_object) + n * sizeof(void*);
+        if (n != lean_ctor_num_objs(b) || sz != lean_object_byte_size(b) || sz < head) return 0;
+        if (memcmp((const uint8_t*)a + head, (const uint8_t*)b + head, sz - head) != 0) return 0;
+        for (unsigned i = 0; i < n; i++)
+            if (!deep_eq(lean_ctor_get(a, i), lean_ctor_get(b, i), budget, depth + 1)) return 0;
+        return 1;
+    }
+    if (tag == LeanClosure) {
+        unsigned n = lean_closure_num_fixed(a);
+        if (lean_closure_fun(a) != lean_closure_fun(b) || lean_closure_arity(a) != lean_closure_arity(b) ||
+            n != lean_closure_num_fixed(b))
+            return 0;
+        for (unsigned i = 0; i < n; i++)
+            if (!deep_eq(lean_closure_get(a, i), lean_closure_get(b, i), budget, depth + 1)) return 0;
+        return 1;
+    }
+    if (tag == LeanArray) {
+        size_t n = lean_array_size(a);
+        if (n != lean_array_size(b)) return 0;
+        for (size_t i = 0; i < n; i++)
+            if (!deep_eq(lean_array_get_core(a, i), lean_array_get_core(b, i), budget, depth + 1)) return 0;
+        return 1;
+    }
+    if (tag == LeanScalarArray) {
+        size_t n = lean_sarray_size(a);
+        return lean_sarray_elem_size(a) == lean_sarray_elem_size(b) && n == lean_sarray_size(b) &&
+               memcmp(lean_sarray_cptr(a), lean_sarray_cptr(b), n * lean_sarray_elem_size(a)) == 0;
+    }
+    if (tag == LeanString)
+        return lean_string_size(a) == lean_string_size(b) &&
+               memcmp(lean_string_cstr(a), lean_string_cstr(b), lean_string_size(a)) == 0;
+    if (tag == LeanMPZ) return lean_int_big_eq(a, b);
+    return 0;
+}
+
+// Puts (key, tag, hash, val) into a slot (references are taken here) and releases what was there.
+static void memo_put(memo_entry* slot, lean_object* key, uint64_t tag, uint64_t hash, lean_object* val) {
+    lean_mark_mt(key);
+    lean_inc(key);
+    if (!lean_is_scalar(val)) {
+        lean_mark_mt(val);
+        lean_inc(val);
+    }
+    pthread_mutex_lock(&g_memo_mutex);
+    memo_entry old = *slot;
+    *slot = (memo_entry){key, tag, hash, val};
+    pthread_mutex_unlock(&g_memo_mutex);
+    if (old.key) {
+        lean_dec(old.key);
+        if (!lean_is_scalar(old.val)) lean_dec(old.val);
+    }
+}
+
+// `memoFor (key : @& α) (tag : UInt64) (make : Unit → β) : β`: `make ()`, computed once per (key, tag) while the
+// entry stays in a table: the key is found by its address, or else by its structure.
 LEAN_EXPORT lean_obj_res numleanopencl_memo(b_lean_obj_arg key, uint64_t tag, lean_obj_arg make) {
     if (lean_is_scalar(key)) return lean_apply_1(make, lean_box(0));
-    size_t h = ((((size_t)key >> 4) ^ (size_t)(tag * 0xD6E8FEB86659FD93ull)) * 0x9E3779B97F4A7C15ull >> 20) % MEMO_SLOTS;
+    size_t hp = ((((size_t)key >> 4) ^ (size_t)(tag * 0xD6E8FEB86659FD93ull)) * 0x9E3779B97F4A7C15ull >> 20) % MEMO_SLOTS;
+    memo_entry* ps = &g_memo[hp];
     pthread_mutex_lock(&g_memo_mutex);
-    memo_entry* s = &g_memo[h];
-    if (s->key == key && s->tag == tag) {
-        lean_object* v = s->val;
+    if (ps->key == key && ps->tag == tag) {
+        lean_object* v = ps->val;
         lean_inc(v);
         pthread_mutex_unlock(&g_memo_mutex);
         lean_dec(make);
         return v;
     }
     pthread_mutex_unlock(&g_memo_mutex);
+    // an object that outlives the call (a constant, or one that is shared between threads) is worth an entry by
+    // its address; an object made for this call is not
+    int lasting = lean_is_persistent(key) || lean_is_mt(key);
+    uint64_t h = 0;
+    long budget = MEMO_BUDGET;
+    int structural = deep_hash(key, &h, &budget, 0);
+    memo_entry* ss = NULL;
+    if (structural) {
+        ss = &g_smemo[mix64(h, tag) % SMEMO_SLOTS];
+        lean_object* cand = NULL;
+        lean_object* v = NULL;
+        pthread_mutex_lock(&g_memo_mutex);
+        if (ss->key && ss->tag == tag && ss->hash == h) {
+            cand = ss->key;
+            v = ss->val;
+            lean_inc(cand);
+            lean_inc(v);
+        }
+        pthread_mutex_unlock(&g_memo_mutex);
+        if (cand) {
+            budget = MEMO_BUDGET;
+            int eq = deep_eq(cand, key, &budget, 0);
+            lean_dec(cand);
+            if (eq) {
+                if (lasting) memo_put(ps, key, tag, 0, v);
+                lean_dec(make);
+                return v;
+            }
+            lean_dec(v);
+        }
+    }
     lean_object* v = lean_apply_1(make, lean_box(0));
-    if (!lean_is_scalar(v)) {
-        lean_mark_mt(v);
-        lean_inc(v);
-    }
-    lean_mark_mt(key);
-    lean_inc(key);
-    pthread_mutex_lock(&g_memo_mutex);
-    memo_entry old = *s;
-    *s = (memo_entry){key, tag, v};
-    pthread_mutex_unlock(&g_memo_mutex);
-    if (old.key) {
-        lean_dec(old.key);
-        if (!lean_is_scalar(old.val)) lean_dec(old.val);
-    }
+    if (structural) memo_put(ss, key, tag, h, v);
+    if (lasting || !structural) memo_put(ps, key, tag, 0, v);
     return v;
 }
 

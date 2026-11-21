@@ -50,6 +50,18 @@ call out of the counted region), with `a` held by nothing else. -/
   | some b => return b
   | none => throw (IO.userError "OpenCLTests.Kernel: lost")
 
+/-- `f a b`, computed when the action runs, with `a` and `b` held by nothing else (the pair is taken apart before
+the call, and the arguments of an unknown function are owned). -/
+@[noinline] def inside2 {α β γ : Type} (f : α → β → γ) (a : α) (b : β) : IO γ := do
+  let r ← IO.mkRef (some (a, b))
+  let c ← r.modifyGet fun o =>
+    match o with
+    | some (a, b) => (some (f a b), none)
+    | none => (none, none)
+  match c with
+  | some c => return c
+  | none => throw (IO.userError "OpenCLTests.Kernel: lost")
+
 /-- The number of positions where two arrays of scalars differ in their bits (more than their sizes when the
 sizes differ). -/
 def mism {K : Type} [TestReal K] (a b : Array K) : Nat :=
@@ -75,16 +87,17 @@ def varAt : (Γ : List Ty) → Nat → Option (Var Γ .real)
 unsafe def devRunImpl {K KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLType K KCL] [CLScalar K (CL K)]
     [CLReal K] [ROps KCL] {Rt : {r : Rank} → Shape r → Type} [SmallTensorOps KCL Rt]
     [HasDefaultFlatRepr KCL (CLBuffer K)] (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
-    (gdims : List Nat) {m : Nat} (init : Tensor KCL (Fin m)) : Tensor KCL (Fin m) :=
-  k.runUnchecked params ins gdims init
+    (gdims : List Nat) {m : Nat} (init : Tensor KCL (Fin m)) (inBounds : Bool := false) : Tensor KCL (Fin m) :=
+  k.runUnchecked params ins gdims init inBounds
 
-/-- One launch on the device without the proof of independence (`Kernel.runUnchecked`). The logical body is only
-there for the type. -/
+/-- One launch on the device without the proof of independence (`Kernel.runUnchecked`). `inBounds`: the test
+states that every load and store of the launch is inside its buffer, and the code without bounds tests runs. The
+logical body is only there for the type. -/
 @[implemented_by devRunImpl]
 def devRun {K KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLType K KCL] [CLScalar K (CL K)]
     [CLReal K] [ROps KCL] {Rt : {r : Rank} → Shape r → Type} [SmallTensorOps KCL Rt]
     [HasDefaultFlatRepr KCL (CLBuffer K)] (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
-    (gdims : List Nat) {m : Nat} (init : Tensor KCL (Fin m)) : Tensor KCL (Fin m) :=
+    (gdims : List Nat) {m : Nat} (init : Tensor KCL (Fin m)) (inBounds : Bool := false) : Tensor KCL (Fin m) :=
   k.evalTensor params ins gdims init
 
 unsafe def devRunInPlaceImpl {K KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLType K KCL]
@@ -193,26 +206,34 @@ def checkAll (name : String) (k : Kernel) (params : Env K k.sig.params) (ins : I
 
 /-- **One launch, checked**: `Kernel.evalTensor` on host tensors against one launch on device tensors, bit for
 bit. `want`: the decision the launch must take. A launch of generated code must be exactly one kernel launch
-with no sync (the upload of host data is not counted: the inputs are moved before). -/
+with no sync and no allocation: the launch holds the buffer of the output alone and stores into it (the upload of
+host data is not counted: the inputs are moved before). `inside`: every load and every store of the launch is
+inside its buffer; then the launch is run a second time with the flag `all_in` set, so that the generated code
+without bounds tests is compared too. -/
 def checkLaunch (name : String) (k : Kernel) (params : Env K k.sig.params) (ins : Ins K k.sig.bufs)
-    (gdims : List Nat) {m : Nat} (init : Tensor K (Fin m)) (want : Want := .any) : IO Unit := do
+    (gdims : List Nat) {m : Nat} (init : Tensor K (Fin m)) (want : Want := .any) (inside : Bool := false) :
+    IO Unit := do
   let tag := s!"{name} {TestReal.name K}"
   let host := (k.evalTensor params ins gdims init).data.toArray
   let paramsD : Env KCL k.sig.params := Env.toDevice k.sig.params params
-  let insD : Ins KCL k.sig.bufs := Ins.toDevice k.sig.bufs ins
-  let w := k.deviceWidth paramsD insD gdims [m]
+  let w := k.deviceWidth paramsD (Ins.toDevice k.sig.bufs ins : Ins KCL k.sig.bufs) gdims [m]
   checkWidth tag want w
-  let initD : Tensor KCL (Fin m) := Tensor.ofHost init
-  let c0 ← OpenCL.counters
-  let devT ← inside (fun (p : Ins KCL k.sig.bufs × Tensor KCL (Fin m)) => devRun k paramsD p.1 gdims p.2) (insD, initD)
-  let cnt := (← OpenCL.counters) - c0
-  let dev := (Tensor.toHost devT : Tensor K (Fin m)).data.toArray
   check (host.size == m) s!"{tag}: the host output has {host.size} scalars, not {m}"
-  check (mism host dev == 0) s!"{tag}: {mism host dev} of {m} scalars differ ({firstDiff host dev})"
-  if w.isSome && axesSize gdims != 0 && m != 0 && k.lsize != 0 then
-    check (cnt.kernelLaunches == 1 && cnt.hostSyncs == 0)
-      s!"{tag}: {cnt.kernelLaunches} launches and {cnt.hostSyncs} syncs, expected 1 and 0"
-  IO.println s!"Kernel: {tag} {gdims} -> {m}: bit for bit ({widthName w})"
+  let code := w.isSome && axesSize gdims != 0 && m != 0 && k.lsize != 0 && !k.sig.outs.isEmpty
+  for flag in (if inside && code then [false, true] else [false]) do
+    let tag := if flag then s!"{tag} (all_in)" else tag
+    let insD : Ins KCL k.sig.bufs := Ins.toDevice k.sig.bufs ins
+    let initD : Tensor KCL (Fin m) := Tensor.ofHost init
+    let c0 ← OpenCL.counters
+    let devT ← inside2 (fun (i : Ins KCL k.sig.bufs) (t : Tensor KCL (Fin m)) => devRun k paramsD i gdims t flag)
+      insD initD
+    let cnt := (← OpenCL.counters) - c0
+    let dev := (Tensor.toHost devT : Tensor K (Fin m)).data.toArray
+    check (mism host dev == 0) s!"{tag}: {mism host dev} of {m} scalars differ ({firstDiff host dev})"
+    if code then
+      check (cnt.kernelLaunches == 1 && cnt.hostSyncs == 0 && cnt.allocations == 0)
+        s!"{tag}: {cnt.kernelLaunches} launches, {cnt.hostSyncs} syncs and {cnt.allocations} allocations, expected 1, 0, 0"
+  IO.println s!"Kernel: {tag} {gdims} -> {m}: bit for bit ({widthName w}{if inside && code then ", both copies" else ""})"
 
 /-- **One launch in place, checked**: the launch stores into its input `j`; the reference is `Kernel.evalTensor`
 from the contents of that input. The device buffer of the input is held by the launch alone, so the launch must

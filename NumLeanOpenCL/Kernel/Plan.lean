@@ -37,6 +37,8 @@ open NumLean NumLean.Tensor
 
 /-- **What the driver needs of a kernel**, a function of the kernel alone. -/
 structure DevPlan where
+  /-- The kernel the plan was made for. -/
+  kernel : Kernel
   /-- What the generated code would not compute as the semantics does (`Kernel.codegenIssues`, for a device). -/
   issues : List String
   /-- The polynomial that bounds every integer of the kernel (`Kernel.bound`). -/
@@ -57,7 +59,8 @@ structure DevPlan where
 /-- The plan of a kernel. -/
 def Kernel.devPlan (k : Kernel) : DevPlan :=
   let sig := k.launchSig
-  { issues := k.codegenIssues (device := true)
+  { kernel := k
+    issues := k.codegenIssues (device := true)
     bound := k.bound
     roles := (sig.args.map (·.role)).toArray
     rank := sig.deviceRank

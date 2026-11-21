@@ -1,0 +1,201 @@
+import NumLean
+import NumLean.Kernel.Ring.TensorRingOps
+import NumLeanOpenCL
+
+/-!
+# Benchmark: generated kernels against the hand-written kernels of this library
+
+`lake exe kernelBenchmark [--quick]`: axpy, dot, sum, gemv and gemm on `(CL Float32)^[…]` and `(CL Float64)^[…]`,
+each computed twice on the same device data:
+
+* **hand-written**: NumLean's normal API on device tensors (`Axpy.axpy`, `inner`, `Tensor.sum`,
+  `Tensor.matVecMul`, `Tensor.matMul`), which runs the kernels of `opencl/ring.cl`, `reduce.cl`, `gemv.cl`,
+  `gemm.cl` through the instance `TensorRingOps (CLBuffer K) (CL K)` of this library;
+* **generated**: the kernels of NumLean's kernel language (`NumLean/Kernel/Lib/`, `Ops/`) through the driver of
+  `NumLeanOpenCL/Kernel/` (the instance `KernelOps (CL K)`): `Ops.axpyR` (the store kernel `axpyN`, in place),
+  `Ops.dotR` and `Ops.sumR` (`dotLanesN8`, `sumLanesN8`: 256 lanes per group, then one group over the partial
+  sums), the rows of `A x` by `gemvLanesN8` (one group of 256 lanes per row) and the product by the
+  register-blocked `gemmRegStd`. The outputs that a launch stores into are made by `Tensor.replicate 0` (one
+  allocation and one fill launch), which is part of the time of the generated side.
+
+The generated gemv and gemm are launched on row-major operands directly, without the gather of the operands that
+`Ops.gemvNewR` and `Ops.gemmNew` do first: that gather is `ElemKernel.run`, which today makes its output by
+`Tensor.ofFn fun _ => 0`, one device push per element on device tensors (the row `zeros by ofFn` shows its cost).
+See `ai/notes/generated_kernels_migration.md`.
+
+**Method.** `IO.monoNanosNow` around a trial: `reps` calls enqueued one after the other (axpy is threaded on its
+output, so it runs in place; the others make a fresh result per call), then one blocking read of one element of
+the last result. Time per call = trial / `reps`; the minimum over the trials is reported, in µs. `reps` is chosen
+so that a trial takes about 50 ms. With the profiling queue (`OpenCL.enableProfiling`) the device time per call is
+the sum of the kernels' execution times of the trial divided by `reps` (launch overhead, the time between kernels
+and the read are not in it). The two sides must agree on a checksum of their last results to `1e-3` (relative):
+the reductions add in different orders.
+-/
+
+open NumLean NumLean.Tensor NumLean.KernelLang
+
+namespace KernelBenchmark
+
+/-- `f a`, evaluated when the action runs, with `a` held by nothing else. -/
+@[noinline] def inside {α β : Type} (f : α → β) (a : α) : IO β := do
+  let r ← IO.mkRef (some a)
+  let b ← r.modifyGet fun o => (o.map f, none)
+  match b with
+  | some b => return b
+  | none => throw (IO.userError "kernelBenchmark: lost")
+
+initialize failed : IO.Ref Bool ← IO.mkRef false
+
+/-- The result of timing one side: µs per call (wall, device) and a checksum. -/
+structure Timing where
+  wall : Float
+  device : Float
+  check : Float
+
+/-- Times `step` (which enqueues one call) with `sync` (which reads the last result and returns a checksum). -/
+def timeIt (quick : Bool) (step : IO Unit) (sync : IO Float) : IO Timing := do
+  -- build the kernels, and calibrate
+  step
+  let _ ← sync
+  let t0 ← IO.monoNanosNow
+  let mut n := 0
+  while n < 4 || (n < 2000 && (← IO.monoNanosNow) - t0 < 20000000) do
+    step
+    n := n + 1
+  let _ ← sync
+  let per := ((← IO.monoNanosNow) - t0).toFloat / n.toFloat
+  let reps := if quick then 3 else max 3 (min 2000 ((50000000.0 / per).toUInt64.toNat))
+  let trials := if quick then 2 else 5
+  let mut best : Timing := { wall := 1e30, device := 0, check := 0 }
+  for _ in [0:trials] do
+    let _ ← OpenCL.takeKernelTimes
+    let t0 ← IO.monoNanosNow
+    for _ in [0:reps] do step
+    let c ← sync
+    let t1 ← IO.monoNanosNow
+    let dev := (← OpenCL.takeKernelTimes).foldl (fun acc k => acc + k.nanos) 0
+    let wall := (t1 - t0).toFloat / 1000.0 / reps.toFloat
+    if wall < best.wall then best := { wall := wall, device := dev.toFloat / 1000.0 / reps.toFloat, check := c }
+  return best
+
+def fmt (x : Float) : String :=
+  if x ≥ 100 then toString x.round.toUInt64 else
+    let s := toString ((x * 100).round / 100)
+    -- keep two decimals
+    match s.splitOn "." with
+    | [a, b] => a ++ "." ++ (b.take 2).toString
+    | _ => s
+
+/-- One row of the table: both sides, their ratio, and the agreement of the checksums. -/
+def row (name : String) (hand gen : Timing) : IO Unit := do
+  let ok := (hand.check - gen.check).abs ≤ 1e-3 * (hand.check.abs + 1e-6)
+  unless ok do
+    failed.set true
+    IO.eprintln s!"FAILED {name}: checksums {hand.check} (hand-written) and {gen.check} (generated)"
+  IO.println s!"| {name} | {fmt hand.wall} | {fmt gen.wall} | {fmt (gen.wall / hand.wall)} | {fmt hand.device} | {fmt gen.device} | {fmt (gen.device / hand.device)} |"
+
+def value (i : Nat) : Float := ((i * 17 + 13) % 1024).toUInt64.toFloat / 512.0 - 1.0
+
+section
+
+variable (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLType K KCL] [CLScalar K (CL K)]
+  [CLReal K] [ROps K] [ROps KCL] {Kt KCLt : {r : Rank} → Shape r → Type} [SmallTensorOps K Kt]
+  [SmallTensorOps KCL KCLt] [HasDefaultFlatRepr K (Buffer K)] [HasDefaultFlatRepr KCL (CLBuffer K)]
+  [KernelOps KCL] [TensorRingOps (CLBuffer K) KCL]
+
+/-- The element `i` of a device tensor on the host, as a `Float` (one sync). -/
+def peek (toFloat : K → Float) {n : Nat} (x : KCL^[n]) (i : Nat) : Float :=
+  if h : i < n then toFloat (OpenCLType.toHost x[(⟨i, h⟩ : Fin n)]) else 0
+
+/-- `y := a x + y` by the generated store kernel, in place. -/
+def genAxpy {n : Nat} (a : KCL) (x y : KCL^[n]) : KCL^[n] :=
+  Ops.axpyR a x (Layout.id h(n)) y (Layout.id h(n)) (Layout.Lemmas.injective_id _)
+
+/-- The dot product by the generated lane kernels: the partial products of `reduceGroups n` groups, then their
+sum. -/
+def genDot {n : Nat} (x y : KCL^[n]) : KCL^[1] :=
+  Ops.dotR (reduceGroups n) x (Layout.id h(n)) y (Layout.id h(n)) (Tensor.replicate 0) (Tensor.replicate 0)
+
+/-- The sum by the generated lane kernels. -/
+def genSum {n : Nat} (x : KCL^[n]) : KCL^[1] :=
+  Ops.sumR (reduceGroups n) x (Layout.id h(n)) (Tensor.replicate 0) (Tensor.replicate 0)
+
+/-- The rows of `A x` for a row-major `m x m` matrix by the generated lane kernel: `Ops.gemvRows` without the
+gather of `x`. -/
+def genGemv {m : Nat} (A : KCL^[m * m]) (x : KCL^[m]) : KCL^[m] :=
+  let amap : Layout (.prod h(m) h(m)) h(m * m) := (Layout.rowMajor h(m, m)).cast _ _
+  (gemvLanesN8 (Layout.dims1 amap).length).run ((m : Int), Env.ints (Layout.ints1 amap) _)
+    (AnyBuf.ofTensor A, (AnyBuf.ofTensor x, ())) [m] (Tensor.replicate 0)
+    (Reduce.Lemmas.gemvN_independent 8 _ _ _ _ _ m m)
+
+/-- The product of two row-major `m x m` matrices by the generated register-blocked kernel: `Ops.gemmNewFast`
+without the gathers of the operands and without the scaling by `alpha`. -/
+def genGemm {m : Nat} (A B : KCL^[m * m]) : KCL^[m * m] :=
+  Ops.gemmRegStd.run ((m : Int), ((m : Int), ((m : Int), ()))) (AnyBuf.ofTensor A, (AnyBuf.ofTensor B, ()))
+    [(m + 128 - 1) / 128, (m + 128 - 1) / 128] (Tensor.replicate 0)
+    (Gemm.Lemmas.reg_independent 16 16 2 2 4 4 (by decide) (by decide) _ _ _ _ _ _ _ _)
+
+end
+
+/-- All rows at one precision. -/
+def bench (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLType K KCL] [CLScalar K (CL K)]
+    [CLReal K] [ROps K] [ROps KCL] {Kt KCLt : {r : Rank} → Shape r → Type} [SmallTensorOps K Kt]
+    [SmallTensorOps KCL KCLt] [HasDefaultFlatRepr K (Buffer K)] [HasDefaultFlatRepr KCL (CLBuffer K)]
+    [KernelOps KCL] [TensorRingOps (CLBuffer K) KCL]
+    (name : String) (ofFloat : Float → K) (toFloat : K → Float) (quick : Bool) (gemmSizes : List Nat) :
+    IO Unit := do
+  IO.println s!"\n### {name}\n"
+  IO.println "| operation | hand-written wall µs | generated wall µs | ratio | hand-written device µs | generated device µs | ratio |"
+  IO.println "|---|---|---|---|---|---|---|"
+  let a : KCL := OpenCLType.toDevice (ofFloat 0.001)
+  for n in (if quick then [4096] else [4096, 1000000, 10000000]) do
+    let xH : K^[n] := Tensor.ofFn fun i => ofFloat (value i.val)
+    let x : KCL^[n] := Tensor.ofHost xH
+    -- axpy, threaded on `y`
+    let run (f : KCL^[n] → KCL^[n]) : IO Timing := do
+      let yr ← IO.mkRef (Tensor.ofHost xH : KCL^[n])
+      timeIt quick (yr.modify f) (do return peek K toFloat (← yr.get) (n / 2))
+    row s!"axpy n={n}" (← run fun y => Axpy.axpy a x y) (← run fun y => genAxpy K a x y)
+    -- dot and sum: a fresh result per call
+    let y : KCL^[n] := Tensor.ofHost (Tensor.ofFn fun i => ofFloat (value (i.val + 7)) : K^[n])
+    let run1 (f : KCL^[n] → KCL^[1]) : IO Timing := do
+      let r ← IO.mkRef (Tensor.replicate 0 : KCL^[1])
+      timeIt quick (do r.set (← inside f x)) (do return peek K toFloat (← r.get) 0)
+    row s!"dot n={n}" (← run1 fun x => Tensor.replicate (inner KCL x y)) (← run1 fun x => genDot K x y)
+    row s!"sum n={n}" (← run1 fun x => Tensor.replicate (Tensor.sum x)) (← run1 fun x => genSum K x)
+  for m in (if quick then [64] else [64, 1000, 3162]) do
+    let AH : K^[m * m] := Tensor.ofFn fun i => ofFloat (value i.val * 0.01)
+    let A : KCL^[m * m] := Tensor.ofHost AH
+    let A2 : KCL^[m, m] := A.reindex (by simp)
+    let x : KCL^[m] := Tensor.ofHost (Tensor.ofFn fun i => ofFloat (value i.val) : K^[m])
+    let run (f : KCL^[m] → KCL^[m]) : IO Timing := do
+      let r ← IO.mkRef x
+      timeIt quick (do r.set (← inside f x)) (do return peek K toFloat (← r.get) (m / 2))
+    row s!"gemv {m}x{m}" (← run fun x => Tensor.matVecMul A2 x) (← run fun x => genGemv K A x)
+  for m in gemmSizes do
+    let AH : K^[m * m] := Tensor.ofFn fun i => ofFloat (value i.val * 0.01)
+    let A : KCL^[m * m] := Tensor.ofHost AH
+    let A2 : KCL^[m, m] := A.reindex (by simp)
+    let run (f : KCL^[m * m] → KCL^[m * m]) : IO Timing := do
+      let r ← IO.mkRef A
+      timeIt quick (do r.set (← inside f A)) (do return peek K toFloat (← r.get) (m * m / 2 + m / 3))
+    row s!"gemm {m}x{m}x{m}" (← run fun B => (Tensor.matMul A2 (B.reindex (J := Fin m × Fin m) (by simp))).reindex (by simp))
+      (← run fun B => genGemm K A B)
+  -- what `ElemKernel.run` and `zeros` of NumLean's kernel ring pay today for their initial output
+  for n in (if quick then [1000] else [1000, 100000]) do
+    let t ← timeIt true (do let _ ← inside (fun (_ : Unit) => (Tensor.ofFn fun _ => 0 : KCL^[n])) ()) (pure 0)
+    let t' ← timeIt true (do let _ ← inside (fun (_ : Unit) => (Tensor.replicate 0 : KCL^[n])) ()) (pure 0)
+    IO.println s!"| zeros n={n}: `Tensor.ofFn fun _ => 0` against `Tensor.replicate 0` | {fmt t.wall} | {fmt t'.wall} | | | | |"
+
+def main (args : List String) : IO UInt32 := do
+  let quick := args.contains "--quick"
+  OpenCL.enableProfiling
+  IO.println s!"{← OpenCL.deviceInfo}"
+  bench Float32 "Float32" (fun x => x.toFloat32) (fun x => x.toFloat) quick (if quick then [256] else [256, 1024, 2048])
+  if ((← OpenCL.deviceInfo).splitOn "fp64 (double precision): yes").length > 1 then
+    bench Float64 "Float64" (fun x => x) (fun x => x) quick (if quick then [256] else [256, 1024])
+  return if ← failed.get then 1 else 0
+
+end KernelBenchmark
+
+def main (args : List String) : IO UInt32 := KernelBenchmark.main args

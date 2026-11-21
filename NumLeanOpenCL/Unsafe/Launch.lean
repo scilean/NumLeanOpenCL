@@ -15,8 +15,8 @@ model**. The caller wraps it (an `@[implemented_by]` with its own logical body, 
 bounds, its races and its result.
 
 This module is **outside the audited modules** (`Tests/OpenCLTests/Audit.lean` checks `NumLeanOpenCL.Data.*` and
-`NumLeanOpenCL.Spec.*`) and is not imported by `NumLeanOpenCL`: a library that wants it imports
-`NumLeanOpenCL.Unsafe.Launch` and takes over the soundness argument for what it launches.
+`NumLeanOpenCL.Spec.*`): whoever calls it takes over the soundness argument for what it launches. In this library
+that is the driver of the kernel language, `NumLeanOpenCL/Kernel/` (its trusted base is stated in `Kernel/Run.lean`).
 
 * `CLBufferObj` is the run-time object of some `CLBuffer K` with the element type forgotten, so that buffers of
   different element types go into one array (`CLBuffer.toObj`, `CLBuffer.ofObj`: the identity at run time).
@@ -35,7 +35,7 @@ public section
 
 namespace NumLean
 
-universe u
+universe u v
 
 /-- Implementation detail of `CLBufferObj`. -/
 opaque CLBufferObjPointed : NonemptyType
@@ -93,13 +93,17 @@ A constant of the process: the device is chosen once. -/
 @[extern "numleanopencl_max_local_size"]
 unsafe def maxLocalSize (_ : Unit) : Nat := 0
 
-/-- `memoFor key tag make` is `make ()`, **computed once per object `key` and tag** while the entry stays in a
-table of the runtime (`c/numleanopencl_launch.c`: a few thousand slots, a slot is overwritten on a collision).
-The entry is found by the address of `key`; the table holds a reference to `key`, so the address is never another
-object's. It is a memo of a pure function: `make` must depend on `key` and `tag` only. What a driver computes once
-per kernel (the analysis of its integers, its source text) goes through it. -/
+/-- `memoFor key tag make` is `make ()`, **computed once per `key` and tag** while the entry stays in a table
+of the runtime (`c/numleanopencl_launch.c`; a slot is overwritten on a collision). The entry is found by the
+address of the object `key` (the table holds a reference to it, so the address is never another object's), or
+else by the structure of `key`: a hash and then a comparison of the whole object graphs (constructors with their
+scalars, closures by their code and captured values, arrays, strings, numbers). So a key that is built again for
+every call is found too, at the cost of one walk of it. A key that is too large to walk, or that contains an
+object without contents to compare (a thunk, a task, a reference, an external object), is found by its address
+only. It is a memo of a pure function: `make` must depend on the value of `key` and on `tag` only. What a driver
+computes once per kernel (the analysis of its integers, its source text) goes through it. -/
 @[extern "numleanopencl_memo"]
-unsafe def memoFor {α : Type u} {β : Type} (_key : @& α) (_tag : UInt64) (make : Unit → β) : β :=
+unsafe def memoFor {α : Type u} {β : Type v} (_key : @& α) (_tag : UInt64) (make : Unit → β) : β :=
   make ()
 
 end NumLean

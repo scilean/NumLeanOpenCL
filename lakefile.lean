@@ -124,3 +124,10 @@ lean_exe openclBenchmark where
   root := `Benchmarks.OpenCLBenchmark
   moreLinkLibs := #[libNumLeanOpenCLNative]
   moreLinkArgs := numLeanNativeLinkArgs
+
+/-- The benchmark of the generated kernels against the hand-written ones (`Benchmarks/KernelBenchmark.lean`):
+`lake exe kernelBenchmark [--quick]`. -/
+lean_exe kernelBenchmark where
+  root := `Benchmarks.KernelBenchmark
+  moreLinkLibs := #[libNumLeanOpenCLNative]
+  moreLinkArgs := numLeanNativeLinkArgs

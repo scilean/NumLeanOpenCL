@@ -1,0 +1,158 @@
+# The generated OpenCL on a device: findings (2026-11-21)
+
+NumLean's code generator (`NumLean/Kernel/Codegen/`, checkout `ccd6ee49` of the branch `kernel-port`) had only
+been checked by `clang -x cl -fsyntax-only` before the driver of this project (`NumLeanOpenCL/Kernel/`) ran its
+text. This note records what running it found: faults of the generated text, and what else in NumLean stands in
+the way of running kernels on a device. NumLean is not patched from here; each entry has the kernel, the
+symptom, and the fix proposed.
+
+Devices: NVIDIA GeForce RTX 5070 Ti (OpenCL 3.0 CUDA 13.0.100, driver 580.196.07), the device of the tests; and
+PoCL 5.0 on the CPU (`NUMLEAN_OPENCL_DEVICE=0`, LLVM 16), as a second OpenCL compiler.
+
+## Summary
+
+| # | Where | What | Device | State |
+|---|---|---|---|---|
+| F1 | `Kernel.lowerSpmd` (the two copies under `all_in`) | a kernel with barriers gives zeros in the bounds-tested copy | PoCL only | open; the RTX is right |
+| N1 | `ElemKernel.runFlat`, `zeros` of `Kernel/Ring/TensorRingOps.lean` | the initial output is `Tensor.ofFn fun _ => 0`: one device push per element | any device storage | open; blocks the replacement of the hand-written kernels |
+| N2 | `StoreKernel.toKernel`, `ElemKernel.toKernel` at every launch | a fresh `Kernel` object per launch: a cache by object address never hits | driver | worked around in the driver (`memoFor` by structure) |
+| N3 | `Machine/Bound.lean` | launches that the old driver ran as generated code now run the semantics, or with 64-bit integers | any | open; their generated code is not tested on a device |
+| N4 | `Kernel/Complex/`, `StoreKernel`, `kernel% … -> [outs]` | no store kernel and no update in place on `real[2]` buffers | any | open (for the complex scalars) |
+| N5 | NumLean's library target | `NumLean/Kernel/Complex/`, `Kernel/Ring/` are not in the umbrella and had no `.olean` | build | built by `lake` into the read-only checkout's build directory |
+| D1, D2 | this driver | an allocation per launch into a buffer of its own; a panic at `Float64` for an output that is not returned | RTX | found by the tests, fixed |
+
+**No fault of the generated text was found on the RTX.** Every launch of generated code in the 23 test groups
+`Kernel*` of `Tests/OpenCLTests/` (about 2 000 printed checks: per-element kernels, store kernels, work-group
+kernels with shared arrays and barriers, small arrays, integer and `u32` buffers, 32-bit and 64-bit integers,
+grids of 1 to 3 device dimensions, both copies of the code under `all_in`) agrees with the interpreter bit for
+bit at `Float32` and `Float64`, and no NaN payload differs. The kernels with `exp`, `log`, `sin`, `cos` are
+compared within a tolerance (the device's functions are not the host's).
+
+## F1. Barriers under the `all_in` branch (PoCL)
+
+* **Kernel**: `sumLanes 2` (`NumLean/Kernel/Lib/Reduce.lean`), launch of `Tests/OpenCLTests/KernelCodegen.lean`
+  (`n = 37`, `P = 12`, 3 groups of 4 work items). Any kernel with a shared array behaves the same.
+* **Symptom**: on PoCL the three outputs are `0` with `all_in = 0`; with `all_in = 1` they are right
+  (`211, 222, 270`). On the RTX both are right.
+* **Text**: `kmain` is
+
+  ```c
+  __local T s0[4] __attribute__((aligned(128)));
+  for (I z = lid; z < (I)4; z += 4) { s0[z] = (T)0; }
+  barrier(CLK_LOCAL_MEM_FENCE);
+  if (all_in != 0) {
+      … s0[v0] = v2; barrier(CLK_LOCAL_MEM_FENCE); … barrier(…); …   // the copy without tests
+  } else {
+      … if (((I)0 <= v0) && (v0 < (I)4)) { s0[v0] = v2; } barrier(CLK_LOCAL_MEM_FENCE); … // the copy with tests
+  }
+  ```
+
+  Experiments (the text changed by hand and launched with `CLBuffer.launchArgs`): the copy with tests **alone**
+  (the `if (all_in != 0) { … } else` removed) is right on PoCL; with both copies it is wrong whichever branch it
+  is in (the condition negated and the branches swapped: still zeros for the tested copy); removing
+  `reqd_work_group_size`, the alignment attribute or the `min` around `get_local_id` changes nothing.
+* **Reading**: the text is valid OpenCL C (`all_in` is the same for every work item, so all work items of a group
+  meet the same barriers). PoCL 5.0 miscompiles two regions with barriers under one run-time condition. It is a
+  portability fault of the *shape* of the text, not of its meaning.
+* **Proposed fix in `Codegen/Lower.lean`**: for a kernel with barriers (a shared array) do not put the two copies
+  under `Codegen.underFlag` in one function: lower two kernels, `kmain` (tests) and `kmain_in` (no tests), with
+  the same arguments, and let the driver choose the name by the flag (`LaunchSig` gets the second name; the
+  argument `all_in` can stay for the per-element kernels, where there is no barrier). The driver side is one
+  line (`DevPlan.launch` passes the name).
+* **Driver**: no workaround (a rewrite of the text in the driver would be a second code generator). The tests
+  run on the RTX.
+
+## N1. The initial output of a per-element launch is built element by element
+
+* **Where**: `ElemKernel.runFlat` (`NumLean/Kernel/Run/ElemKernel.lean`) launches `k.toKernel.run … (Tensor.ofFn
+  fun _ => 0) …`; `zeros` of `NumLean/Kernel/Ring/TensorRingOps.lean` is `Tensor.ofFn fun _ => 0`; so every
+  `ElemKernel.run`, `Layout.gather`, `sliceT`, `gemmBatch.run`, and every method of `tensorRingOpsOfKernels` that
+  needs an output or partial sums.
+* **Symptom**: on device tensors `Tensor.ofFn` is one device push per element (`ArrayType.ofFn` of this library:
+  a function into device scalars cannot be uploaded as a block): measured 8.3 µs per element on the RTX,
+  **0.83 s for 100 000 zeros**, against 8 µs for `Tensor.replicate 0` (one allocation, one fill launch) at any
+  size (`lake exe kernelBenchmark`, the rows `zeros`). The results are right; the launches are unusable beyond a
+  few thousand elements.
+* **Proposed fix in NumLean**: `Tensor.replicate 0` in `runFlat` and in `zeros` (one fill), and then the launch
+  without initial contents that the plan of the port lists as owed (`Kernel.Covers`: a per-element kernel stores
+  every element, so the output can start uninitialised: `CLBuffer.uninit` here, no fill at all).
+* **Driver**: nothing to do here: the tensor is built before the driver sees it. The tests of this project keep
+  `n ≤ 2000` where they go through `ElemKernel.run`, and use `Kernel.run` with an uploaded `init` elsewhere.
+
+## N2. A kernel object per launch
+
+* **Where**: `StoreKernel.run`/`runInPlace` and `ElemKernel.runFlat` call `KernelOps.run k.toKernel …`. The
+  tables of `Lib/` (`axpyN.cached`, `gatherK.cached`, `scatterK.cached`, …) keep the `StoreKernel` or the
+  `ElemKernel`; `toKernel` then builds a new `Kernel` at every launch. Only the families that are `Kernel`s
+  (`sumLanesN8`, `dotLanesN8`, `gemvLanesN8`, `gemmRegStd`) are the same object at every launch.
+* **Symptom**: a driver that keeps its plan (the polynomial of `Kernel.bound`, the source text) by the address of
+  the kernel object computes them again at every launch: measured 55 µs per launch of `Ops.axpyR` on the host
+  side, against 3 µs for the hand-written `ring_axpy`.
+* **Driver (done)**: `memoFor` (`c/numleanopencl_launch.c`) finds a key by its address and else by its
+  structure (a hash and a comparison of the whole object graph: constructors, closures by code and captured
+  values, arrays, strings, numbers). A launch of `Ops.axpyR` then costs 5 µs more than the hand-written one (the
+  walk of the kernel, the arguments by role, the evaluation of the polynomial).
+* **Proposed fix in NumLean**: keep the `Kernel` in the tables (`axpyN.cachedKernel r := (axpyN r).toKernel`
+  built once, and `StoreKernel.run` of a table entry launching it), or make `toKernel` of a constant a constant
+  (`@[csimp]` as for the tables). Then the address is enough and the walk goes away.
+
+## N3. Launches that no longer get a machine integer width
+
+The one analysis (`Kernel.bound`, `Machine/Bound.lean`) bounds magnitudes without signs and has no interval
+analysis per launch behind it (the old driver had both). Launches that the old tests assert as generated code:
+
+| Kernel (test) | Old | Now | Why |
+|---|---|---|---|
+| `spmv`, `p1Mesh` with plain `AnyBuf.ofInt32` buffers (`KernelIntBuffers`) | i32 | **i64** | the magnitude of the `Int32` storage range is `2^31`, and `Bound.width` asks `< 2^31` |
+| `shiftMax` (the integer primitive `imaxP`, `KernelFunctions`) | i32 | semantics | the range rule of a primitive is asked without the ranges of its arguments (`f.range fun _ => none`) |
+| `ivecOps`, `laplaceExt d`, `coords d` (`int[d]`, `KernelIntVectors`) | i32 | semantics | a small array of integers has no bound (documented in `Bound.lean`) |
+| `zooInt` (`KernelCodegen`: `i % 0`, a counter) | n/a | semantics | a counter has no bound |
+| `farIndex` with the offset `-5e18` (`KernelExamples`) | i64 | semantics | `j - off` is bounded by the sum of the magnitudes, above `2^63` |
+| `spmv` with `Int64` index buffers, not narrowed | semantics | semantics | the storage range does not fit; `AnyBuf.withRange` gives i32 |
+
+The results are right in every case (the semantics runs on the device tensors). The consequences: (1) **the
+generated OpenCL of `int[d]` values, of integer primitives and of `zooInt` has not run on a device** (the host C of
+the same lowering is checked by NumLean's `HostCheck`); (2) a kernel that reads a plain `Int32` index buffer
+computes with 64-bit integers on the device unless the buffer carries a checked range (`AnyBuf.ofInt32In?`).
+The old assertions are kept as `runKnownFailures` in `KernelExamples`, `KernelFunctions`, `KernelIntVectors`,
+`KernelIntBuffers` (not run by the suite). Proposed in NumLean: bound a load from a buffer of integers by its
+signed range (`[-2^31, 2^31 - 1]` fits 32 bits); give the range rule of a primitive the bounds of its arguments;
+bounds for `int[d]` component by component.
+
+## N4. Complex scalars as `real[2]`: what is missing for updates in place
+
+`KernelComplex` runs per-element kernels over buffers, parameters and outputs of `real[2]`
+(`NumLean/Kernel/Complex/Fn.lean`: `cmuladd`, `cmul`, `cconj`, `cscale`, `cadd`, `csub`) on the device, bit for bit
+at both precisions, also through `ElemKernel.runArr` on `Tensor (SmallTensor (CL K) h(2)) (Fin n)`. But:
+`StoreKernel.val` is a real, `Kernel.runInPlace` and `OutDecl.buf` take a `Var bufs .real`, and the outputs of
+`kernel% … -> [outs]` are reals, where kernel functions cannot be called. So an update in place of a complex
+tensor has to be written on the flat buffer of `2 n` reals with the parts written out (`caxpyFlat` in the test),
+or as raw IR with a `real[2]` output (`caxpyStore`). The driver itself has no such limit (an output of small
+arrays is a buffer of scalars).
+
+## N5. Modules outside NumLean's umbrella
+
+`NumLean/Kernel/Complex/`, `NumLean/Kernel/Ring/TensorRingOps.lean` (and the folders `Codegen/`, `Machine/` that
+this driver imports) are not imported by `NumLean.lean`. Those that had no `.olean` in the checkout
+(`Kernel/Complex/`) were compiled by `lake build` of this project into `../NumLean-kp-stable/.lake/build`; no
+source file there was touched. The native objects of the kernel modules were compiled there too, for linking the
+test executable.
+
+## D1, D2. Faults of this driver that the tests found (fixed)
+
+* **D1**: a launch that stores into a buffer of its own (`Kernel.run`, `runAll`) made one allocation: the array
+  of output slots, which held the buffer, was still alive during `CLBuffer.launchArgs` (its size was read after
+  the launch), so the runtime saw a shared buffer and copied it. Fix: the buffers of a launch are one array that
+  is built from values dead after it and passed on (`Prep.launch`, `DevPlan.launch`); `checkLaunch` and the
+  instance tests assert 0 allocations.
+* **D2**: a launch that returns fewer outputs than the kernel has (`Kernel.run` of a two-output kernel) panicked
+  at `Float64` (`buffer element size mismatch`): the empty buffer bound to the missing output was declared with
+  the element size of a real. Fix: its own element size.
+
+## PoCL (information)
+
+With `NUMLEAN_OPENCL_DEVICE=0` the groups without lane kernels pass (per-element and store kernels, relations,
+`gemmTiled`, `gemmReg`, the launches of `KernelWorkGroups`, `KernelPDE`). The kernels of `Lib/Reduce*.lean` fail
+(F1): zeros from `gemvLanesN8` and `tensorSum`, a wrong non-zero value from `sumLanes8` at `n = 700`, NaN in the
+conjugate-gradient solver that uses `dotT`. Only the first case was reduced (F1); the others were not
+investigated.

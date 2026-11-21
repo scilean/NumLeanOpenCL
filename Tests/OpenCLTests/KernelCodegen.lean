@@ -193,23 +193,23 @@ def launches (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCL
   let z (n : Nat) : Tensor K (Fin n) := vec n fun _ => TestReal.ofFloat 0
   let a : K := TestReal.ofFloat 0.7
   -- `axpyK`: a per-element kernel; inside, and with work items and loads beyond the buffers
-  checkLaunch "axpyK" axpyK.toKernel (a, ()) (↑(vec 9 (g K 1)), ↑(vec 9 (g K 2)), ()) [9] (z 9) (.code .i32)
+  checkLaunch "axpyK" axpyK.toKernel (a, ()) (↑(vec 9 (g K 1)), ↑(vec 9 (g K 2)), ()) [9] (z 9) (.code .i32) (inside := true)
   checkLaunch "axpyK_out" axpyK.toKernel (a, ()) (↑(vec 9 (g K 1)), ↑(vec 7 (g K 2)), ()) [12] (vec 10 (g K 3))
   -- `axpyS`: a store kernel, into a separate buffer and in place; with destinations outside
   let y : Tensor K (Fin 13) := vec 13 (g K 4)
   let sp : Env K axpyS.toKernel.sig.params := (a, ((1 : Int), ((2 : Int), ((0 : Int), ((3 : Int), ())))))
-  checkLaunch "axpyS" axpyS.toKernel sp (↑y, ↑(vec 12 (g K 5)), ()) [4] y
+  checkLaunch "axpyS" axpyS.toKernel sp (↑y, ↑(vec 12 (g K 5)), ()) [4] y (inside := true)
   checkInPlace "axpyS" axpyS.toKernel sp (↑y, ↑(vec 12 (g K 5)), ()) [4] .here
   checkLaunch "axpyS_out" axpyS.toKernel sp (↑y, ↑(vec 12 (g K 5)), ()) [7] y
   -- `sumLanes`: a reduction with a halving tree in shared memory
-  checkLaunch "sumLanes" (sumLanes 2) ((37 : Int), ((12 : Int), ())) (↑(vec 37 (g K 6)), ()) [3] (z 3)
-  checkLaunch "sumLanes0" (sumLanes 0) ((10 : Int), ((2 : Int), ())) (↑(vec 10 (g K 6)), ()) [2] (z 2)
+  checkLaunch "sumLanes" (sumLanes 2) ((37 : Int), ((12 : Int), ())) (↑(vec 37 (g K 6)), ()) [3] (z 3) (inside := true)
+  checkLaunch "sumLanes0" (sumLanes 0) ((10 : Int), ((2 : Int), ())) (↑(vec 10 (g K 6)), ()) [2] (z 2) (inside := true)
   -- `gemmReg`: vector loads (`K` even) and scalar loads (`K` odd), a partial last slice, groups of two items
   let gemm (name : String) (k : Kernel) (hp : k.sig.params = [.int, .int, .int]) (hb : k.sig.bufs = [.real, .real])
       (bm bn I J KK : Nat) : IO Unit :=
     checkLaunch name k (hp ▸ ((I : Int), ((J : Int), ((KK : Int), ()))))
       (hb ▸ (↑(vec (I * KK) (g K 7)), ↑(vec (KK * J) (g K 8)), ())) [(I + bm - 1) / bm, (J + bn - 1) / bn]
-      (z (I * J))
+      (z (I * J)) (inside := true)
   gemm "gemmReg_a" (gemmReg 1 2 1 1 2 2) rfl rfl 2 4 5 6 7
   gemm "gemmReg_b" (gemmReg 1 2 1 1 2 2) rfl rfl 2 4 4 8 8
   gemm "gemmReg_c" (gemmReg 2 2 1 2 1 1) rfl rfl 2 4 3 5 4
@@ -225,7 +225,7 @@ def launches (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCL
   let s3 : SmallTensor K h(3) := SmallTensor.ofFlat fun c => g K 12 c.val
   let pv : Tensor (SmallTensor K h(3)) (Fin 5) := vecs 5 h(3) fun i c => g K 13 (3 * i + c)
   for j in [(1 : Int), 5, -1] do
-    checkLaunch s!"zooVec_{j.natAbs}" zooVec.toKernel (s3, (j, ())) (AnyBuf.ofTensorArr pv, ()) [5] (z 15)
+    checkLaunch s!"zooVec_{j.natAbs}" zooVec.toKernel (s3, (j, ())) (AnyBuf.ofTensorArr pv, ()) [5] (z 15) (inside := true)
   checkLaunch "zooVec_out" zooVec.toKernel (s3, ((0 : Int), ())) (AnyBuf.ofTensorArr pv, ()) [6] (z 16)
   -- buffers of integers, stored in 32 and in 64 bits
   let rowptr : Array Nat := #[0, 2, 3, 3, 6, 7]
@@ -235,37 +235,37 @@ def launches (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCL
   let rp64 : Tensor Int64 (Fin 6) := Tensor.ofFn fun i => Int64.ofNat rowptr[i.val]!
   let cl64 : Tensor Int64 (Fin 7) := Tensor.ofFn fun i => Int64.ofNat col[i.val]!
   checkLaunch "spmv32" spmv.toKernel () (AnyBuf.ofInt32 rp32, AnyBuf.ofInt32 cl32, ↑(vec 7 (g K 14)), ↑(vec 5 (g K 15)), ())
-    [5] (z 5)
+    [5] (z 5) (inside := true)
   checkLaunch "spmv64" spmv.toKernel () (AnyBuf.ofInt64 rp64, AnyBuf.ofInt32 cl32, ↑(vec 7 (g K 14)), ↑(vec 5 (g K 15)), ())
-    [5] (z 5)
+    [5] (z 5) (inside := true)
   checkLaunch "spmv64b" spmv.toKernel () (AnyBuf.ofInt32 rp32, AnyBuf.ofInt64 cl64, ↑(vec 7 (g K 14)), ↑(vec 5 (g K 15)), ())
-    [5] (z 5)
+    [5] (z 5) (inside := true)
   -- a buffer of `u32` and the unsigned primitives
   let tu : Tensor UInt32 (Fin 11) := Tensor.ofFn fun i => UInt32.ofNat (i.val * i.val * 7919 + 12345)
-  checkLaunch "hashed" hashed.toKernel () (AnyBuf.ofUInt32 tu, ()) [11] (z 11)
+  checkLaunch "hashed" hashed.toKernel () (AnyBuf.ofUInt32 tu, ()) [11] (z 11) (inside := true)
   -- small arrays of integers; unsigned integers and a `bool` as parameters and locals
-  checkLaunch "ivecOps" ivecOps.toKernel () () [12] (z 12)
-  checkLaunch "wangHash" wangHash.toKernel ((2463534242 : UInt32), ()) () [10] (z 10)
-  checkLaunch "xorshift" xorshift.toKernel () () [10] (z 10)
-  checkLaunch "edges" edges.toKernel () () [10] (z 10)
-  checkLaunch "scramble" scramble.toKernel () (↑(vec 9 (g K 21)), ()) [14] (z 14)
+  checkLaunch "ivecOps" ivecOps.toKernel () () [12] (z 12) (inside := true)
+  checkLaunch "wangHash" wangHash.toKernel ((2463534242 : UInt32), ()) () [10] (z 10) (inside := true)
+  checkLaunch "xorshift" xorshift.toKernel () () [10] (z 10) (inside := true)
+  checkLaunch "edges" edges.toKernel () () [10] (z 10) (inside := true)
+  checkLaunch "scramble" scramble.toKernel () (↑(vec 9 (g K 21)), ()) [14] (z 14) (inside := true)
   for flip in [true, false] do
     checkLaunch s!"mix_{flip}" mix.toKernel ((TestReal.ofFloat (-0.5) : K), ((TestReal.ofFloat 0.8 : K), (flip, ())))
-      (↑(vec 12 (g K 22)), ()) [12] (z 12)
+      (↑(vec 12 (g K 22)), ()) [12] (z 12) (inside := true)
   -- a buffer and an output of small arrays, a buffer of integers with two axes, `inv`, `det`, `matmul`
   let nodes : Tensor (SmallTensor K h(2)) (Fin 4) := vecs 4 h(2) fun i c =>
     TestReal.ofFloat (if c == 0 then Float.ofNat (i % 2) else Float.ofNat (i / 2)) + TestReal.ofFloat 0.1 * g K 16 (2 * i + c)
   let tri : Tensor Int32 (Fin 2 × Fin 3) := Tensor.ofFn fun ta => Int32.ofNat (#[0, 1, 3, 0, 3, 2][3 * ta.1.val + ta.2.val]!)
-  checkLaunch "meshK" meshK.toKernel () (AnyBuf.ofTensorArr nodes, AnyBuf.ofInt32 tri, ()) [2] (z 18)
+  checkLaunch "meshK" meshK.toKernel () (AnyBuf.ofTensorArr nodes, AnyBuf.ofInt32 tri, ()) [2] (z 18) (inside := true)
   -- the position on the axes of the launch: the device's grid, a missing axis, and by divisions
-  checkLaunch "outerK" outerK.toKernel () (↑(vec 3 (g K 17)), ↑(vec 4 (g K 18)), ()) [3, 4] (z 12)
-  checkLaunch "outerK_1" outerK.toKernel () (↑(vec 5 (g K 17)), ↑(vec 1 (g K 18)), ()) [5] (z 5)
-  checkLaunch "mixedAxes" mixedAxes.toKernel () (↑(vec 31 (g K 19)), ()) [2, 3, 4] (z 24)
+  checkLaunch "outerK" outerK.toKernel () (↑(vec 3 (g K 17)), ↑(vec 4 (g K 18)), ()) [3, 4] (z 12) (inside := true)
+  checkLaunch "outerK_1" outerK.toKernel () (↑(vec 5 (g K 17)), ↑(vec 1 (g K 18)), ()) [5] (z 5) (inside := true)
+  checkLaunch "mixedAxes" mixedAxes.toKernel () (↑(vec 31 (g K 19)), ()) [2, 3, 4] (z 24) (inside := true)
   -- a shared array of vectors, with a store and a load outside it
   checkLaunch "sharedVecs" sharedVecs () (↑(vec 6 (g K 23)), ()) [2] (z 6)
   -- a work-group program with a loop of the group
   for rounds in [(3 : Int), 0] do
-    checkLaunch s!"twoSteps_{rounds}" twoSteps (rounds, ((2 : Int), ())) (↑(vec 24 (g K 20)), ()) [2, 2] (z 24)
+    checkLaunch s!"twoSteps_{rounds}" twoSteps (rounds, ((2 : Int), ())) (↑(vec 24 (g K 20)), ()) [2, 2] (z 24) (inside := true)
 
 def run : IO Unit := do
   launches Float32

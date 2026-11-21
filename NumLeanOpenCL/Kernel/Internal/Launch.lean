@@ -8,8 +8,9 @@ public import NumLeanOpenCL.Unsafe.Launch
 
 Unsafe code, used by the `@[implemented_by]` bodies of `Kernel/Run.lean` only:
 
-* `planOf`, `sourceOf`: the plan of a kernel object and its source text for a precision, an integer width and a
-  storage of its integer buffers, each computed once per kernel object (`memoFor`). The text is
+* `planOf`, `sourceOf`: the plan of a kernel and its source text for a precision, an integer width and a
+  storage of its integer buffers, each computed once per kernel (`memoFor`: by the address of the kernel object,
+  or by its structure). The text is
   `Kernel.toOpenCL`: one text per (kernel, precision, width, storage), independent of the numbers of a launch,
   so the program cache of the runtime builds it once;
 * `IntStore.toObj`, `AnyBuf.toObj`, `Ins.objs`: the device buffers of the inputs;
@@ -30,7 +31,10 @@ namespace NumLean.KernelLang
 
 open NumLean NumLean.Tensor
 
-/-- The plan of the kernel object `k`, computed once. -/
+/-- The plan of the kernel `k`, computed once: `memoFor` finds it by the address of the kernel object, or else by
+the structure of the kernel (a kernel that is built again at every call, as `StoreKernel.toKernel` of a store
+kernel that is a constant, costs one walk of its tree, not the analysis of its integers). The plan keeps the
+kernel object it was made for (`DevPlan.kernel`), which is the key of the source texts. -/
 unsafe def planOf (k : Kernel) : DevPlan := memoFor k 0 fun _ => k.devPlan
 
 /-- The storage of the integer buffers as bits (two per buffer), with the precision and the width: the tag of a
@@ -43,12 +47,12 @@ def sourceTag (p : Prec) (w : IntW) (istore : List (Nat × Bool)) : Option UInt6
     let pw : UInt64 := (match p with | .f32 => 0 | .f64 => 2) + (match w with | .i32 => 0 | .i64 => 1)
     some ((bits * 4 + pw) * 2 + 1)
 
-/-- The source text of the kernel object `k` (`Kernel.toOpenCL`), generated once per precision, width and storage
+/-- The source text of the kernel of a plan (`Kernel.toOpenCL`), generated once per precision, width and storage
 of the integer buffers: the same `String` object at every launch, which the runtime finds by its address. -/
-unsafe def sourceOf (k : Kernel) (p : Prec) (w : IntW) (istore : List (Nat × Bool)) : String :=
+unsafe def sourceOf (plan : DevPlan) (p : Prec) (w : IntW) (istore : List (Nat × Bool)) : String :=
   match sourceTag p w istore with
-  | some tag => memoFor k tag fun _ => k.toOpenCL p w istore
-  | none => k.toOpenCL p w istore
+  | some tag => memoFor plan.kernel tag fun _ => plan.kernel.toOpenCL p w istore
+  | none => plan.kernel.toOpenCL p w istore
 
 /-- A buffer of integers on the device, with its element size: a host buffer is uploaded (one upload per launch;
 keep the buffer on the device with `AnyBuf.toDevice` or `AnyBuf.ofCLInt32` to avoid it), a device buffer is
@@ -60,41 +64,43 @@ unsafe def IntStore.toObj : IntStore → CLBufferObj × Nat
   | .u64 b => ((CLBuffer.ofBuffer b).toObj, 8)
   | .dev bytes _ h => (unsafeCast h, bytes)
 
-/-- Where an output of a launch is stored: in the buffer of the input `i`, or in a buffer of its own; with its
-number of scalars. -/
+/-- Where an output of a launch is stored: in the buffer of the input `i`, or in the buffer number `f` of the
+buffers of the launch that are not inputs; with its number of scalars. -/
 inductive OutSlot where
   | input (i m : Nat)
-  | fresh (b : CLBufferObj) (m : Nat)
+  | fresh (f m : Nat)
 
 /-- The number `n` rounded up to a multiple of `b`. -/
 def roundUp (n b : Nat) : Nat := (n + b - 1) / b * b
 
 /-- **One launch of the generated code** `src` of a kernel with the plan `p`, with the integers `w`: a grid of
-`gdims` groups. `ins` are the buffers of the inputs with their element sizes, `sizes` their numbers of elements,
-`dims` their extents; `outs` says where every output is stored (an output beyond `outs` is not stored: it gets an
-empty buffer); `params` are the machine values of the parameters; `eb` is the size of a real. The result has, for
-every entry of `outs`, the buffer that holds that output after the launch.
+`gdims` groups. `bufs` are the buffers of the launch: those of the `nin` inputs, then the buffers of the outputs
+that have one of their own; `ebs` are their element sizes, `sizes` the numbers of elements of the inputs, `dims`
+their extents; `outs` says where every output is stored (an output beyond `outs` is not stored: it gets an empty
+buffer); `params` are the machine values of the parameters. The result has, for every
+entry of `outs`, the buffer that holds that output after the launch.
+
+**`bufs` must hold the only reference to a buffer that is to be written in place** (`CLBuffer.launchArgs`): this
+function passes the array on and keeps nothing else that holds a buffer, and its callers build the array from
+values that are dead after it.
 
 The device launch is what `Kernel.launchSig` asks for: the axis `a` is the device dimension `rank - 1 - a`; a
 kernel without work-groups runs on a global size rounded up (the work items beyond the grid return at once); a
 kernel with work-groups runs in work-groups of its own extents, over the grid when the kernel reads its position
 from the device, and else over `axesSize gdims` groups along the last axis. -/
-unsafe def DevPlan.launch (p : DevPlan) (src options : String) (w : IntW) (eb : Nat) (ins : Array (CLBufferObj × Nat))
-    (sizes : Array Nat) (dims : Array (List Nat)) (gdims : List Nat) (outs : Array OutSlot)
-    (params : Array (Array ByteArray)) (allIn : Bool) : Array CLBufferObj :=
-  let nin := ins.size
-  let ebs := ins.map (·.2)
-  let bufs := ins.map (·.1)
-  -- the buffers of the outputs: the position among the buffers and the number of scalars of each
-  let (bufs, ebs, slots) := outs.foldl (init := (bufs, ebs, (#[] : Array (Nat × Nat)))) fun (bufs, ebs, slots) o =>
-    match o with
-    | .input i m => (bufs, ebs, slots.push (i, m))
-    | .fresh b m => (bufs.push b, ebs.push eb, slots.push (bufs.size, m))
+unsafe def DevPlan.launch (p : DevPlan) (src options : String) (w : IntW) (bufs : Array CLBufferObj)
+    (ebs : Array Nat) (nin : Nat) (sizes : Array Nat) (dims : Array (List Nat)) (gdims : List Nat)
+    (outs : Array OutSlot) (params : Array (Array ByteArray)) (allIn : Bool) : Array CLBufferObj :=
+  let nouts := outs.size
+  -- the position among the buffers and the number of scalars of every output
+  let slots : Array (Nat × Nat) := outs.map fun
+    | .input i m => (i, m)
+    | .fresh f m => (nin + f, m)
   -- an output of the kernel that the launch does not return: an empty buffer, so every store to it is dropped
   let (bufs, ebs, slots) :=
     if slots.size < p.outWidths.size then
       let e : CLBuffer UInt32 := CLBuffer.emptyWithCapacity 0
-      (bufs.push e.toObj, ebs.push eb,
+      (bufs.push e.toObj, ebs.push 4,
         slots ++ Array.replicate (p.outWidths.size - slots.size) (bufs.size, 0))
     else (bufs, ebs, slots)
   let written := (Array.range bufs.size).map fun i => slots.any (·.1 == i)
@@ -126,7 +132,7 @@ unsafe def DevPlan.launch (p : DevPlan) (src options : String) (w : IntW) (eb : 
       ((Array.range D).map fun d => groups (D - 1 - d) * p.wg.getD (D - 1 - d) 1,
         (Array.range D).map fun d => p.wg.getD (D - 1 - d) 1)
   let r := CLBuffer.launchArgs src options Codegen.fnName bufs ebs written scalars order gsz lsz
-  slots.extract 0 outs.size |>.map fun s => r[s.1]!
+  slots.extract 0 nouts |>.map fun s => r[s.1]!
 
 section
 
@@ -145,9 +151,9 @@ unsafe def tensorOf (m : Nat) (b : CLBufferObj) : Tensor KCL (Fin m) :=
   let buf : CLBuffer K := CLBuffer.ofObj K b
   if h : buf.size = m then ⟨buf, by simpa using h⟩ else Tensor.ofFn fun _ => 0
 
-/-- The buffers of the tensors of the outputs, as outputs with buffers of their own. -/
-unsafe def Outs.slots {ms : List Nat} (outs : Outs KCL ms) : List OutSlot :=
-  (Outs.storages outs).map fun s => .fresh s.1.toObj s.2
+/-- The buffers of the tensors of the outputs. -/
+unsafe def Outs.objs {ms : List Nat} (outs : Outs KCL ms) : Array CLBufferObj :=
+  ((Outs.storages outs).map fun s => s.1.toObj).toArray
 
 /-- The tensors of the outputs from their buffers after a launch. -/
 unsafe def Outs.ofObjs : (ms : List Nat) → List CLBufferObj → Outs KCL ms
@@ -161,15 +167,15 @@ unsafe def deviceWidthOf (p : DevPlan) (k : Kernel) (params : Env KCL k.sig.para
     (gdims ms : List Nat) : Option IntW :=
   if p.wg.isEmpty || p.lsize ≤ maxLocalSize () then
     p.width (k.atoms params (Ins.views k.sig.bufs ins) gdims (p.osizes ms) (Ins.emags k.sig.bufs ins)) gdims
-  else none
+  else dbgTrace s!"NumLeanOpenCL: a work-group of {p.lsize} work items is more than the device has" fun _ => none
 
 /-- The launch stores nothing: no group, no work item in a group, or no scalar in any output. -/
 def nothingToDo (p : DevPlan) (gdims ms : List Nat) : Bool :=
   axesSize gdims == 0 || p.lsize == 0 || ms.all (· == 0) || p.outWidths.isEmpty
 
-/-- What a launch takes from the kernel, the parameters and the inputs: the source text and the build options,
-the machine values of the parameters, and the buffers of the inputs with their numbers of elements and their
-extents. -/
+/-- What a launch takes from the kernel, the parameters and the inputs, besides the buffers: the source text and
+the build options, the machine values of the parameters, the numbers of elements and the extents of the
+inputs. It holds no buffer. -/
 structure Prep where
   src : String
   options : String
@@ -177,25 +183,28 @@ structure Prep where
   args : Array (Array ByteArray)
   sizes : Array Nat
   dims : Array (List Nat)
-  objs : Array (CLBufferObj × Nat)
 
-/-- The source and the arguments of a launch of `k` with the integers `w` on the inputs `ins`. After it a body
-does not mention `ins` again, so that the launch holds the only reference to the buffer of an input that it
-stores into. -/
-unsafe def prepare (k : Kernel) (w : IntW) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs) : Prep :=
-  { src := sourceOf k (CLReal.prec K) w (Ins.istore k.sig.bufs ins)
+/-- The source and the arguments of a launch of `k` with the integers `w` on the inputs `ins`. -/
+unsafe def prepare (p : DevPlan) (k : Kernel) (w : IntW) (params : Env KCL k.sig.params)
+    (ins : Ins KCL k.sig.bufs) : Prep :=
+  { src := sourceOf p (CLReal.prec K) w (Ins.istore k.sig.bufs ins)
     options := CLReal.options K
     eb := CLReal.elemBytes K
     args := (Env.toArgs (K := K) w k.sig.params params).toArray
     sizes := (Ins.sizes k.sig.bufs ins).toArray
-    dims := (Ins.dimss k.sig.bufs ins).toArray
-    objs := (Ins.objs k.sig.bufs ins).toArray }
+    dims := (Ins.dimss k.sig.bufs ins).toArray }
 
-/-- The launch of the generated code on prepared inputs, with the outputs stored as `outs` says
-(`DevPlan.launch`). -/
-unsafe def Prep.launch (x : Prep) (p : DevPlan) (w : IntW) (gdims : List Nat) (outs : Array OutSlot)
-    (allIn : Bool) : Array CLBufferObj :=
-  p.launch x.src x.options w x.eb x.objs x.sizes x.dims gdims outs x.args allIn
+/-- The launch of the generated code on the buffers `io` of the inputs (with their element sizes) and the
+buffers `fresh` of the outputs that have one of their own, with the outputs stored as `outs` says
+(`DevPlan.launch`). Inlined into the bodies below, where `io` and `fresh` are values that are dead after it: the
+array of the launch then holds the only reference of this code to every buffer. -/
+@[inline] unsafe def Prep.launch (x : Prep) (p : DevPlan) (w : IntW) (gdims : List Nat)
+    (io : List (CLBufferObj × Nat)) (fresh : Array CLBufferObj) (outs : Array OutSlot) (allIn : Bool) :
+    Array CLBufferObj :=
+  let ebs := (io.map (·.2)).toArray ++ fresh.map fun _ => x.eb
+  let nin := io.length
+  let bufs := (io.map (·.1)).toArray ++ fresh
+  p.launch x.src x.options w bufs ebs nin x.sizes x.dims gdims outs x.args allIn
 
 /-! ### The launches
 
@@ -203,18 +212,20 @@ The four launches without the proofs that `KernelOps` demands (`Kernel.runUnchec
 the same with or without them, since they are erased. They are named so that a test of the generated code can
 launch a kernel whose independence it has not proved, and compare with the interpreter. -/
 
-/-- One launch that stores into the buffer of `init` (the body of `runCL`, without the proof). -/
+/-- One launch that stores into the buffer of `init` (the body of `runCL`, without the proof). `inBounds`: the
+caller states that every load and every store of the launch is inside its buffer, and the launch runs the
+generated code without bounds tests (for the tests of that code; the instances never set it). -/
 unsafe def Kernel.runUnchecked (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
-    (gdims : List Nat) {m : Nat} (init : Tensor KCL (Fin m)) : Tensor KCL (Fin m) :=
+    (gdims : List Nat) {m : Nat} (init : Tensor KCL (Fin m)) (inBounds : Bool := false) : Tensor KCL (Fin m) :=
   let p := planOf k
   if nothingToDo p gdims [m] then init
   else
     match deviceWidthOf p k params ins gdims [m] with
     | some w =>
-      let allIn := k.deviceAllIn params ins gdims [m]
-      let slots := #[OutSlot.fresh init.data.toObj m]
-      let x := prepare k w params ins
-      tensorOf m (x.launch p w gdims slots allIn)[0]!
+      let allIn := inBounds || k.deviceAllIn params ins gdims [m]
+      let x := prepare p k w params ins
+      let io := Ins.objs k.sig.bufs ins
+      tensorOf m (x.launch p w gdims io #[init.data.toObj] #[.fresh 0 m] allIn)[0]!
     | none => dbgTrace (slowMessage p gdims) fun _ => k.evalTensor params ins gdims init
 
 /-- One launch that reads and stores into the buffer of the input `j` (the body of `runInPlaceCL`, without the
@@ -228,9 +239,9 @@ unsafe def Kernel.runInPlaceUnchecked (k : Kernel) (params : Env KCL k.sig.param
     match deviceWidthOf p k params ins gdims [m] with
     | some w =>
       let allIn := k.deviceAllIn params ins gdims [m]
-      let slots := #[OutSlot.input j.idx m]
-      let x := prepare k w params ins
-      (tensorOf m (x.launch p w gdims slots allIn)[0]! : Tensor KCL (Fin m))
+      let x := prepare p k w params ins
+      let io := Ins.objs k.sig.bufs ins
+      (tensorOf m (x.launch p w gdims io #[] #[.input j.idx m] allIn)[0]! : Tensor KCL (Fin m))
     | none => dbgTrace (slowMessage p gdims) fun _ => k.evalTensor params ins gdims (ins.get j).tensor
 
 /-- One launch that stores into the buffers of all the outputs (the body of `runAllCL`, without the proof). -/
@@ -242,15 +253,23 @@ unsafe def Kernel.runAllUnchecked (k : Kernel) (params : Env KCL k.sig.params) (
     match deviceWidthOf p k params ins gdims ms with
     | some w =>
       let allIn := k.deviceAllIn params ins gdims ms
-      let slots := (Outs.slots inits).toArray
-      let x := prepare k w params ins
-      Outs.ofObjs ms (x.launch p w gdims slots allIn).toList
+      let x := prepare p k w params ins
+      let io := Ins.objs k.sig.bufs ins
+      let slots := (ms.zipIdx.map fun (m, f) => OutSlot.fresh f m).toArray
+      Outs.ofObjs ms (x.launch p w gdims io (Outs.objs inits) slots allIn).toList
     | none => dbgTrace (slowMessage p gdims) fun _ => k.evalAll params ins gdims inits
 
-/-- The declared outputs as the outputs of a launch: a tensor of its own, or the buffer of an input. -/
-unsafe def OutDecl.slots {Γ : List Ty} (ins : Ins KCL Γ) (ds : List (OutDecl Γ)) (inits : OutDecl.Inits KCL ds) :
-    List OutSlot :=
-  (OutDecl.places ins ds inits).map fun s => s.1.elim (fun d => .fresh d.toObj s.2) (fun i => .input i s.2)
+/-- The buffers of the declared outputs that have a tensor of their own, in order. -/
+unsafe def OutDecl.objs {Γ : List Ty} (ins : Ins KCL Γ) (ds : List (OutDecl Γ)) (inits : OutDecl.Inits KCL ds) :
+    Array CLBufferObj :=
+  ((OutDecl.places ins ds inits).filterMap fun s => s.1.elim (fun d => some d.toObj) (fun _ => none)).toArray
+
+/-- The declared outputs as the outputs of a launch: the buffer of its own tensor (numbered in order), or the
+buffer of an input. -/
+def OutDecl.slots {Γ : List Ty} (sizes : List Nat) : List (OutDecl Γ) → Nat → List OutSlot
+  | [], _ => []
+  | .fresh m :: ds, f => .fresh f m :: OutDecl.slots sizes ds (f + 1)
+  | .buf v :: ds, f => .input v.idx (sizes.getD v.idx 0) :: OutDecl.slots sizes ds f
 
 /-- One launch that stores every output as declared (the body of `runAllInPlaceCL`, without the proofs). -/
 unsafe def Kernel.runAllInPlaceUnchecked (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
@@ -263,9 +282,11 @@ unsafe def Kernel.runAllInPlaceUnchecked (k : Kernel) (params : Env KCL k.sig.pa
     match deviceWidthOf p k params ins gdims ms with
     | some w =>
       let allIn := k.deviceAllIn params ins gdims ms
-      let slots := (OutDecl.slots ins ds inits).toArray
-      let x := prepare k w params ins
-      (Outs.ofObjs ms (x.launch p w gdims slots allIn).toList : Outs KCL ms)
+      let x := prepare p k w params ins
+      let slots := (OutDecl.slots (Γ := k.sig.bufs) x.sizes.toList ds 0).toArray
+      let fresh := OutDecl.objs ins ds inits
+      let io := Ins.objs k.sig.bufs ins
+      (Outs.ofObjs ms (x.launch p w gdims io fresh slots allIn).toList : Outs KCL ms)
     | none => dbgTrace (slowMessage p gdims) fun _ => k.evalAll params ins gdims (OutDecl.outs ins ds inits)
 
 /-- Run-time body of `runCL`. -/
