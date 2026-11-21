@@ -6,7 +6,7 @@ local and keeps the logical bodies of the `CLBuffer` operations in terms of NumL
 Checked against NumLean `v4.36.0` (`227fc76`). Closed by NumLean since `v4.35.0` and removed here: `Buffer.extract`
 (O1), `ToString`/`Repr` of `Complex32` (O2), the generic `HasDefaultFlatRepr (X × Y) Ks` (O3), the class methods at a
 concrete storage (they elaborate now, e.g. `TensorRingOps.tensorAxpy (Ks := CLBuffer Float32) …`), the element-wise `map`
-hook (O9: `TensorKernelOps`/`ComplexTensorKernelOps`, implemented here as kernels printed from the `KernelExpr`), the zero
+hook (O9: `TensorKernelOps`/`ComplexTensorKernelOps`, implemented here as kernels printed from the `MapExpr`), the zero
 fill of `matVecMul`/`matMul` (O11: `tensorGemvNew`/`tensorGemmNew`), `Tensor.head` and `Tensor.asView` (O12a/b), and the
 operators' exclusivity contract and the pure evaluation of tensor expressions (documented in NumLean's `Tensor.instAdd`, …
 and `ArrayType` docstrings), and the two-pass `Tensor.softmax` (5 device launches; since `v4.36.0`).

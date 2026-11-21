@@ -1,7 +1,7 @@
 // Kernel maps (plan Phase 10, s4, s5): the externs of `NumLeanOpenCL/Data/Kernel/Map.lean` and `ComplexMap.lean`,
 // NumLean's `TensorKernelOps` / `ComplexTensorKernelOps` on device tensors of real (`Float32`, `Float64`) and complex
 // (`Complex32`, `Complex64`; `opencl/kcmap.cl`) scalars. The kernels are `opencl/kmap.cl`, compiled after a
-// prelude that the Lean side generates from the `KernelExpr` (`KF1`/`KF2`, `KPARAMS`, `KLOAD`); the program cache
+// prelude that the Lean side generates from the `MapExpr` (`KF1`/`KF2`, `KPARAMS`, `KLOAD`); the program cache
 // keys on the prelude's text (`numleanopencl_get_kernel_prelude`), so a printed kernel is built once per process.
 // The parameters are device scalars, each passed as the triple of plan rule 2 (`numleanopencl_scalar_set_args`:
 // host by value, pending as its `cl_mem`, no sync).

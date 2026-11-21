@@ -9,11 +9,14 @@ package NumLeanOpenCL where
   -- NumLean's generic code specialised here calls `fma` (`NumLean/Interfaces/README.md`)
   moreLeancArgs := #["-mfma", "-ffp-contract=off"]
 
-require NumLean from git "git@github.com:scilean/NumLean.git" @ "fd77f9cb93a0daec4689c08a7b2b1d2896dd0ab0"
+-- A path dependency on a checkout of NumLean's branch `kernel-port` (a sibling directory of this one). The pin to a
+-- commit of that branch (`require NumLean from git … @ "<rev>"`) returns when the branch is merged.
+require NumLean from "../NumLean-kp-stable"
 
-/-- NumLean's native library (built in `.lake/packages/NumLean`), needed by executables that use NumLean's externs. -/
+/-- NumLean's native library (built in the path dependency, `../NumLean-kp-stable/.lake/build/lib`), needed by
+executables that use NumLean's externs. With the git pin the directory is `.lake/packages/NumLean/.lake/build/lib`. -/
 def numLeanNativeLinkArgs : Array String :=
-  let dir := (__dir__ / ".lake" / "packages" / "NumLean" / ".lake" / "build" / "lib").toString
+  let dir := (__dir__ / ".." / "NumLean-kp-stable" / ".lake" / "build" / "lib").normalize.toString
   #[s!"-L{dir}", "-lNumLeanNative", s!"-Wl,-rpath,{dir}"]
 
 def hexByte (b : UInt8) : String :=

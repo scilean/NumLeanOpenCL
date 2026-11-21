@@ -3,7 +3,7 @@ module
 public import NumLeanOpenCL.Data.Ring
 public import NumLean.Interface.TensorKernel
 public import NumLean.Interface.Host.Internal.TensorKernel
-public import NumLean.Kernel.CExpr
+public import NumLean.Kernel.MapExpr.C
 public import NumLean.Scalar.Internal.Float32.CNames
 public import NumLean.Scalar.Internal.Float64.CNames
 
@@ -12,7 +12,7 @@ public import NumLean.Scalar.Internal.Float64.CNames
 
 `Tensor.map`, `zipWith`, `mapMax`, `mapSum` (and through them NumLean's `maxEntry`, `minEntry`, `sumExpSub`,
 `logSumExp`, `softmax`) on `(CL K)^[n]` for `K = Float32, Float64` run as **one kernel** (two stages for the
-reductions). NumLean's `compile_kernel` gives each method the function `f` and a `KernelExpr` `k` with the proof
+reductions). NumLean's `compile_map` gives each method the function `f` and a `MapExpr` `k` with the proof
 that `k` computes `f`; this instance prints `k` and ignores `f` at run time:
 
 * `prelude k` is the text compiled before `opencl/kmap.cl` (`c/numleanopencl_kmap.c`): `KF1(v0)`/`KF2(v0, v1)` is
@@ -49,9 +49,9 @@ class CLKernelScalar (K : Type) where
 instance : CLKernelScalar Float32 := ⟨Float32.toCHexLiteral⟩
 instance : CLKernelScalar Float64 := ⟨Float64.toCHexLiteral⟩
 
-/-- This backend's names for `KernelExpr.toCExpr`: OpenCL's overloaded built-ins and the `k_min`/`k_max` of
+/-- This backend's names for `MapExpr.toCExpr`: OpenCL's overloaded built-ins and the `k_min`/`k_max` of
 `opencl/kmap.cl`; a literal is printed from its host value (`toHost` of a literal is a host scalar: no sync). -/
-def clKernelNames {K KCL : Type} [OpenCLType K KCL] [CLKernelScalar K] : KernelCNames KCL where
+def clKernelNames {K KCL : Type} [OpenCLType K KCL] [CLKernelScalar K] : MapCNames KCL where
   lit c := CLKernelScalar.cLit (OpenCLType.toHost c : K)
   abs := "fabs"
   sqrt := "sqrt"
@@ -65,7 +65,7 @@ def clKernelNames {K KCL : Type} [OpenCLType K KCL] [CLKernelScalar K] : KernelC
 /-- The generated prelude of `opencl/kmap.cl` for the tree `k` of `nvar` inputs (1 or 2) and `nparam`
 parameters: `KPARAMS`, `KLOAD` and `KF1`/`KF2`. -/
 def prelude {K KCL : Type} [OpenCLType K KCL] [CLKernelScalar K] {nvar nparam : Nat}
-    (k : KernelExpr KCL nvar nparam) : String :=
+    (k : MapExpr KCL nvar nparam) : String :=
   let ps := List.range nparam
   let decls := String.join (ps.map fun i => s!", T p{i}_val, __global const T* p{i}_buf, int p{i}_dev")
   let loads := String.join (ps.map fun i => s!"T p{i} = p{i}_dev ? p{i}_buf[0] : p{i}_val; ")
@@ -118,8 +118,8 @@ end Raw
 @[inline] unsafe def tensorMapBufImpl {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
     [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)] [CLKernelScalar K]
     [Inhabited K] [RingOps K] [Star K] [HasDefaultFlatRepr K (Buffer K)] [CLRoundingSpec K]
-    {nparam : Nat} (f : CL K → CL K) (k : KernelExpr (CL K) 1 nparam)
-    (params : Fin nparam → CL K) (_hk : IsKernel₁ k params f) {r : Rank} {n : Nat} {shape : Shape r}
+    {nparam : Nat} (f : CL K → CL K) (k : MapExpr (CL K) 1 nparam)
+    (params : Fin nparam → CL K) (_hk : IsMap₁ k params f) {r : Rank} {n : Nat} {shape : Shape r}
     (xs : (CL K)^[n]) (xmap : Layout shape h(n)) (_hxmap : xmap.Injective) : CLBuffer K :=
   mapRaw (e := e) (prelude (K := K) k) (Array.ofFn params) xs.data (layoutExtents shape) (layoutOffset xmap)
     (layoutStrides xmap)
@@ -129,8 +129,8 @@ end Raw
 def tensorMapBuf {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
     [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)] [CLKernelScalar K]
     [Inhabited K] [RingOps K] [Star K] [HasDefaultFlatRepr K (Buffer K)] [CLRoundingSpec K]
-    {nparam : Nat} (f : CL K → CL K) (k : KernelExpr (CL K) 1 nparam)
-    (params : Fin nparam → CL K) (hk : IsKernel₁ k params f) {r : Rank} {n : Nat} {shape : Shape r}
+    {nparam : Nat} (f : CL K → CL K) (k : MapExpr (CL K) 1 nparam)
+    (params : Fin nparam → CL K) (hk : IsMap₁ k params f) {r : Rank} {n : Nat} {shape : Shape r}
     (xs : (CL K)^[n]) (xmap : Layout shape h(n)) (hxmap : xmap.Injective) : CLBuffer K :=
   (ArrayType.tensorMap f xs xmap hxmap).data
 
@@ -138,8 +138,8 @@ def tensorMapBuf {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [Op
 def tensorMapImpl {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
     [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)] [CLKernelScalar K]
     [Inhabited K] [RingOps K] [Star K] [HasDefaultFlatRepr K (Buffer K)] [CLRoundingSpec K]
-    {nparam : Nat} (f : CL K → CL K) (k : KernelExpr (CL K) 1 nparam)
-    (params : Fin nparam → CL K) (hk : IsKernel₁ k params f) {r : Rank} {n : Nat} {shape : Shape r}
+    {nparam : Nat} (f : CL K → CL K) (k : MapExpr (CL K) 1 nparam)
+    (params : Fin nparam → CL K) (hk : IsMap₁ k params f) {r : Rank} {n : Nat} {shape : Shape r}
     (xs : (CL K)^[n]) (xmap : Layout shape h(n)) (hxmap : xmap.Injective) : (CL K)^[n] :=
   CLScalar.tensorOfBuffer (tensorMapBuf (e := e) f k params hk xs xmap hxmap) (CLScalar.size_data_eq _)
 
@@ -149,8 +149,8 @@ printed tree `k` as one kernel (in place when `xs` is exclusive). -/
 def tensorMap {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
     [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)] [CLKernelScalar K]
     [Inhabited K] [RingOps K] [Star K] [HasDefaultFlatRepr K (Buffer K)] [CLRoundingSpec K]
-    {nparam : Nat} (f : CL K → CL K) (k : KernelExpr (CL K) 1 nparam)
-    (params : Fin nparam → CL K) (hk : IsKernel₁ k params f) {r : Rank} {n : Nat} {shape : Shape r}
+    {nparam : Nat} (f : CL K → CL K) (k : MapExpr (CL K) 1 nparam)
+    (params : Fin nparam → CL K) (hk : IsMap₁ k params f) {r : Rank} {n : Nat} {shape : Shape r}
     (xs : (CL K)^[n]) (xmap : Layout shape h(n)) (hxmap : xmap.Injective) : (CL K)^[n] :=
   ArrayType.tensorMap f xs xmap hxmap
 
@@ -160,8 +160,8 @@ def tensorMap {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenC
 @[inline] unsafe def tensorZipBufImpl {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
     [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)] [CLKernelScalar K]
     [Inhabited K] [RingOps K] [Star K] [HasDefaultFlatRepr K (Buffer K)] [CLRoundingSpec K]
-    {nparam : Nat} (f : CL K → CL K → CL K) (k : KernelExpr (CL K) 2 nparam)
-    (params : Fin nparam → CL K) (_hk : IsKernel₂ k params f) {r : Rank} {m n : Nat} {shape : Shape r}
+    {nparam : Nat} (f : CL K → CL K → CL K) (k : MapExpr (CL K) 2 nparam)
+    (params : Fin nparam → CL K) (_hk : IsMap₂ k params f) {r : Rank} {m n : Nat} {shape : Shape r}
     (xs : (CL K)^[n]) (xmap : Layout shape h(n)) (_hxmap : xmap.Injective) (ys : (CL K)^[m])
     (ymap : Layout shape h(m)) : CLBuffer K :=
   zipRaw (e := e) (prelude (K := K) k) (Array.ofFn params) xs.data (layoutExtents shape) (layoutOffset xmap)
@@ -171,8 +171,8 @@ def tensorMap {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenC
 def tensorZipBuf {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
     [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)] [CLKernelScalar K]
     [Inhabited K] [RingOps K] [Star K] [HasDefaultFlatRepr K (Buffer K)] [CLRoundingSpec K]
-    {nparam : Nat} (f : CL K → CL K → CL K) (k : KernelExpr (CL K) 2 nparam)
-    (params : Fin nparam → CL K) (hk : IsKernel₂ k params f) {r : Rank} {m n : Nat} {shape : Shape r}
+    {nparam : Nat} (f : CL K → CL K → CL K) (k : MapExpr (CL K) 2 nparam)
+    (params : Fin nparam → CL K) (hk : IsMap₂ k params f) {r : Rank} {m n : Nat} {shape : Shape r}
     (xs : (CL K)^[n]) (xmap : Layout shape h(n)) (hxmap : xmap.Injective) (ys : (CL K)^[m])
     (ymap : Layout shape h(m)) : CLBuffer K :=
   (ArrayType.tensorZip f xs xmap hxmap ys ymap).data
@@ -180,8 +180,8 @@ def tensorZipBuf {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [Op
 def tensorZipImpl {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
     [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)] [CLKernelScalar K]
     [Inhabited K] [RingOps K] [Star K] [HasDefaultFlatRepr K (Buffer K)] [CLRoundingSpec K]
-    {nparam : Nat} (f : CL K → CL K → CL K) (k : KernelExpr (CL K) 2 nparam)
-    (params : Fin nparam → CL K) (hk : IsKernel₂ k params f) {r : Rank} {m n : Nat} {shape : Shape r}
+    {nparam : Nat} (f : CL K → CL K → CL K) (k : MapExpr (CL K) 2 nparam)
+    (params : Fin nparam → CL K) (hk : IsMap₂ k params f) {r : Rank} {m n : Nat} {shape : Shape r}
     (xs : (CL K)^[n]) (xmap : Layout shape h(n)) (hxmap : xmap.Injective) (ys : (CL K)^[m])
     (ymap : Layout shape h(m)) : (CL K)^[n] :=
   CLScalar.tensorOfBuffer (tensorZipBuf (e := e) f k params hk xs xmap hxmap ys ymap) (CLScalar.size_data_eq _)
@@ -192,8 +192,8 @@ time one kernel. -/
 def tensorZip {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
     [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)] [CLKernelScalar K]
     [Inhabited K] [RingOps K] [Star K] [HasDefaultFlatRepr K (Buffer K)] [CLRoundingSpec K]
-    {nparam : Nat} (f : CL K → CL K → CL K) (k : KernelExpr (CL K) 2 nparam)
-    (params : Fin nparam → CL K) (hk : IsKernel₂ k params f) {r : Rank} {m n : Nat} {shape : Shape r}
+    {nparam : Nat} (f : CL K → CL K → CL K) (k : MapExpr (CL K) 2 nparam)
+    (params : Fin nparam → CL K) (hk : IsMap₂ k params f) {r : Rank} {m n : Nat} {shape : Shape r}
     (xs : (CL K)^[n]) (xmap : Layout shape h(n)) (hxmap : xmap.Injective) (ys : (CL K)^[m])
     (ymap : Layout shape h(m)) : (CL K)^[n] :=
   ArrayType.tensorZip f xs xmap hxmap ys ymap
@@ -204,8 +204,8 @@ def tensorZip {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenC
 @[inline] unsafe def tensorMapMaxImpl {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
     [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)] [CLKernelScalar K]
     [Inhabited K] [RingOps K] [Star K] [HasDefaultFlatRepr K (Buffer K)] [CLRoundingSpec K]
-    {nparam : Nat} (f : CL K → CL K) (k : KernelExpr (CL K) 1 nparam)
-    (params : Fin nparam → CL K) (_hk : IsKernel₁ k params f) {m n : Nat} (xs : (CL K)^[n])
+    {nparam : Nat} (f : CL K → CL K) (k : MapExpr (CL K) 1 nparam)
+    (params : Fin nparam → CL K) (_hk : IsMap₁ k params f) {m n : Nat} (xs : (CL K)^[n])
     (xmap : Layout h(m + 1) h(n)) : CL K :=
   mapMaxRaw (e := e) (OpenCLType.toDevice (default : K)) (prelude (K := K) k) (Array.ofFn params) xs.data
     (layoutExtents h(m + 1)) (layoutOffset xmap) (layoutStrides xmap)
@@ -217,8 +217,8 @@ fold for every group count (`ROps.max` is associative with identity `-∞`, Phas
 def tensorMapMax {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
     [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)] [CLKernelScalar K]
     [Inhabited K] [RingOps K] [Star K] [HasDefaultFlatRepr K (Buffer K)] [CLRoundingSpec K]
-    {nparam : Nat} (f : CL K → CL K) (k : KernelExpr (CL K) 1 nparam)
-    (params : Fin nparam → CL K) (hk : IsKernel₁ k params f) {m n : Nat} (xs : (CL K)^[n])
+    {nparam : Nat} (f : CL K → CL K) (k : MapExpr (CL K) 1 nparam)
+    (params : Fin nparam → CL K) (hk : IsMap₁ k params f) {m n : Nat} (xs : (CL K)^[n])
     (xmap : Layout h(m + 1) h(n)) : CL K :=
   ArrayType.tensorMapMax f xs xmap
 
@@ -238,8 +238,8 @@ noncomputable def tensorMapSumSpec {K : Type} {e : Nat} [ByteRepr K e] [NeZero e
 @[inline] unsafe def tensorMapSumImpl {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
     [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)] [CLKernelScalar K]
     [Inhabited K] [RingOps K] [Star K] [HasDefaultFlatRepr K (Buffer K)] [CLRoundingSpec K]
-    {nparam : Nat} (f : CL K → CL K) (k : KernelExpr (CL K) 1 nparam)
-    (params : Fin nparam → CL K) (_hk : IsKernel₁ k params f) {r : Rank} {n : Nat} {shape : Shape r}
+    {nparam : Nat} (f : CL K → CL K) (k : MapExpr (CL K) 1 nparam)
+    (params : Fin nparam → CL K) (_hk : IsMap₁ k params f) {r : Rank} {n : Nat} {shape : Shape r}
     (xs : (CL K)^[n]) (xmap : Layout shape h(n)) : CL K :=
   mapSumRaw (e := e) (OpenCLType.toDevice (default : K)) (prelude (K := K) k) (Array.ofFn params) xs.data
     (layoutExtents shape) (layoutOffset xmap) (layoutStrides xmap)
@@ -250,8 +250,8 @@ admissible value (`tensorMapSum_admissible`); at run time the sum tree of `tenso
 def tensorMapSum {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
     [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)] [CLKernelScalar K]
     [Inhabited K] [RingOps K] [Star K] [HasDefaultFlatRepr K (Buffer K)] [CLRoundingSpec K]
-    {nparam : Nat} (f : CL K → CL K) (k : KernelExpr (CL K) 1 nparam)
-    (params : Fin nparam → CL K) (hk : IsKernel₁ k params f) {r : Rank} {n : Nat} {shape : Shape r}
+    {nparam : Nat} (f : CL K → CL K) (k : MapExpr (CL K) 1 nparam)
+    (params : Fin nparam → CL K) (hk : IsMap₁ k params f) {r : Rank} {n : Nat} {shape : Shape r}
     (xs : (CL K)^[n]) (xmap : Layout shape h(n)) : CL K :=
   tensorMapSumSpec f xs xmap
 
@@ -260,8 +260,8 @@ entries. -/
 theorem tensorMapSum_admissible {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
     [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)] [CLKernelScalar K]
     [Inhabited K] [RingOps K] [Star K] [HasDefaultFlatRepr K (Buffer K)] [CLRoundingSpec K]
-    {nparam : Nat} (f : CL K → CL K) (k : KernelExpr (CL K) 1 nparam)
-    (params : Fin nparam → CL K) (hk : IsKernel₁ k params f) {r : Rank} {n : Nat} {shape : Shape r}
+    {nparam : Nat} (f : CL K → CL K) (k : MapExpr (CL K) 1 nparam)
+    (params : Fin nparam → CL K) (hk : IsMap₁ k params f) {r : Rank} {n : Nat} {shape : Shape r}
     (xs : (CL K)^[n]) (xmap : Layout shape h(n)) :
     CLRoundingSpec.SumOK (Tensor.toHost (X := K) (Tensor.ofVector (xs.toVector.map f) : (CL K)^[n])) xmap
       (OpenCLType.toHost (tensorMapSum (e := e) f k params hk xs xmap)) := by
@@ -271,7 +271,7 @@ theorem tensorMapSum_admissible {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {
 end CLKernel
 
 /-- The element-wise maps and map-reductions of NumLean on device tensors of real scalars run as kernels printed
-from their `KernelExpr` (`CLKernel`); there is no lawful instance (the device's elementary functions are not the
+from their `MapExpr` (`CLKernel`); there is no lawful instance (the device's elementary functions are not the
 host's). -/
 instance instTensorKernelOpsCLBuffer {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type}
     [OpenCLType K KCL] [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)]

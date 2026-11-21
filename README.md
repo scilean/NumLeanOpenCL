@@ -18,9 +18,12 @@ Contents: [Setup](#setup) · [Design rules](#design-rules-in-short) · [API](#ap
 - **OpenCL.** An OpenCL ICD with a device (`libOpenCL.so`) and the OpenCL headers (`CL/cl.h`). The native library
   `libNumLeanOpenCLNative` (`c/*.c`, built with `-O2 -ffp-contract=off`, linked with `-lOpenCL`) contains the runtime and
   the kernel sources, which are embedded at build time from `opencl/*.cl` (nothing is read from a path at run time).
-- **NumLean** is a git dependency of `github.com/scilean/NumLean` (private; SSH access needed for `lake update`), pinned to a
-  tag that follows a Lean/Mathlib release or, between releases, to a full commit hash (now `fd77f9cb`, NumLean master with `ROps.fma`).
-  Lake builds it in `.lake/packages/NumLean`, including its native library `libNumLeanNative`. Bumping the pin is a
+- **NumLean** is, on this branch (`kernel-port`), a path dependency: a checkout of NumLean's branch `kernel-port` in the
+  sibling directory `../NumLean-kp-stable`, built there (`../NumLean-kp-stable/.lake/build`, including its native library
+  `libNumLeanNative`); the other packages are in `.lake/packages` (it can be a link to the `.lake/packages` of a NumLean
+  checkout of the same toolchain). When NumLean's branch is merged this returns to a git dependency of
+  `github.com/scilean/NumLean` (private; SSH access needed for `lake update`), pinned to a tag that follows a Lean/Mathlib
+  release or, between releases, to a full commit hash, which Lake builds in `.lake/packages/NumLean`. Bumping the pin is a
   deliberate, separate change. Lean code here is compiled with `-mfma -ffp-contract=off`, as NumLean requires of downstream
   packages.
 - **Device selection.** The context, device and in-order queue are created on first use. The environment variable
@@ -118,7 +121,7 @@ All names are in namespace `NumLean` (the runtime in `NumLean.OpenCL`).
 - **Element-wise maps and map-reductions as kernels** (NumLean's `TensorKernelOps` / `ComplexTensorKernelOps`,
   `NumLeanOpenCL/Data/Kernel/`): `x.map f`, `Tensor.zipWith f x y`, `x.mapMax f`, `x.mapSum f` on `(CL Float32)^[n]`,
   `(CL Float64)^[n]`, and `x.cmap`, `czipWith`, `cmapMax`, `cmapSum` on `(CL Complex32)^[n]`, `(CL Complex64)^[n]`. NumLean's
-  `compile_kernel` turns `f` into a `KernelExpr`; this backend prints it as OpenCL C (`opencl/kmap.cl`, `kcmap.cl`) and
+  `compile_map` turns `f` into a `MapExpr`; this backend prints it as OpenCL C (`opencl/kmap.cl`, `kcmap.cl`) and
   compiles each printed kernel once per process: a map or zip is **1 launch** (in place when the input is exclusive), a
   reduction **2 launches and 2 allocations**, 0 syncs. Captured scalars are kernel parameters (host by value, pending read on
   the device). `+ - * /` maps match the host bit for bit; `exp`, `sin`, `log`, … are the device's (within a few ulps).
@@ -177,7 +180,7 @@ original is unchanged), `n > 0`; all have 0 syncs, 0 bytes down and 0 scalar tra
 | `(RNorm.rnorm x)⁻¹ • x` | 5 | 2 | normalization on the device |
 | `Tensor.matVecMul`, `vecMatMul`, `matMul` | 1 | 1 | a fresh output (`tensorGemvNew`/`tensorGemmNew`, not filled) and the GEMV/GEMM kernel; a wide GEMV (fewer than 512 rows of at least 4096 columns) splits rows over work-groups: 2 launches, 2 allocations; a GEMM with a small output (fewer than 64 tiles of 16×16) and a long inner dimension splits `k` (split-K): 2 launches, 2 allocations |
 | `TensorRingOps.tensorGemm` with a batch | 1 | 0 | the batch is grid dimension 2 when it merges to one axis; otherwise one launch per batch index (host loop, no sync). `conjA`/`conjB` and `beta = none` are build options of the kernel |
-| `x.map f`, `Tensor.zipWith f x y` (and `cmap`, `czipWith`) | 1 | 0 | one kernel printed from `f`'s `KernelExpr` |
+| `x.map f`, `Tensor.zipWith f x y` (and `cmap`, `czipWith`) | 1 | 0 | one kernel printed from `f`'s `MapExpr` |
 | `x.mapMax f`, `x.mapSum f` (and `cmapMax`, `cmapSum`) | 2 | 2 | the partials and the pending result |
 | `Tensor.maxEntry`, `sumExpSub` / `logSumExp` / `softmax` | 2 / 2 / 6 / 6 | 2 / 2 / 4 / 4 | NumLean's definitions on the kernel maps |
 | `Tensor.gather x map` | 1 | 2 | the table is uploaded per call: `8m` bytes up |
@@ -360,7 +363,7 @@ short measurements) are in the plan note, "Settled in Phase 6" (e) and (f).
 - **Scalar types.** `Float32`, `Complex32`, `Float64` and `Complex64` (the last two need `cl_khr_fp64`), for the algebra and
   the kernel maps alike. Data-movement kernels work for any `ByteRepr` element.
 - **One device, one queue.** No streams, no multiple devices. Lean lambdas become kernels only through NumLean's
-  `compile_kernel` (the operations of `KernelExpr`: no element index, array reads or branches in a map).
+  `compile_map` (the operations of `MapExpr`: no element index, array reads or branches in a map).
 - **Scatter-add** takes affine layouts (NumLean's `TensorScatterAddOps`), not a `LookupMap`.
 
 ## Where to read more

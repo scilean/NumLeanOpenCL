@@ -2,7 +2,7 @@ module
 
 public import NumLeanOpenCL.Data.Kernel.Map
 public import NumLean.Interface.ComplexTensorKernel
-public import NumLean.Kernel.ComplexExpr
+public import NumLean.Kernel.MapExpr.Complex
 
 /-!
 # Complex kernel maps: NumLean's `ComplexTensorKernelOps` on device tensors (plan Phase 10, s5)
@@ -11,7 +11,7 @@ The complex counterpart of `Map.lean`: `Tensor.cmap`, `czipWith`, `cmapMax`, `cm
 `(CL Complex64)^[n]` run as one kernel (two stages for the reductions, which are real-valued: the maximum modulus,
 the squared Frobenius norm) printed from NumLean's two-sorted tree into the prelude of `opencl/kcmap.cl`.
 
-* **The printer** (`cexprC`/`rexprC`) is this backend's own, not NumLean's `ComplexKernelExpr.toCExpr`, whose C99
+* **The printer** (`cexprC`/`rexprC`) is this backend's own, not NumLean's `ComplexMapExpr.toCExpr`, whose C99
   complex `*` and `/` are not componentwise on OpenCL's `float2`/`double2`. Complex operations are the functions
   of `kcmap.cl` (`c_add`, `c_sub`, `c_mul`, `c_div`, `c_neg`, `c_conj`, `c_make`, `c_abs`), which are the device
   scalars' formulas (`scalar.cl`), i.e. NumLean's `Complex32`/`Complex64` ones; `re`/`im` are the components
@@ -50,7 +50,7 @@ variable {R K RCL KCL : Type} [OpenCLType R RCL] [OpenCLType K KCL] [CLKernelSca
 
 mutual
 /-- The complex sort of the tree as an OpenCL expression of type `T` (see the module doc). -/
-def cexprC : ComplexKernelExpr RCL KCL nvar nrparam ncparam → String
+def cexprC : ComplexMapExpr RCL KCL nvar nrparam ncparam → String
   | .var i => s!"v{i}"
   | .param i => s!"q{i}"
   | .lit c => CLComplexKernelScalar.cLit (OpenCLType.toHost c : K)
@@ -63,7 +63,7 @@ def cexprC : ComplexKernelExpr RCL KCL nvar nrparam ncparam → String
   | .make a b => s!"c_make({rexprC a}, {rexprC b})"
 
 /-- The real sort of the tree as an OpenCL expression of type `R`. -/
-def rexprC : RealKernelExpr RCL KCL nvar nrparam ncparam → String
+def rexprC : RealMapExpr RCL KCL nvar nrparam ncparam → String
   | .param i => s!"p{i}"
   | .lit c => CLKernelScalar.cLit (OpenCLType.toHost c : R)
   | .add a b => s!"({rexprC a} + {rexprC b})"
@@ -95,12 +95,12 @@ def cparamsPrelude (nrparam ncparam : Nat) : String :=
   s!"#define KPARAMS {decls}\n#define KLOAD {loads}\n"
 
 /-- The prelude of a complex-valued map (`KF1`/`KF2` over `nvar` inputs). -/
-def cprelude (k : ComplexKernelExpr RCL KCL nvar nrparam ncparam) : String :=
+def cprelude (k : ComplexMapExpr RCL KCL nvar nrparam ncparam) : String :=
   let args := String.intercalate ", " ((List.range nvar).map fun i => s!"v{i}")
   cparamsPrelude nrparam ncparam ++ s!"#define KF{nvar}({args}) " ++ cexprC (R := R) (K := K) k ++ "\n"
 
 /-- The prelude of a real-valued reduction over complex entries (`KR1`). -/
-def rprelude (k : RealKernelExpr RCL KCL 1 nrparam ncparam) : String :=
+def rprelude (k : RealMapExpr RCL KCL 1 nrparam ncparam) : String :=
   cparamsPrelude nrparam ncparam ++ "#define KR1(v0) " ++ rexprC (R := R) (K := K) k ++ "\n"
 
 end Print
@@ -146,8 +146,8 @@ end Raw
     [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr (CL R) (CLBuffer R)] [ROps (CL R)]
     [RCOps (CL R) (CL K)] [CLKernelScalar R] [Inhabited R] [RingOps R] [Star R]
     [HasDefaultFlatRepr R (Buffer R)] [CLRoundingSpec R]
-    {nrparam ncparam : Nat} (f : CL K → CL K) (k : ComplexKernelExpr (CL R) (CL K) 1 nrparam ncparam)
-    (rparams : Fin nrparam → CL R) (cparams : Fin ncparam → CL K) (_hk : IsComplexKernel₁ k rparams cparams f)
+    {nrparam ncparam : Nat} (f : CL K → CL K) (k : ComplexMapExpr (CL R) (CL K) 1 nrparam ncparam)
+    (rparams : Fin nrparam → CL R) (cparams : Fin ncparam → CL K) (_hk : IsComplexMap₁ k rparams cparams f)
     {r : Rank} {n : Nat} {shape : Shape r} (xs : (CL K)^[n]) (xmap : Layout shape h(n)) (_hxmap : xmap.Injective) :
     CLBuffer K :=
   cmapRaw (e := e) (cprelude (R := R) (K := K) k) (Array.ofFn rparams) (Array.ofFn cparams) xs.data
@@ -159,8 +159,8 @@ def tensorCMapBuf {R K : Type} [RealScalarOf K R] [CLComplexKernelScalar K] {er 
     [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr (CL R) (CLBuffer R)] [ROps (CL R)]
     [RCOps (CL R) (CL K)] [CLKernelScalar R] [Inhabited R] [RingOps R] [Star R]
     [HasDefaultFlatRepr R (Buffer R)] [CLRoundingSpec R]
-    {nrparam ncparam : Nat} (f : CL K → CL K) (k : ComplexKernelExpr (CL R) (CL K) 1 nrparam ncparam)
-    (rparams : Fin nrparam → CL R) (cparams : Fin ncparam → CL K) (hk : IsComplexKernel₁ k rparams cparams f)
+    {nrparam ncparam : Nat} (f : CL K → CL K) (k : ComplexMapExpr (CL R) (CL K) 1 nrparam ncparam)
+    (rparams : Fin nrparam → CL R) (cparams : Fin ncparam → CL K) (hk : IsComplexMap₁ k rparams cparams f)
     {r : Rank} {n : Nat} {shape : Shape r} (xs : (CL K)^[n]) (xmap : Layout shape h(n)) (hxmap : xmap.Injective) :
     CLBuffer K :=
   (ArrayType.tensorMap f xs xmap hxmap).data
@@ -170,8 +170,8 @@ def tensorCMapImpl {R K : Type} [RealScalarOf K R] [CLComplexKernelScalar K] {er
     [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr (CL R) (CLBuffer R)] [ROps (CL R)]
     [RCOps (CL R) (CL K)] [CLKernelScalar R] [Inhabited R] [RingOps R] [Star R]
     [HasDefaultFlatRepr R (Buffer R)] [CLRoundingSpec R]
-    {nrparam ncparam : Nat} (f : CL K → CL K) (k : ComplexKernelExpr (CL R) (CL K) 1 nrparam ncparam)
-    (rparams : Fin nrparam → CL R) (cparams : Fin ncparam → CL K) (hk : IsComplexKernel₁ k rparams cparams f)
+    {nrparam ncparam : Nat} (f : CL K → CL K) (k : ComplexMapExpr (CL R) (CL K) 1 nrparam ncparam)
+    (rparams : Fin nrparam → CL R) (cparams : Fin ncparam → CL K) (hk : IsComplexMap₁ k rparams cparams f)
     {r : Rank} {n : Nat} {shape : Shape r} (xs : (CL K)^[n]) (xmap : Layout shape h(n)) (hxmap : xmap.Injective) :
     (CL K)^[n] :=
   CLScalar.tensorOfBuffer (tensorCMapBuf (R := R) (er := er) (e := e) f k rparams cparams hk xs xmap hxmap)
@@ -185,8 +185,8 @@ def tensorCMap {R K : Type} [RealScalarOf K R] [CLComplexKernelScalar K] {er e :
     [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr (CL R) (CLBuffer R)] [ROps (CL R)]
     [RCOps (CL R) (CL K)] [CLKernelScalar R] [Inhabited R] [RingOps R] [Star R]
     [HasDefaultFlatRepr R (Buffer R)] [CLRoundingSpec R]
-    {nrparam ncparam : Nat} (f : CL K → CL K) (k : ComplexKernelExpr (CL R) (CL K) 1 nrparam ncparam)
-    (rparams : Fin nrparam → CL R) (cparams : Fin ncparam → CL K) (hk : IsComplexKernel₁ k rparams cparams f)
+    {nrparam ncparam : Nat} (f : CL K → CL K) (k : ComplexMapExpr (CL R) (CL K) 1 nrparam ncparam)
+    (rparams : Fin nrparam → CL R) (cparams : Fin ncparam → CL K) (hk : IsComplexMap₁ k rparams cparams f)
     {r : Rank} {n : Nat} {shape : Shape r} (xs : (CL K)^[n]) (xmap : Layout shape h(n)) (hxmap : xmap.Injective) :
     (CL K)^[n] :=
   ArrayType.tensorMap f xs xmap hxmap
@@ -196,8 +196,8 @@ def tensorCMap {R K : Type} [RealScalarOf K R] [CLComplexKernelScalar K] {er e :
     [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr (CL R) (CLBuffer R)] [ROps (CL R)]
     [RCOps (CL R) (CL K)] [CLKernelScalar R] [Inhabited R] [RingOps R] [Star R]
     [HasDefaultFlatRepr R (Buffer R)] [CLRoundingSpec R]
-    {nrparam ncparam : Nat} (f : CL K → CL K → CL K) (k : ComplexKernelExpr (CL R) (CL K) 2 nrparam ncparam)
-    (rparams : Fin nrparam → CL R) (cparams : Fin ncparam → CL K) (_hk : IsComplexKernel₂ k rparams cparams f)
+    {nrparam ncparam : Nat} (f : CL K → CL K → CL K) (k : ComplexMapExpr (CL R) (CL K) 2 nrparam ncparam)
+    (rparams : Fin nrparam → CL R) (cparams : Fin ncparam → CL K) (_hk : IsComplexMap₂ k rparams cparams f)
     {r : Rank} {m n : Nat} {shape : Shape r} (xs : (CL K)^[n]) (xmap : Layout shape h(n)) (_hxmap : xmap.Injective)
     (ys : (CL K)^[m]) (ymap : Layout shape h(m)) : CLBuffer K :=
   czipRaw (e := e) (cprelude (R := R) (K := K) k) (Array.ofFn rparams) (Array.ofFn cparams) xs.data
@@ -209,8 +209,8 @@ def tensorCZipBuf {R K : Type} [RealScalarOf K R] [CLComplexKernelScalar K] {er 
     [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr (CL R) (CLBuffer R)] [ROps (CL R)]
     [RCOps (CL R) (CL K)] [CLKernelScalar R] [Inhabited R] [RingOps R] [Star R]
     [HasDefaultFlatRepr R (Buffer R)] [CLRoundingSpec R]
-    {nrparam ncparam : Nat} (f : CL K → CL K → CL K) (k : ComplexKernelExpr (CL R) (CL K) 2 nrparam ncparam)
-    (rparams : Fin nrparam → CL R) (cparams : Fin ncparam → CL K) (hk : IsComplexKernel₂ k rparams cparams f)
+    {nrparam ncparam : Nat} (f : CL K → CL K → CL K) (k : ComplexMapExpr (CL R) (CL K) 2 nrparam ncparam)
+    (rparams : Fin nrparam → CL R) (cparams : Fin ncparam → CL K) (hk : IsComplexMap₂ k rparams cparams f)
     {r : Rank} {m n : Nat} {shape : Shape r} (xs : (CL K)^[n]) (xmap : Layout shape h(n)) (hxmap : xmap.Injective)
     (ys : (CL K)^[m]) (ymap : Layout shape h(m)) : CLBuffer K :=
   (ArrayType.tensorZip f xs xmap hxmap ys ymap).data
@@ -220,8 +220,8 @@ def tensorCZipImpl {R K : Type} [RealScalarOf K R] [CLComplexKernelScalar K] {er
     [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr (CL R) (CLBuffer R)] [ROps (CL R)]
     [RCOps (CL R) (CL K)] [CLKernelScalar R] [Inhabited R] [RingOps R] [Star R]
     [HasDefaultFlatRepr R (Buffer R)] [CLRoundingSpec R]
-    {nrparam ncparam : Nat} (f : CL K → CL K → CL K) (k : ComplexKernelExpr (CL R) (CL K) 2 nrparam ncparam)
-    (rparams : Fin nrparam → CL R) (cparams : Fin ncparam → CL K) (hk : IsComplexKernel₂ k rparams cparams f)
+    {nrparam ncparam : Nat} (f : CL K → CL K → CL K) (k : ComplexMapExpr (CL R) (CL K) 2 nrparam ncparam)
+    (rparams : Fin nrparam → CL R) (cparams : Fin ncparam → CL K) (hk : IsComplexMap₂ k rparams cparams f)
     {r : Rank} {m n : Nat} {shape : Shape r} (xs : (CL K)^[n]) (xmap : Layout shape h(n)) (hxmap : xmap.Injective)
     (ys : (CL K)^[m]) (ymap : Layout shape h(m)) : (CL K)^[n] :=
   CLScalar.tensorOfBuffer (tensorCZipBuf (R := R) (er := er) (e := e) f k rparams cparams hk xs xmap hxmap ys ymap)
@@ -235,8 +235,8 @@ def tensorCZip {R K : Type} [RealScalarOf K R] [CLComplexKernelScalar K] {er e :
     [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr (CL R) (CLBuffer R)] [ROps (CL R)]
     [RCOps (CL R) (CL K)] [CLKernelScalar R] [Inhabited R] [RingOps R] [Star R]
     [HasDefaultFlatRepr R (Buffer R)] [CLRoundingSpec R]
-    {nrparam ncparam : Nat} (f : CL K → CL K → CL K) (k : ComplexKernelExpr (CL R) (CL K) 2 nrparam ncparam)
-    (rparams : Fin nrparam → CL R) (cparams : Fin ncparam → CL K) (hk : IsComplexKernel₂ k rparams cparams f)
+    {nrparam ncparam : Nat} (f : CL K → CL K → CL K) (k : ComplexMapExpr (CL R) (CL K) 2 nrparam ncparam)
+    (rparams : Fin nrparam → CL R) (cparams : Fin ncparam → CL K) (hk : IsComplexMap₂ k rparams cparams f)
     {r : Rank} {m n : Nat} {shape : Shape r} (xs : (CL K)^[n]) (xmap : Layout shape h(n)) (hxmap : xmap.Injective)
     (ys : (CL K)^[m]) (ymap : Layout shape h(m)) : (CL K)^[n] :=
   ArrayType.tensorZip f xs xmap hxmap ys ymap
@@ -248,8 +248,8 @@ def tensorCZip {R K : Type} [RealScalarOf K R] [CLComplexKernelScalar K] {er e :
     [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr (CL R) (CLBuffer R)] [ROps (CL R)]
     [RCOps (CL R) (CL K)] [CLKernelScalar R] [Inhabited R] [RingOps R] [Star R]
     [HasDefaultFlatRepr R (Buffer R)] [CLRoundingSpec R]
-    {nrparam ncparam : Nat} (f : CL K → CL R) (k : RealKernelExpr (CL R) (CL K) 1 nrparam ncparam)
-    (rparams : Fin nrparam → CL R) (cparams : Fin ncparam → CL K) (_hk : IsRealKernel₁ k rparams cparams f)
+    {nrparam ncparam : Nat} (f : CL K → CL R) (k : RealMapExpr (CL R) (CL K) 1 nrparam ncparam)
+    (rparams : Fin nrparam → CL R) (cparams : Fin ncparam → CL K) (_hk : IsRealMap₁ k rparams cparams f)
     {m n : Nat} (xs : (CL K)^[n]) (xmap : Layout h(m + 1) h(n)) : CL R :=
   cmapMaxRaw (e := e) (OpenCLType.toDevice (default : R)) (rprelude (R := R) (K := K) k) (Array.ofFn rparams)
     (Array.ofFn cparams) xs.data (layoutExtents h(m + 1)) (layoutOffset xmap) (layoutStrides xmap)
@@ -262,8 +262,8 @@ def tensorCMapMax {R K : Type} [RealScalarOf K R] [CLComplexKernelScalar K] {er 
     [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr (CL R) (CLBuffer R)] [ROps (CL R)]
     [RCOps (CL R) (CL K)] [CLKernelScalar R] [Inhabited R] [RingOps R] [Star R]
     [HasDefaultFlatRepr R (Buffer R)] [CLRoundingSpec R]
-    {nrparam ncparam : Nat} (f : CL K → CL R) (k : RealKernelExpr (CL R) (CL K) 1 nrparam ncparam)
-    (rparams : Fin nrparam → CL R) (cparams : Fin ncparam → CL K) (hk : IsRealKernel₁ k rparams cparams f)
+    {nrparam ncparam : Nat} (f : CL K → CL R) (k : RealMapExpr (CL R) (CL K) 1 nrparam ncparam)
+    (rparams : Fin nrparam → CL R) (cparams : Fin ncparam → CL K) (hk : IsRealMap₁ k rparams cparams f)
     {m n : Nat} (xs : (CL K)^[n]) (xmap : Layout h(m + 1) h(n)) : CL R :=
   ArrayType.tensorMapMax f xs xmap
 
@@ -284,8 +284,8 @@ noncomputable def tensorCMapSumSpec {R K : Type} [RealScalarOf K R] [CLComplexKe
     [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr (CL R) (CLBuffer R)] [ROps (CL R)]
     [RCOps (CL R) (CL K)] [CLKernelScalar R] [Inhabited R] [RingOps R] [Star R]
     [HasDefaultFlatRepr R (Buffer R)] [CLRoundingSpec R]
-    {nrparam ncparam : Nat} (f : CL K → CL R) (k : RealKernelExpr (CL R) (CL K) 1 nrparam ncparam)
-    (rparams : Fin nrparam → CL R) (cparams : Fin ncparam → CL K) (_hk : IsRealKernel₁ k rparams cparams f)
+    {nrparam ncparam : Nat} (f : CL K → CL R) (k : RealMapExpr (CL R) (CL K) 1 nrparam ncparam)
+    (rparams : Fin nrparam → CL R) (cparams : Fin ncparam → CL K) (_hk : IsRealMap₁ k rparams cparams f)
     {r : Rank} {n : Nat} {shape : Shape r} (xs : (CL K)^[n]) (xmap : Layout shape h(n)) : CL R :=
   cmapSumRaw (e := e) (OpenCLType.toDevice (default : R)) (rprelude (R := R) (K := K) k) (Array.ofFn rparams)
     (Array.ofFn cparams) xs.data (layoutExtents shape) (layoutOffset xmap) (layoutStrides xmap)
@@ -298,8 +298,8 @@ def tensorCMapSum {R K : Type} [RealScalarOf K R] [CLComplexKernelScalar K] {er 
     [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr (CL R) (CLBuffer R)] [ROps (CL R)]
     [RCOps (CL R) (CL K)] [CLKernelScalar R] [Inhabited R] [RingOps R] [Star R]
     [HasDefaultFlatRepr R (Buffer R)] [CLRoundingSpec R]
-    {nrparam ncparam : Nat} (f : CL K → CL R) (k : RealKernelExpr (CL R) (CL K) 1 nrparam ncparam)
-    (rparams : Fin nrparam → CL R) (cparams : Fin ncparam → CL K) (hk : IsRealKernel₁ k rparams cparams f)
+    {nrparam ncparam : Nat} (f : CL K → CL R) (k : RealMapExpr (CL R) (CL K) 1 nrparam ncparam)
+    (rparams : Fin nrparam → CL R) (cparams : Fin ncparam → CL K) (hk : IsRealMap₁ k rparams cparams f)
     {r : Rank} {n : Nat} {shape : Shape r} (xs : (CL K)^[n]) (xmap : Layout shape h(n)) : CL R :=
   tensorCMapSumSpec (R := R) (er := er) (e := e) f xs xmap
 
@@ -308,8 +308,8 @@ theorem tensorCMapSum_admissible {R K : Type} [RealScalarOf K R] [CLComplexKerne
     [HasDefaultFlatRepr (CL K) (CLBuffer K)] [HasDefaultFlatRepr (CL R) (CLBuffer R)] [ROps (CL R)]
     [RCOps (CL R) (CL K)] [CLKernelScalar R] [Inhabited R] [RingOps R] [Star R]
     [HasDefaultFlatRepr R (Buffer R)] [CLRoundingSpec R]
-    {nrparam ncparam : Nat} (f : CL K → CL R) (k : RealKernelExpr (CL R) (CL K) 1 nrparam ncparam)
-    (rparams : Fin nrparam → CL R) (cparams : Fin ncparam → CL K) (hk : IsRealKernel₁ k rparams cparams f)
+    {nrparam ncparam : Nat} (f : CL K → CL R) (k : RealMapExpr (CL R) (CL K) 1 nrparam ncparam)
+    (rparams : Fin nrparam → CL R) (cparams : Fin ncparam → CL K) (hk : IsRealMap₁ k rparams cparams f)
     {r : Rank} {n : Nat} {shape : Shape r} (xs : (CL K)^[n]) (xmap : Layout shape h(n)) :
     CLRoundingSpec.SumOK (Tensor.toHost (X := R) (Tensor.ofVector (xs.toVector.map f) : (CL R)^[n])) xmap
       (OpenCLType.toHost (tensorCMapSum (R := R) (er := er) (e := e) f k rparams cparams hk xs xmap)) := by

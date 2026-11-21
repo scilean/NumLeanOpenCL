@@ -1,5 +1,5 @@
 // Kernel maps (plan Phase 10, s4): NumLean's `TensorKernelOps` on device tensors of real scalars
-// (`NumLeanOpenCL/Data/Kernel/`, `c/numleanopencl_kmap.c`). The function is a `KernelExpr` printed by the Lean side
+// (`NumLeanOpenCL/Data/Kernel/`, `c/numleanopencl_kmap.c`). The function is a `MapExpr` printed by the Lean side
 // into a generated *prelude* compiled before this file (`numleanopencl_get_kernel_prelude`); the prelude defines
 //
 // * `KF1(v0)` or `KF2(v0, v1)`: the printed expression, fully parenthesised, over the input element(s) `v0`, `v1`

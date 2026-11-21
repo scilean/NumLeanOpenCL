@@ -1,12 +1,12 @@
 // Complex kernel maps (plan Phase 10, s5): NumLean's `ComplexTensorKernelOps` on device tensors of complex scalars
 // (`NumLeanOpenCL/Data/Kernel/ComplexMap.lean`, `c/numleanopencl_kmap.c`). As `kmap.cl`, compiled after a prelude
-// that the Lean side prints from the two-sorted tree (`ComplexKernelExpr`, `RealKernelExpr`):
+// that the Lean side prints from the two-sorted tree (`ComplexMapExpr`, `RealMapExpr`):
 //
 // * `KF1(v0)`, `KF2(v0, v1)`: a complex expression (type `T`, `float2`/`double2`), and `KR1(v0)`: a real one (type
 //   `R`), over the complex inputs `v0`, `v1`, the real parameters `p0, p1, …` and the complex ones `q0, q1, …`;
 // * `KPARAMS`, `KLOAD`: the parameters, one triple each (plan rule 2), the real ones first.
 //
-// NumLean's `ComplexKernelExpr.toCExpr` is not used: its C99 complex `*`, `/` are not componentwise on the vector
+// NumLean's `ComplexMapExpr.toCExpr` is not used: its C99 complex `*`, `/` are not componentwise on the vector
 // types. The complex operations are those of the device scalars (`scalar.cl`): `c_add`, `c_sub` componentwise,
 // `c_mul` `(a c - b d, a d + b c)`, `c_div a b = c_mul(a, c_inv(b))`, `c_neg`, `c_conj` (exact), `c_abs` the scaled
 // hypot of NumLean's `Complex32.abs` / `Complex64.abs` — NumLean's formulas, one float operation at a time (the
