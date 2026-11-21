@@ -19,6 +19,12 @@ import NumLeanOpenCL
    mentions none of those constants.
 
 An unfinished proof would be a fourth dependency, so it fails the first check.
+
+The driver of the kernel language (`NumLeanOpenCL.Kernel.*`) is audited with one difference (`trustedUnsafe`): its
+`unsafe` definitions forget the element type of a buffer (`CLBuffer.toObj`, `CLBuffer.ofObj`: `unsafeCast`, which
+depends on `lcProof`), so the first check applies to its other constants only: the logical definitions, the
+instances `KernelOps (CL K)` and their laws. The second and the third check apply as they are. What the driver is
+trusted for is stated once, in the module documentation of `NumLeanOpenCL/Kernel/Run.lean`.
 -/
 
 open Lean Elab Command
@@ -37,6 +43,8 @@ structure Target where
   strict : Bool
   /-- A lower bound on the number of constants found, so that a wrong prefix cannot pass. -/
   minConstants : Nat
+  /-- The `unsafe` definitions may use `unsafeCast`: the first check does not apply to them. -/
+  trustedUnsafe : Bool := false
 
 /-- The constants of the modules of `t`. -/
 def targetConstants (env : Environment) (t : Target) : Array (Name × ConstantInfo) := Id.run do
@@ -96,10 +104,14 @@ def audit (t : Target) : CommandElabM Unit := do
     i := i + 1
   for (n, ci) in cs do
     -- 1. foundations
-    let axs ← liftCoreM (collectAxioms n)
-    for a in axs do
-      unless allowedAxioms.contains a do
-        errors := errors.push s!"{n} depends on {a}, which is not one of the three standard ones"
+    let isUnsafe := match ci with
+      | .defnInfo d => d.safety == .unsafe
+      | _ => false
+    unless t.trustedUnsafe && isUnsafe do
+      let axs ← liftCoreM (collectAxioms n)
+      for a in axs do
+        unless allowedAxioms.contains a do
+          errors := errors.push s!"{n} depends on {a}, which is not one of the three standard ones"
     if let .defnInfo d := ci then
       if d.safety == .unsafe then
         -- 3. unsafe definitions are implementations or their helpers, and never use the model
@@ -177,6 +189,17 @@ def kernelTarget : Target :=
     strict := false, minConstants := 20 }
 
 run_cmd audit kernelTarget
+
+/-- The driver of the kernel language (`NumLeanOpenCL/Kernel/`): the logical definitions (`runCL`, …, the device
+buffers of integers, `Kernel.deviceWidth`) and the instances `KernelOps (CL K)` depend on the three standard
+axioms only and do not use the model; the `unsafe` definitions are the `@[implemented_by]` bodies and their
+helpers, and may forget the element type of a buffer (`trustedUnsafe`). -/
+def kernelDriverTarget : Target :=
+  { modPrefix := `NumLeanOpenCL.Kernel,
+    structs := [`NumLean.CLBuffer, `NumLean.CLFloat32, `NumLean.CLComplex32, `NumLean.CLFloat64, `NumLean.CLComplex64],
+    strict := false, minConstants := 30, trustedUnsafe := true }
+
+run_cmd audit kernelDriverTarget
 
 /-- Runtime foundations only: externs and structures of the runtime, no model structures. -/
 def runtimeTarget : Target :=

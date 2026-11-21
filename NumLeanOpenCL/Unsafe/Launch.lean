@@ -24,6 +24,9 @@ This module is **outside the audited modules** (`Tests/OpenCLTests/Audit.lean` c
   by-value argument per `ByteArray` of `scalars` (its size is the argument's size; little-endian values).
 * An output is consumed: written in place when it is an exclusive buffer object, copied on the device first when
   it is shared, uploaded when it is a host `ByteArray` (plan rule 1). Inputs are borrowed. One launch, no sync.
+* `CLBuffer.launchArgs` is the same launch with the arguments in an order the caller gives, where one buffer may
+  be several arguments (a kernel that reads the buffer it stores to). `memoFor` keeps what a driver computes once
+  per kernel object.
 * The build options are the cache's (`-cl-fp32-correctly-rounded-divide-sqrt` when the device has it, never a
   relaxed floating-point flag) followed by `options`; `-DNUMLEAN_FP64` in `options` enables `double`.
 -/
@@ -31,6 +34,8 @@ This module is **outside the audited modules** (`Tests/OpenCLTests/Audit.lean` c
 public section
 
 namespace NumLean
+
+universe u
 
 /-- Implementation detail of `CLBufferObj`. -/
 opaque CLBufferObjPointed : NonemptyType
@@ -66,6 +71,35 @@ unsafe def launchRaw (_source _options _kernel : @& String) (outs : Array CLBuff
     (_scalars : @& Array ByteArray) (_global _loc : @& Array Nat) : Array CLBufferObj :=
   outs
 
+/-- `launchArgs source options kernel bufs elemBytes written scalars order global loc`: one launch as `launchRaw`,
+with **the kernel's arguments in the order `order`**: one number per argument, `2 * i` for the buffer `bufs[i]` and
+`2 * i + 1` for the by-value scalar `scalars[i]`. A buffer may be several arguments (a kernel that reads a buffer
+through one argument and stores into it through another: an update in place). A buffer with `written[i]` is
+owned as an output of `launchRaw` (written in place when it is an exclusive buffer object, copied on the device
+first when it is shared, uploaded when it is a host `ByteArray`); the others are borrowed. The result is `bufs`
+after the launch, with the written buffers replaced by the buffers that were written. The kernel of a source text
+is found by the address of the `String` first, so a caller that keeps the text of a kernel pays no comparison of
+texts. -/
+@[extern "numleanopencl_launch_args"]
+unsafe def launchArgs (_source _options _kernel : @& String) (bufs : Array CLBufferObj)
+    (_elemBytes : @& Array Nat) (_written : @& Array Bool) (_scalars : @& Array ByteArray) (_order : @& Array Nat)
+    (_global _loc : @& Array Nat) : Array CLBufferObj :=
+  bufs
+
 end CLBuffer
+
+/-- The largest work-group of the device (`CL_DEVICE_MAX_WORK_GROUP_SIZE`; `0` when OpenCL cannot be initialised).
+A constant of the process: the device is chosen once. -/
+@[extern "numleanopencl_max_local_size"]
+unsafe def maxLocalSize (_ : Unit) : Nat := 0
+
+/-- `memoFor key tag make` is `make ()`, **computed once per object `key` and tag** while the entry stays in a
+table of the runtime (`c/numleanopencl_launch.c`: a few thousand slots, a slot is overwritten on a collision).
+The entry is found by the address of `key`; the table holds a reference to `key`, so the address is never another
+object's. It is a memo of a pure function: `make` must depend on `key` and `tag` only. What a driver computes once
+per kernel (the analysis of its integers, its source text) goes through it. -/
+@[extern "numleanopencl_memo"]
+unsafe def memoFor {α : Type u} {β : Type} (_key : @& α) (_tag : UInt64) (make : Unit → β) : β :=
+  make ()
 
 end NumLean
