@@ -38,12 +38,14 @@ def counted2 {α β γ : Type} (f : α → β → γ) (a : α) (b : β) : IO (γ
   let c ← inside2 f a b
   return (c, (← OpenCL.counters) - c0)
 
-/-- The counters of `launches` launches through the instance that hold the buffers of their outputs alone: no
-sync, and (`strict`) no allocation. -/
-def checkCounts (strict : Bool) (tag : String) (c : OpenCL.Counters) (launches : Nat) : IO Unit :=
-  check (c.kernelLaunches == launches && c.hostSyncs == 0 && c.bytesUp == 0 && (!strict || c.allocations == 0))
+/-- The counters of `launches` launches through the instance: no sync, no upload, and (`strict`) `allocs`
+allocations: `0` for launches that hold the buffers of their outputs alone and store into them, one for every
+launch into a fresh output (`Kernel.runNew`: the compiled `sumPartials`, `dotPartials`, … ignore the tensor of
+zeros they are given and make their output). -/
+def checkCounts (strict : Bool) (tag : String) (c : OpenCL.Counters) (launches : Nat) (allocs : Nat := 0) : IO Unit :=
+  check (c.kernelLaunches == launches && c.hostSyncs == 0 && c.bytesUp == 0 && (!strict || c.allocations == allocs))
     s!"{tag}: {c.kernelLaunches} launches, {c.hostSyncs} syncs, {c.bytesUp} bytes up, {c.allocations} allocations, \
-      expected {launches}, 0, 0, 0"
+      expected {launches}, 0, 0, {allocs}"
 
 section
 

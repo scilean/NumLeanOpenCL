@@ -16,7 +16,9 @@ are library kernels (`NumLean/Kernel/Lib/Reduce.lean`, `ReduceN.lean`, `ReduceRu
   tensors against the same functions on host tensors and against the value the theorems state, the halving tree
   (`Reduce.tree`) over the lane sums (`Reduce.laneSum`, `Reduce.laneDot`) evaluated in plain Lean; `sumPartials`
   and `dotPartials` likewise; with the launch counters (1 launch per partial, 2 per sum, 0 syncs, nothing
-  uploaded; that no launch allocates is asserted in `runStrict`);
+  uploaded, and no fill: the compiled `sumPartials`, `dotPartials`, `sumT`, `dotT` are launches into fresh
+  outputs, `Kernel.runNew`, which this driver leaves uninitialised for a reduction over lanes; the allocations,
+  one per fresh output, are asserted in `runStrict`);
 * the instance: `sumR`, `dotR` over the shapes, device against host, and on small integers (every sum is exact)
   both against NumLean's `tensorSum` and `tensorDot`.
 -/
@@ -82,20 +84,20 @@ def trees (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLTyp
   let yd : Tensor KCL (Fin n) ← up yh
   -- the partial sums: one launch each
   let (pD, c) ← counted (fun (z : Tensor KCL (Fin G)) => sumPartials G xd z) (← zd G)
-  checkCounts strict s!"{tag}: sumPartials" c 1
+  checkCounts strict s!"{tag}: sumPartials" c 1 1
   let pS := partSpec G xh.data.toArray
   check (mism pS (dl pD) == 0) s!"{tag}: sumPartials: device differs from the trees of the lane sums ({firstDiff pS (dl pD)})"
   let (qD, c) ← counted (fun (z : Tensor KCL (Fin G)) => dotPartials G xd yd z) (← zd G)
-  checkCounts strict s!"{tag}: dotPartials" c 1
+  checkCounts strict s!"{tag}: dotPartials" c 1 1
   let qS := partDotSpec G xh.data.toArray yh.data.toArray
   check (mism qS (dl qD) == 0) s!"{tag}: dotPartials: device differs from the trees of the lane products ({firstDiff qS (dl qD)})"
   -- the sum and the dot product: two launches each
   let (sD, c) ← counted2 (fun (z : Tensor KCL (Fin G)) (z1 : Tensor KCL (Fin 1)) => sumT G xd z z1)
     (← zd G) (← zd 1)
-  checkCounts strict s!"{tag}: sumT" c 2
+  checkCounts strict s!"{tag}: sumT" c 2 2
   let (dD, c) ← counted2 (fun (z : Tensor KCL (Fin G)) (z1 : Tensor KCL (Fin 1)) => dotT G xd yd z z1)
     (← zd G) (← zd 1)
-  checkCounts strict s!"{tag}: dotT" c 2
+  checkCounts strict s!"{tag}: dotT" c 2 2
   let sS := sumSpec G xh.data.toArray
   let dS := dotSpec G xh.data.toArray yh.data.toArray
   check (mism #[sS] (d1 sD) == 0) s!"{tag}: sumT: device differs from the tree of the lane sums ({firstDiff #[sS] (d1 sD)})"
@@ -107,7 +109,7 @@ def trees (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLTyp
     check (mism dH (d1 dD) == 0) s!"{tag}: dotT: device differs from host ({firstDiff dH (d1 dD)})"
   IO.println (s!"Kernel: {tag}: sumPartials, dotPartials, sumT, dotT on the device = the tree of the lane sums" ++
     (if host then " = the host" else "") ++ ", bit for bit; 1 launch per partial, 2 per sum, 0 syncs" ++
-    (if strict then ", 0 allocations" else ""))
+    (if strict then ", 1 allocation per fresh output" else ""))
 
 /-- `sumLanesN8`, `dotLanesN8` (one launch) and `sumR`, `dotR` (the instance) over a shape, through the row-major
 and the column-major layout: device against host, bit for bit; with small integers (every sum is exact) both
@@ -143,10 +145,10 @@ def testShape (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenC
         let yd : Tensor KCL (Fin N) ← up y
         let (sD, c) ← counted2
           (fun (z : Tensor KCL (Fin G)) (z1 : Tensor KCL (Fin 1)) => sumR G xd xmap z z1) (← zd G) (← zd 1)
-        checkCounts strict s!"{tagK}: sumR" c 2
+        checkCounts strict s!"{tagK}: sumR" c 2 1
         let (dD, c) ← counted2
           (fun (z : Tensor KCL (Fin G)) (z1 : Tensor KCL (Fin 1)) => dotR G xd xmap yd ymap z z1) (← zd G) (← zd 1)
-        checkCounts strict s!"{tagK}: dotR" c 2
+        checkCounts strict s!"{tagK}: dotR" c 2 1
         check (mism sH (d1 sD) == 0) s!"{tagK}: sumR: device differs from host ({firstDiff sH (d1 sD)})"
         check (mism dH (d1 dD) == 0) s!"{tagK}: dotR: device differs from host ({firstDiff dH (d1 dD)})"
         if exact then

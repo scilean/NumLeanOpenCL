@@ -131,3 +131,10 @@ lean_exe kernelBenchmark where
   root := `Benchmarks.KernelBenchmark
   moreLinkLibs := #[libNumLeanOpenCLNative]
   moreLinkArgs := numLeanNativeLinkArgs
+
+/-- The benchmark of the tensor algebra on the device (`Benchmarks/RingBenchmark.lean`): `lake exe ringBenchmark
+[--quick] [--only <scalar>] [--sides <names>]`. -/
+lean_exe ringBenchmark where
+  root := `Benchmarks.RingBenchmark
+  moreLinkLibs := #[libNumLeanOpenCLNative]
+  moreLinkArgs := numLeanNativeLinkArgs

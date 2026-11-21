@@ -20,7 +20,8 @@ scalar and at the device scalar):
 * the tensor functions `axpyT`, `laplace1DT` on device tensors: 2 launches, 0 syncs, the host's bits, and the
   entries of `axpyT_getElem` and `laplace1DT_getElem`;
 * the integer width of a launch (`Kernel.deviceWidth`): 32-bit, 64-bit (`divmod` with `a = -2^31`, `d = -1`;
-  `farIndex` with the offset `3e9`), and none, where the semantics runs (`farIndex` with `1e30`, `counter`).
+  `farIndex` with the offset `3e9`), and none, where the semantics runs (`farIndex` with `1e30`). `counter` (an `int` counter
+  in a loop) has a bound since NumLean bounds counters, and runs with 32-bit integers.
   `farIndex` with the offset `-5e18` ran with 64-bit integers in the old driver; it has no machine width now
   (the bound of `j - off` is the sum of the magnitudes, more than `2^63`), the semantics runs, and the statement
   that it is a 64-bit launch is in `runKnownFailures`.
@@ -92,7 +93,7 @@ def farIndex : ElemKernel .real := kernel% (off : int) [x] =>
   let j := gid + off
   return x[j - off] + real((j - off) % 7) + real(j / off)
 
-/-- An `int` counter assigned in a loop (the range analysis does not bound it). -/
+/-- An `int` counter assigned in a loop (bounded by the number of iterations times its increment). -/
 def counter : ElemKernel .real := kernel% [x] =>
   let mut c := 0
   for k in [0:5] do
@@ -331,8 +332,9 @@ def launches (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCL
   exact (K := K) "farIndex off=1e30 (no machine integer: the semantics runs)" farIndex ((10 ^ 30 : Int), ()) (↑x16, ()) 16
     .semantics
   -- an `int` assigned in a loop: an index remembered from the loop variable is bounded (the invariant search); a
-  -- counter is not (no interval is inductive for it), and then the semantics runs
-  exact (K := K) "counter (int counter in a loop: the semantics runs)" counter () (↑x16, ()) 16 .semantics
+  -- counter has a bound too (the number of iterations times its increment, `Machine/Bound.lean`): with the
+  -- first analysis of NumLean it had none and the semantics ran
+  exact (K := K) "counter (int counter in a loop: 32-bit integers)" counter () (↑x16, ()) 16 (.code .i32)
   exact (K := K) "argmaxK m=1000 (remembered loop index, 32-bit integers)" argmaxK ((1000 : Int), ()) (↑x, ()) n (.code .i32)
   -- transcendental functions: a tolerance
   let (h, d) ← both (K := K) transc () (↑x, ()) n

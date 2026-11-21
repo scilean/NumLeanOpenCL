@@ -61,6 +61,8 @@ import OpenCLTests.KernelStores
 import OpenCLTests.KernelOpsRank
 import OpenCLTests.KernelRelations
 import OpenCLTests.KernelFresh
+import OpenCLTests.KernelCx
+import OpenCLTests.RingGenerated
 import OpenCLTests.Audit
 
 open NumLean
@@ -162,7 +164,9 @@ def main (args : List String) : IO UInt32 := do
     ("KernelStores", do OpenCLTests.KernelStores.run; OpenCLTests.KernelStores.runStrict),
     ("KernelOpsRank", do OpenCLTests.KernelOpsRank.run; OpenCLTests.KernelOpsRank.runStrict),
     ("KernelRelations", do OpenCLTests.KernelRelations.run),
-    ("KernelFresh", do OpenCLTests.KernelFresh.run)]
+    ("KernelFresh", do OpenCLTests.KernelFresh.run),
+    ("KernelCx", do OpenCLTests.KernelCx.run),
+    ("RingGenerated", do OpenCLTests.RingGenerated.run)]
   let mut okK := true
   for (name, act) in kernelGroups do
     okK := (← runGroup name act) && okK

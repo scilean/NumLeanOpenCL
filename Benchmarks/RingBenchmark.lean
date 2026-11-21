@@ -1,0 +1,343 @@
+import NumLean
+import NumLean.Kernel.Ring.TensorRingOps
+import NumLeanOpenCL
+
+/-!
+# Benchmark of the tensor algebra on the device: axpy, scal, dot, sum, gemv, ger, gemm
+
+`lake exe ringBenchmark [--quick] [--only <scalar>] [--sides <names>] [--ops <names>] [--sizes <sizes>]
+[--trial-ms <ms>] [--micro]`: the seven operations of `TensorRingOps` that BLAS has, on device tensors of
+`CL Float32`, `CL Float64`, `CL Complex32` and `CL Complex64`, over sizes (vectors `10^3 … 10^7`, matrices
+`64 … 4096`), for the implementations of `TensorRingOps (CLBuffer K) (CL K)` of this library (the *sides*):
+
+* `hand`: the instance of the library, the hand-written kernels (`instTensorRingOpsCLBuffer`). With
+  `NUMLEAN_OPENCL_FMA=1` its reductions fuse (`ai/notes/kernel_benchmarks.md` calls that run `handfma`);
+* `gen`: the generated kernels: `deviceRingOps32/64` (`tensorRingOpsOfKernels`) for the real scalars,
+  `deviceCxRingOps32/64` (`Cx.tensorRingOps`) for the complex ones;
+* `built` (only with `--sides built`, `Float32`, the vector rows): `gen` with `tensorAxpy` launched by the
+  kernel object built once (`axpyN.built`), to measure what the kernel object built per launch costs.
+
+`--micro` prints the host time of the parts of one generated launch of `Ops.axpyR` (the normalised axes and the
+parameters, the plan, the decisions, the source and the arguments).
+
+Every operation is the method of the class with row-major layouts, as NumLean's API calls it (`Axpy.axpy`,
+`a • x`, `inner`, `Tensor.sum`, `Tensor.matVecMul`, `Tensor.outer`-like `tensorGer`, `Tensor.matMul`):
+
+| row | call |
+|---|---|
+| axpy | `tensorAxpy a x id y id`, threaded on `y` (in place) |
+| scal | `tensorScal a x id`, threaded on `x` (in place) |
+| dot | `tensorDot x id y id`: a pending device scalar |
+| sum | `tensorSum x id`: a pending device scalar |
+| gemv | `tensorGemvNew false α A rowMajor x id`: a fresh `y` |
+| ger | `tensorGer α x id y id A rowMajor`, threaded on `A` (in place) |
+| gemm | `tensorGemmNew false false α A rowMajor B rowMajor` (a batch of one): a fresh `C` |
+
+**Method.** `IO.monoNanosNow` around a trial: `reps` calls enqueued one after the other, then one blocking read
+of one value of the last result. Time per call = trial / `reps`; the minimum over the trials is reported, in µs
+(`wall`). `reps` is chosen so that a trial takes about 50 ms (`--trial-ms`); an operation whose one call takes
+more than 0.3 s is timed by single calls. With the profiling queue the device time per call (`dev`) is the sum of the
+execution times of the kernels of the trial divided by `reps` (launch overhead, the time between kernels and
+the read are not in it).
+
+The output is one line per measurement, `RESULT <scalar> <op> <size> <side> <wall µs> <device µs> <checksum>`;
+`Benchmarks/ring_table.py` makes the tables of `ai/notes/kernel_benchmarks.md` from it and from the output of
+the cuBLAS harness (`Benchmarks/cublas/`).
+-/
+
+open NumLean NumLean.Tensor NumLean.KernelLang
+
+namespace RingBenchmark
+
+/-- `f a`, evaluated when the action runs, with `a` held by nothing else. -/
+@[noinline] def inside {α β : Type} (f : α → β) (a : α) : IO β := do
+  let r ← IO.mkRef (some a)
+  let b ← r.modifyGet fun o => (o.map f, none)
+  match b with
+  | some b => return b
+  | none => throw (IO.userError "ringBenchmark: lost")
+
+/-- The operations and the sizes to run (`--ops`, `--sizes`): empty for all. -/
+initialize opsFilter : IO.Ref (List String) ← IO.mkRef []
+initialize sizesFilter : IO.Ref (List Nat) ← IO.mkRef []
+/-- The length of a trial in ms (`--trial-ms`). -/
+initialize trialMs : IO.Ref Nat ← IO.mkRef 50
+
+/-- Whether the operation `op` at the size `n` is to run. -/
+def wanted (op : String) (n : Nat) : IO Bool := do
+  let ops ← opsFilter.get
+  let ns ← sizesFilter.get
+  return (ops.isEmpty || ops.contains op) && (ns.isEmpty || ns.contains n)
+
+/-- The result of timing: µs per call (wall, device) and a checksum. -/
+structure Timing where
+  wall : Float
+  device : Float
+  check : Float
+
+/-- Times `step` (which enqueues one call) with `sync` (which reads the last result and returns a checksum). -/
+def timeIt (quick : Bool) (step : IO Unit) (sync : IO Float) : IO Timing := do
+  -- build the kernels
+  step
+  let _ ← sync
+  -- one call, synchronised: an operation that is slow is timed by single calls
+  let _ ← OpenCL.takeKernelTimes
+  let t0 ← IO.monoNanosNow
+  step
+  let c ← sync
+  let one := ((← IO.monoNanosNow) - t0).toFloat / 1000.0
+  let dev1 := (← OpenCL.takeKernelTimes).foldl (fun acc k => acc + k.nanos) 0
+  if one > 300000.0 then
+    let mut best : Timing := { wall := one, device := dev1.toFloat / 1000.0, check := c }
+    if one < 3000000.0 && !quick then
+      let t0 ← IO.monoNanosNow
+      step
+      let c ← sync
+      let w := ((← IO.monoNanosNow) - t0).toFloat / 1000.0
+      let d := (← OpenCL.takeKernelTimes).foldl (fun acc k => acc + k.nanos) 0
+      if w < best.wall then best := { wall := w, device := d.toFloat / 1000.0, check := c }
+    return best
+  -- calibrate
+  let t0 ← IO.monoNanosNow
+  let mut n := 0
+  while n < 4 || (n < 2000 && (← IO.monoNanosNow) - t0 < 20000000) do
+    step
+    n := n + 1
+  let _ ← sync
+  let per := ((← IO.monoNanosNow) - t0).toFloat / n.toFloat
+  let ms ← trialMs.get
+  let reps := if quick then 3 else max 3 (min (40 * ms) ((ms.toFloat * 1000000.0 / per).toUInt64.toNat))
+  let trials := if quick then 2 else 5
+  let mut best : Timing := { wall := 1e30, device := 0, check := 0 }
+  for _ in [0:trials] do
+    let _ ← OpenCL.takeKernelTimes
+    let t0 ← IO.monoNanosNow
+    for _ in [0:reps] do step
+    let c ← sync
+    let t1 ← IO.monoNanosNow
+    let dev := (← OpenCL.takeKernelTimes).foldl (fun acc k => acc + k.nanos) 0
+    let wall := (t1 - t0).toFloat / 1000.0 / reps.toFloat
+    if wall < best.wall then best := { wall := wall, device := dev.toFloat / 1000.0 / reps.toFloat, check := c }
+  return best
+
+def value (i : Nat) : Float := ((i * 17 + 13) % 1024).toUInt64.toFloat / 512.0 - 1.0
+
+/-- A host scalar of the benchmark. -/
+structure Scalar (K : Type) where
+  name : String
+  /-- The scalar with the real part `x` and, for a complex scalar, the imaginary part `y`. -/
+  make : Float → Float → K
+  /-- A checksum of a value. -/
+  toFloat : K → Float
+
+section
+
+variable {K KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLType K KCL] [CLScalar K (CL K)]
+  [HasDefaultFlatRepr K (Buffer K)] [HasDefaultFlatRepr KCL (CLBuffer K)] [RingOps KCL] [Star KCL]
+
+/-- The element `i` of a device tensor on the host (one sync). -/
+def peek (S : Scalar K) {n : Nat} (x : KCL^[n]) (i : Nat) : Float :=
+  if h : i < n then S.toFloat (OpenCLType.toHost x[(⟨i, h⟩ : Fin n)]) else 0
+
+/-- A device vector of `n` deterministic values. -/
+def vec (S : Scalar K) (n seed : Nat) (scale : Float := 1) : KCL^[n] :=
+  Tensor.ofHost (Tensor.ofFn fun i => S.make (value (i.val + seed) * scale) (value (i.val * 3 + seed + 5) * scale) : K^[n])
+
+/-- One measurement, printed. -/
+def report (S : Scalar K) (op : String) (size : Nat) (side : String) (t : Timing) : IO Unit := do
+  IO.println s!"RESULT {S.name} {op} {size} {side} {t.wall} {t.device} {t.check}"
+  (← IO.getStdout).flush
+
+/-- All rows of one implementation `T` of the tensor algebra at one scalar. -/
+def bench (S : Scalar K) (side : String) (T : TensorRingOps (CLBuffer K) KCL) (quick : Bool)
+    (vecSizes matSizes gemmSizes : List Nat) : IO Unit := do
+  let a : KCL := OpenCLType.toDevice (S.make 0.001 0.0005)
+  let s1 : KCL := OpenCLType.toDevice (S.make 0.9999 0.0001)
+  for n in vecSizes do
+    let x : KCL^[n] := vec S n 0
+    let id := Layout.id h(n)
+    let hid : id.Injective := Layout.Lemmas.injective_id _
+    -- axpy and scal, threaded on the vector they update
+    let yr ← IO.mkRef (vec S n 7 : KCL^[n])
+    if ← wanted "axpy" n then report S "axpy" n side (← timeIt quick (yr.modify fun y => T.tensorAxpy a x id y id hid)
+      (do return peek S (← yr.get) (n / 2)))
+    let xr ← IO.mkRef (vec S n 3 : KCL^[n])
+    if ← wanted "scal" n then report S "scal" n side (← timeIt quick (xr.modify fun y => T.tensorScal s1 y id hid)
+      (do return peek S (← xr.get) (n / 2)))
+    -- dot and sum: a device scalar per call
+    let y : KCL^[n] := vec S n 7
+    let r ← IO.mkRef (OpenCLType.toDevice (S.make 0 0) : KCL)
+    if ← wanted "dot" n then report S "dot" n side (← timeIt quick (do r.set (← inside (fun x => T.tensorDot x id y id) x))
+      (do return S.toFloat (OpenCLType.toHost (← r.get))))
+    if ← wanted "sum" n then report S "sum" n side (← timeIt quick (do r.set (← inside (fun x => T.tensorSum x id) x))
+      (do return S.toFloat (OpenCLType.toHost (← r.get))))
+  for m in matSizes do
+    let rows : Shape .leaf := h(m)
+    let an := (rows.prod rows).numel
+    let amap : Layout (rows.prod rows) h(an) := Layout.rowMajor _
+    let hamap : amap.Injective := FinHTupleMap.Lemmas.injective_rowMajorMap _
+    let A : KCL^[an] := vec S an 0 0.01
+    let x : KCL^[m] := vec S m 1
+    let y : KCL^[m] := vec S m 2
+    let id := Layout.id h(m)
+    let r ← IO.mkRef (vec S rows.numel 0 : KCL^[rows.numel])
+    if ← wanted "gemv" m then report S "gemv" m side (← timeIt quick
+      (do r.set (← inside (fun x => T.tensorGemvNew false s1 A amap x id) x))
+      (do return peek S (← r.get) (m / 2)))
+    let Ar ← IO.mkRef (vec S an 0 0.01 : KCL^[an])
+    let alpha : KCL := OpenCLType.toDevice (S.make 0.000001 0.0000005)
+    if ← wanted "ger" m then report S "ger" m side (← timeIt quick (Ar.modify fun A => T.tensorGer alpha x id y id A amap hamap)
+      (do return peek S (← Ar.get) (an / 2 + m / 3)))
+  for m in gemmSizes do
+    let bs : Shape .leaf := h(1)
+    let rows : Shape .leaf := h(m)
+    let an := (bs.prod (rows.prod rows)).numel
+    let amap : Layout (bs.prod (rows.prod rows)) h(an) := Layout.rowMajor _
+    let A : KCL^[an] := vec S an 0 0.01
+    let B : KCL^[an] := vec S an 11 0.01
+    let r ← IO.mkRef (vec S 1 0 : KCL^[1])
+    -- the product is kept by a reference to one entry of it only (a matrix of 4096 x 4096 per call otherwise)
+    let cn := (bs.prod (rows.prod rows)).numel
+    let Cr ← IO.mkRef (vec S cn 0 : KCL^[cn])
+    let _ := r
+    if ← wanted "gemm" m then report S "gemm" m side (← timeIt quick
+      (do Cr.set (← inside (fun B => T.tensorGemmNew false false s1 A amap B amap) B))
+      (do return peek S (← Cr.get) (cn / 2 + m / 3)))
+
+end
+
+def f32 : Scalar Float32 := ⟨"Float32", fun x _ => x.toFloat32, fun x => x.toFloat⟩
+def f64 : Scalar Float64 := ⟨"Float64", fun x _ => x, fun x => x⟩
+def c32 : Scalar Complex32 := ⟨"Complex32", fun x y => ⟨x.toFloat32, y.toFloat32⟩, fun z => z.re.toFloat + 0.5 * z.im.toFloat⟩
+def c64 : Scalar Complex64 := ⟨"Complex64", fun x y => ⟨x, y⟩, fun z => z.re + 0.5 * z.im⟩
+
+/-- The sizes of a run. -/
+structure Sizes where
+  vecs : List Nat
+  mats : List Nat
+  gemm : List Nat
+
+def sizes (quick : Bool) (gemmMax : Nat) : Sizes :=
+  if quick then ⟨[1000, 100000], [64, 512], [64, 256]⟩
+  else ⟨[1000, 10000, 100000, 1000000, 10000000], [64, 128, 256, 512, 1024, 2048, 4096],
+    [64, 128, 256, 512, 1024, 2048, 4096].filter (· ≤ gemmMax)⟩
+
+end RingBenchmark
+
+
+/-! ### The side `built` and the parts of a launch (`--micro`) -/
+
+section Diagnostics
+open NumLean.KernelLang.Ops
+variable {q : Rank} {shape : Shape q}
+variable {R Rs : Type} [ROps R] {Rt : {r : Rank} → Shape r → Type} [SmallTensorOps R Rt] [HasDefaultFlatRepr R Rs]
+  [ArrayType Rs R] [KernelOps R]
+
+/-- `Ops.axpyR` with the kernel object built once (`axpyN.built`): the same launch by definition. -/
+def axpyRW {n m : Nat} (a : R) (xs : R^[n]) (xmap : Layout shape h(n)) (ys : R^[m]) (ymap : Layout shape h(m))
+    (hymap : ymap.Injective) : R^[m] :=
+  (axpyN (axpyGrid xmap ymap).dims.length).runInPlaceWith (axpyN.built (axpyGrid xmap ymap).dims.length) rfl
+    (a, Env.ints (axpyInts xmap ymap) _)
+    (AnyBuf.ofTensor ys, (AnyBuf.ofTensor xs, ())) (axpyGrid xmap ymap) .here
+    (Update.Lemmas.axpyN_independent _ a _ _ _ _ m (Lemmas.axpy_posY_inj xmap ymap hymap))
+    (Update.Lemmas.axpyN_inPlace _ a _ _ _ _ m)
+
+/-- `tensorRingOpsOfKernels` with `tensorAxpy` launched by the kernel object built once. -/
+@[instance_reducible] def built : TensorRingOps Rs R :=
+  { (tensorRingOpsOfKernels : TensorRingOps Rs R) with
+    tensorAxpy := fun a xs xmap ys ymap h => axpyRW a xs xmap ys ymap h }
+
+
+/-- A value the compiler cannot see through. -/
+@[noinline] def blackBox {α : Type} (a : α) : IO α := pure a
+
+/-- The host time of the parts of one launch of `Ops.axpyR` on device tensors (rank 1, `n = 1000`, `Float32`),
+µs per repetition: the driver's own functions, called without the launch. -/
+unsafe def microImpl : IO Unit := do
+  let n := 1000
+  let x : CLFloat32^[n] := RingBenchmark.vec RingBenchmark.f32 n 0
+  let y : CLFloat32^[n] := RingBenchmark.vec RingBenchmark.f32 n 1
+  let a : CLFloat32 := OpenCLType.toDevice (0.5 : Float32)
+  let xmap := Layout.id h(n)
+  let N := 200000
+  let time (name : String) (f : Nat → IO Nat) : IO Unit := do
+    let t0 ← IO.monoNanosNow
+    let mut acc := 0
+    for i in [0:N] do acc := acc + (← f i)
+    let t1 ← IO.monoNanosNow
+    IO.println s!"MICRO {name}: {(t1 - t0).toFloat / N.toFloat / 1000.0} us (acc {acc})"
+  time "grid+ints" fun i => do
+    let m ← blackBox xmap
+    let g := axpyGrid m m
+    let e : Env CLFloat32 (axpyN g.dims.length).sig.params := (a, Env.ints (axpyInts m m) _)
+    let _ ← blackBox e.1
+    return g.dims.length + i % 2 + (Env.toArgs (K := Float32) IntW.i32 _ e).length
+  let g := axpyGrid xmap xmap
+  let r := g.dims.length
+  let k := axpyN.built r
+  let params : Env CLFloat32 k.sig.params := (a, Env.ints (axpyInts xmap xmap) _)
+  let ins : Ins CLFloat32 k.sig.bufs := (AnyBuf.ofTensor y, (AnyBuf.ofTensor x, ()))
+  time "planOf" fun i => do
+    let j ← blackBox i
+    let p := planOf (if j < N + 5 then k else axpyN.built 3)
+    return p.rank
+  let p := planOf k
+  time "deviceWidthOf" fun _ => do
+    let k' ← blackBox g.dims
+    return match deviceWidthOf (K := Float32) p k params ins k' [n] with | some .i32 => 1 | _ => 0
+  time "deviceAllInOf" fun _ => do
+    let k' ← blackBox g.dims
+    return if deviceAllInOf (K := Float32) p k params ins k' [n] then 1 else 0
+  time "prepare" fun _ => do
+    let w ← blackBox IntW.i32
+    let x := prepare (K := Float32) p k w params ins
+    return x.args.size
+  time "Ins.objs" fun _ => do
+    let i ← blackBox ins
+    return (Ins.objs (K := Float32) k.sig.bufs i).length
+
+/-- `--micro` (see `microImpl`). -/
+@[implemented_by microImpl] def micro : IO Unit := pure ()
+end Diagnostics
+
+open RingBenchmark in
+def main (args : List String) : IO UInt32 := do
+  let quick := args.contains "--quick"
+  let only : Option String := (args.dropWhile (· != "--only")).drop 1 |>.head?
+  let sides : Option String := (args.dropWhile (· != "--sides")).drop 1 |>.head?
+  let arg (name : String) : Option String := (args.dropWhile (· != name)).drop 1 |>.head?
+  if let some o := arg "--ops" then RingBenchmark.opsFilter.set (o.splitOn ",")
+  if let some o := arg "--sizes" then RingBenchmark.sizesFilter.set ((o.splitOn ",").filterMap String.toNat?)
+  if let some o := arg "--trial-ms" then RingBenchmark.trialMs.set (o.toNat?.getD 50)
+  let want (scalar : String) : Bool := only.all (· == scalar)
+  let side (name : String) : Bool := sides.all fun s => (s.splitOn ",").contains name
+  OpenCL.enableProfiling
+  if args.contains "--micro" then
+    micro
+    return 0
+  IO.println s!"{← OpenCL.deviceInfo}"
+  let fp64 := ((← OpenCL.deviceInfo).splitOn "fp64 (double precision): yes").length > 1
+  let z := sizes quick 4096
+  if want "Float32" then
+    if side "hand" then
+      bench f32 "hand" (instTensorRingOpsCLBuffer : TensorRingOps (CLBuffer Float32) CLFloat32) quick z.vecs z.mats z.gemm
+    if side "gen" then
+      bench f32 "gen" deviceRingOps32 quick z.vecs z.mats z.gemm
+    if sides.isSome && side "built" then
+      bench f32 "built" (built : TensorRingOps (CLBuffer Float32) CLFloat32) quick z.vecs [] []
+  if want "Float64" && fp64 then
+    if side "hand" then
+      bench f64 "hand" (instTensorRingOpsCLBuffer : TensorRingOps (CLBuffer Float64) CLFloat64) quick z.vecs z.mats z.gemm
+    if side "gen" then
+      bench f64 "gen" deviceRingOps64 quick z.vecs z.mats z.gemm
+  if want "Complex32" then
+    if side "hand" then
+      bench c32 "hand" (instTensorRingOpsCLBuffer : TensorRingOps (CLBuffer Complex32) CLComplex32) quick z.vecs z.mats z.gemm
+    if side "gen" then
+      bench c32 "gen" deviceCxRingOps32 quick z.vecs z.mats z.gemm
+  if want "Complex64" && fp64 then
+    if side "hand" then
+      bench c64 "hand" (instTensorRingOpsCLBuffer : TensorRingOps (CLBuffer Complex64) CLComplex64) quick z.vecs z.mats z.gemm
+    if side "gen" then
+      bench c64 "gen" deviceCxRingOps64 quick z.vecs z.mats z.gemm
+  return 0

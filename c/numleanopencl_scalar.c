@@ -117,7 +117,7 @@ void numleanopencl_scalar_set_args(b_lean_obj_arg x, size_t eb, numleanopencl_sc
 // result's element size, with one element, that is exclusive. A shared object, and a persistent one
 // (reference count 0, e.g. a closed term), are never exclusive.
 static int can_reuse(lean_object* x, size_t eb_x, size_t eb_out) {
-    if (eb_x != eb_out || !lean_is_exclusive(x) || lean_is_sarray(x)) return 0;
+    if (eb_x != eb_out || lean_is_sarray(x) || !numleanopencl_buffer_exclusive(x)) return 0;
     numleanopencl_view v;
     numleanopencl_view_of(lean_box(eb_x), x, &v);
     return !v.is_host && v.count == 1 && v.mem != NULL;

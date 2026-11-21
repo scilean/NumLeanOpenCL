@@ -22,7 +22,16 @@
 // once they complete.
 static void buffer_finalize(void* p) {
     numleanopencl_buffer* b = (numleanopencl_buffer*)p;
-    if (b->mem) numleanopencl_release_mem(b->mem);
+    _Atomic uint32_t* h = atomic_load_explicit(&b->holders, memory_order_acquire);
+    if (h) {
+        // the memory is released by the last object that holds it
+        if (atomic_fetch_sub_explicit(h, 1, memory_order_acq_rel) == 1) {
+            free(h);
+            if (b->mem) numleanopencl_release_mem(b->mem);
+        }
+    } else if (b->mem) {
+        numleanopencl_release_mem(b->mem);
+    }
     free(b);
 }
 
@@ -51,7 +60,63 @@ lean_obj_res numleanopencl_buffer_box(cl_mem mem, size_t elem_bytes, size_t coun
     b->elem_bytes = elem_bytes;
     b->count = count;
     b->capacity = capacity;
+    atomic_init(&b->holders, NULL);
     return lean_alloc_external(buffer_class(), b);
+}
+
+int numleanopencl_buffer_exclusive(b_lean_obj_arg x) {
+    if (!lean_is_exclusive(x)) return 0;
+    numleanopencl_buffer* b = (numleanopencl_buffer*)lean_get_external_data(x);
+    _Atomic uint32_t* h = atomic_load_explicit(&b->holders, memory_order_acquire);
+    return !h || atomic_load_explicit(h, memory_order_acquire) == 1;
+}
+
+// `CLBuffer.reinterpretObj (x : CLBufferObj) (newElemBytes : @& Nat) : CLBufferObj`: the same bytes read as
+// elements of `newElemBytes` bytes: `count * elem_bytes / newElemBytes` elements (whole ones). **No copy**:
+// * a host `ByteArray` is returned as it is (its elements are read at the size of the type of the caller);
+// * an exclusive Lean object is changed in place (the element size and the count) and returned;
+// * for a shared Lean object a second buffer object on the same `cl_mem` is made (no allocation, no OpenCL
+//   call) and counted as a holder of the memory: neither object is written in place while the other lives
+//   (`numleanopencl_buffer_exclusive`; a write to one of them copies it on the device first, as for any shared
+//   buffer), and the memory is released when both are gone.
+LEAN_EXPORT lean_obj_res numleanopencl_buffer_reinterpret(lean_obj_arg x, b_lean_obj_arg new_eb_obj) {
+    size_t neb = numleanopencl_elem_bytes(new_eb_obj);
+    if (lean_is_sarray(x)) return x;
+    if (!lean_is_external(x) || lean_get_external_class(x) != buffer_class())
+        lean_internal_panic("NumLeanOpenCL: reinterpret: not a buffer");
+    numleanopencl_buffer* b = (numleanopencl_buffer*)lean_get_external_data(x);
+    size_t count = b->count * b->elem_bytes / neb;
+    if (b->elem_bytes == neb) return x;
+    if (lean_is_exclusive(x)) {
+        b->elem_bytes = neb;
+        b->count = count;
+        return x;
+    }
+    // shared: a second object on the same memory, with the counter of the holders
+    _Atomic uint32_t* h = atomic_load_explicit(&b->holders, memory_order_acquire);
+    if (!h) {
+        _Atomic uint32_t* fresh = (_Atomic uint32_t*)malloc(sizeof *fresh);
+        if (!fresh) lean_internal_panic_out_of_memory();
+        atomic_init(fresh, 1);  // the object `x`
+        _Atomic uint32_t* expected = NULL;
+        if (atomic_compare_exchange_strong_explicit(&b->holders, &expected, fresh, memory_order_acq_rel,
+                                                    memory_order_acquire)) {
+            h = fresh;
+        } else {
+            free(fresh);
+            h = expected;
+        }
+    }
+    atomic_fetch_add_explicit(h, 1, memory_order_acq_rel);
+    numleanopencl_buffer* r = (numleanopencl_buffer*)malloc(sizeof *r);
+    if (!r) lean_internal_panic_out_of_memory();
+    r->mem = b->mem;
+    r->elem_bytes = neb;
+    r->count = count;
+    r->capacity = b->capacity;
+    atomic_init(&r->holders, h);
+    lean_dec(x);
+    return lean_alloc_external(buffer_class(), r);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -364,7 +429,7 @@ LEAN_EXPORT lean_obj_res numleanopencl_buffer_replicate_into(b_lean_obj_arg n, b
     }
     char err[4096];
     cl_int e;
-    if (!v.is_host && lean_is_exclusive(xs)) {
+    if (!v.is_host && numleanopencl_buffer_exclusive(xs)) {
         e = numleanopencl_fill(v.mem, eb, count, lean_sarray_cptr(pattern), NULL, err, sizeof err);
         if (e == CL_SUCCESS) return xs;
         if (e == CL_BUILD_PROGRAM_FAILURE) return numleanopencl_panic_msg(xs, err);
@@ -466,7 +531,7 @@ static lean_obj_res push_view(lean_obj_arg xs, const numleanopencl_view* e) {
     size_t eb = v.elem_bytes;
     size_t count = v.count;
     cl_int err;
-    if (!v.is_host && lean_is_exclusive(xs)) {
+    if (!v.is_host && numleanopencl_buffer_exclusive(xs)) {
         numleanopencl_buffer* b = (numleanopencl_buffer*)lean_get_external_data(xs);
         if ((count + 1) * eb <= b->capacity && (e->is_host || e->mem != b->mem)) {
             err = place_elem(e, b->mem, count * eb);
@@ -527,7 +592,7 @@ LEAN_EXPORT lean_obj_res numleanopencl_buffer_pop(b_lean_obj_arg n, b_lean_obj_a
     size_t eb = v.elem_bytes;
     size_t count = v.count;
     if (count == 0) return xs;
-    if (!v.is_host && lean_is_exclusive(xs)) {
+    if (!v.is_host && numleanopencl_buffer_exclusive(xs)) {
         ((numleanopencl_buffer*)lean_get_external_data(xs))->count = count - 1;
         return xs;
     }
@@ -575,7 +640,7 @@ static cl_int place_view(const numleanopencl_view* v, cl_mem dst, size_t dst_off
 // See `numleanopencl.h`.
 lean_obj_res numleanopencl_buffer_unshare(lean_obj_arg xs, const numleanopencl_view* v, int may_reuse,
                                           cl_int* err, const char** what) {
-    if (may_reuse && !v->is_host && lean_is_exclusive(xs)) return xs;
+    if (may_reuse && !v->is_host && numleanopencl_buffer_exclusive(xs)) return xs;
     size_t bytes = v->count * v->elem_bytes;
     cl_mem mem;
     if (v->is_host) {
@@ -624,7 +689,7 @@ LEAN_EXPORT lean_obj_res numleanopencl_buffer_append(b_lean_obj_arg n, b_lean_ob
     if (cx > SIZE_MAX - cy) lean_internal_panic_out_of_memory();
     size_t total = cx + cy;
     cl_int e;
-    if (!vx.is_host && xs != ys && lean_is_exclusive(xs)) {
+    if (!vx.is_host && xs != ys && numleanopencl_buffer_exclusive(xs)) {
         numleanopencl_buffer* b = (numleanopencl_buffer*)lean_get_external_data(xs);
         if (total <= SIZE_MAX / eb && total * eb <= b->capacity) {
             e = place_view(&vy, b->mem, cx * eb);
@@ -770,7 +835,7 @@ lean_obj_res numleanopencl_buffer_set_elem(lean_obj_arg xs, b_lean_obj_arg i, b_
     if (!lean_is_scalar(i) || lean_unbox(i) >= count) lean_internal_panic("NumLeanOpenCL: setElem: index out of range");
     size_t off = lean_unbox(i) * eb;
     cl_int err;
-    if (!v.is_host && lean_is_exclusive(xs) && (e.is_host || e.mem != v.mem)) {
+    if (!v.is_host && numleanopencl_buffer_exclusive(xs) && (e.is_host || e.mem != v.mem)) {
         err = place_elem(&e, v.mem, off);
         if (err != CL_SUCCESS) return numleanopencl_panic_cl(xs, "setting an element", err);
         return xs;

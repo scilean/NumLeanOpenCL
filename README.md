@@ -43,11 +43,13 @@ Contents: [Setup](#setup) · [Design rules](#design-rules-in-short) · [API](#ap
 ```bash
 lake build                                  # the library
 lake test                                   # lists the OpenCL devices and runs all test groups
-NUMLEAN_TEST_ONLY=EndToEnd lake test        # one group (Runtime, CLBuffer, …, Scalar64, …, RingMatrix, OrderedTreeSpec, KernelMap, DeviceMaxEntry, DeviceSoftMax, EndToEnd, EndToEndMatrix, Profiling, Audit; the kernel language: KernelCodegen, KernelExamples, KernelWorkGroups, KernelGemm, …, 23 groups `Kernel*`)
+NUMLEAN_TEST_ONLY=EndToEnd lake test        # one group (Runtime, CLBuffer, …, Scalar64, …, RingMatrix, OrderedTreeSpec, KernelMap, DeviceMaxEntry, DeviceSoftMax, EndToEnd, EndToEndMatrix, Profiling, Audit; the kernel language: KernelCodegen, KernelExamples, KernelWorkGroups, KernelGemm, KernelFresh, KernelCx, …, 25 groups `Kernel*`, and RingGenerated; `NUMLEAN_TEST_ONLY='Kernel*'` runs the groups with that prefix)
 NUMLEAN_OPENCL_DEVICE=0 lake test           # a device by index (see OpenCL.deviceNames)
 lake exe powerIteration [n [iterations [interval]]]   # defaults 1024 200 20
 lake exe openclBenchmark [--quick]          # the benchmark; --quick runs the smallest sizes (about 2 s)
 lake exe kernelBenchmark [--quick]          # generated kernels against the hand-written ones (axpy, dot, sum, gemv, gemm)
+lake exe ringBenchmark [--quick] [--only Float32] [--sides hand,gen]   # the tensor algebra, hand-written and generated, 4 scalars
+Benchmarks/cublas/build.sh && Benchmarks/cublas/cublas_bench             # the cuBLAS reference (needs the CUDA toolkit)
 ```
 
 ## Design rules in short
@@ -116,19 +118,34 @@ All names are in namespace `NumLean` (the runtime in `NumLean.OpenCL`).
   `A[2, :]&` with `InjectiveView.set`/`fill`, `reshape`, `reindex`. The scalar `a` may be a host scalar or a pending one.
 - **The kernel language on the device** (`NumLeanOpenCL/Kernel/`, part of `NumLeanOpenCL`): the instances
   `KernelOps (CL Float32)` and `KernelOps (CL Float64)` of NumLean's kernel language (`NumLean/Kernel/`, namespace
-  `NumLean.KernelLang`). `Kernel.run`, `runInPlace`, `runAll`, `runAllInPlace`, and with them `ElemKernel.run`,
-  `StoreKernel.run` and the operations of `NumLean/Kernel/Ops/`, on tensors of `CL K` and of `SmallTensor (CL K) s`
+  `NumLean.KernelLang`). `Kernel.run`, `runInPlace`, `runAll`, `runAllInPlace`, `runNew`, `runAllNew`,
+  `runInPlaceArr`, and with them `ElemKernel.run`, `StoreKernel.run`, `StoreKernelT.run` and the operations of
+  `NumLean/Kernel/Ops/`, on tensors of `CL K` and of `SmallTensor (CL K) s`
   are **one launch of NumLean's generated OpenCL** (`Kernel.toOpenCL`): the text is generated once per kernel,
   precision, integer width and storage of the integer buffers, and built once by the program cache; the arguments
   are bound from the roles of `Kernel.launchSig`; every output is stored into the device buffer of its tensor, in
   place when the launch holds its only reference (else a device copy first), and an update in place reads and
-  stores into the one buffer: 1 launch, 0 allocations, 0 syncs. `Kernel.deviceWidth` decides per launch between
-  32-bit integers, 64-bit integers (both proved exact by NumLean's `Kernel.launchWidth`) and the semantics itself
-  on device tensors (correct, slow, with a message on standard error). Buffers of integers are host buffers
-  (uploaded per launch) or stay on the device (`AnyBuf.ofCLInt32`, …, `AnyBuf.toDevice`, `Ins.toDevice`).
+  stores into the one buffer: 1 launch, 0 allocations, 0 syncs. A launch into a fresh output (`Kernel.runNew`) is
+  one allocation and one launch; the output is filled with zeros first (one fill on the device) only when the
+  driver cannot tell that every scalar is stored (per-element kernels and the reductions over lanes need none).
+  `Kernel.deviceWidth` decides per launch between 32-bit integers, 64-bit integers (both proved exact by NumLean's
+  `Kernel.launchWidth` or `Kernel.launchWidthAt`) and the semantics itself on device tensors (correct, slow, with a
+  message on standard error); a launch that NumLean's `Kernel.launchInBounds` accepts runs the code without bounds
+  tests (`Kernel.deviceAllIn`). Buffers of integers are host buffers (uploaded per launch) or stay on the device
+  (`AnyBuf.ofCLInt32`, …, `AnyBuf.toDevice`, `Ins.toDevice`); give an index buffer its exact range for 32-bit
+  launches (`AnyBuf.ofInt32Ranged` before `toDevice`, or `AnyBuf.ofCLInt32Ranged`).
   Logically a launch is `Kernel.evalTensor`; **what is trusted is stated once, in `NumLeanOpenCL/Kernel/Run.lean`**.
   What running the generated code found: `ai/notes/codegen_opencl_findings.md`; the generated kernels against the
   hand-written ones of this library: `ai/notes/generated_kernels_migration.md`.
+- **The tensor algebra by generated kernels** (`NumLeanOpenCL/Kernel/Ring.lean`, `Kernel/Complex.lean`):
+  `NumLean.KernelLang.deviceRingOps32`, `deviceRingOps64 : TensorRingOps (CLBuffer K) (CL K)` (NumLean's
+  `tensorRingOpsOfKernels`, with `LawfulRoundingTensorRingOps`: `lawfulRounding_deviceRingOps32/64`) and, for the
+  complex scalars, `deviceCxRingOps32`, `deviceCxRingOps64` (NumLean's `Cx.tensorRingOps` on device buffers read
+  as buffers of `real[2]` on the same `cl_mem`, with `LawfulTensorRingOps`: bit for bit the arithmetic of
+  `Complex32`/`Complex64`). They are **definitions**: the instances of the library are the hand-written kernels,
+  which are faster at small sizes (several launches against one) and, for the complex reductions, at every size.
+  `attribute [local instance] NumLean.KernelLang.deviceRingOps32` computes with the generated kernels in a file.
+  Measurements against the hand-written kernels and cuBLAS: `ai/notes/kernel_benchmarks.md`.
 - **Kernels given as text** (`NumLeanOpenCL/Unsafe/Launch.lean`, imported explicitly): `CLBuffer.launchRaw` builds a
   kernel from its whole source text through the program cache (once per text) and launches it on device buffers
   (outputs written in place when exclusive, inputs borrowed, scalars by value; 1 launch, 0 syncs);
@@ -391,5 +408,7 @@ short measurements) are in the plan note, "Settled in Phase 6" (e) and (f).
   (c) the power-iteration example, (d) queue profiling, (e)–(f) benchmark method and results, (g) the audit.
 - `NUMLEAN_GAPS.md`: what NumLean still lacks or makes awkward, each with a suggested API (the passes of `softmax`,
   device-scalar-friendly binders, `View.extract`, a device-resident `LookupMap`, ...), and the gaps NumLean has closed.
-- `ai/notes/codegen_opencl_findings.md`, `ai/notes/generated_kernels_migration.md`: the kernel language on the device.
+- `ai/notes/codegen_opencl_findings.md`, `ai/notes/generated_kernels_migration.md`, `ai/notes/kernel_benchmarks.md`: the
+  kernel language on the device, the state of the replacement of the hand-written kernels, and the timings (hand-written,
+  generated, cuBLAS) with the requests to NumLean.
 - `Tests/OpenCLTests/`: one module per area, each documenting what it asserts; `Examples/`, `Benchmarks/`.

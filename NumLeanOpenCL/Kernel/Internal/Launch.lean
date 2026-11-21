@@ -13,7 +13,10 @@ Unsafe code, used by the `@[implemented_by]` bodies of `Kernel/Run.lean` only:
   or by its structure). The text is
   `Kernel.toOpenCL`: one text per (kernel, precision, width, storage), independent of the numbers of a launch,
   so the program cache of the runtime builds it once;
+* `decisionOf`: the machine integers and the flag `all_in` of a launch, computed once per kernel and numbers of
+  the launch (`launchNums`);
 * `IntStore.toObj`, `AnyBuf.toObj`, `Ins.objs`: the device buffers of the inputs;
+* `freshObj`: the buffer of a fresh output, uninitialised or filled with zeros on the device;
 * `DevPlan.launch`: **one launch** (`CLBuffer.launchArgs`): the arguments bound from the roles of
   `Kernel.launchSig`, the device grid as `LaunchSig` says, every output stored into its buffer (a buffer of its
   own, or the buffer of an input: an update in place);
@@ -186,6 +189,48 @@ unsafe def deviceAllInOf (p : DevPlan) (k : Kernel) (params : Env KCL k.sig.para
     k.condsHold cs params (Ins.views k.sig.bufs ins) gdims (p.osizes ms) (Ins.emags k.sig.bufs ins)
       (Ins.enonneg k.sig.bufs ins)
 
+/-- The `int` parameters of an environment, in order (the other parameters are not numbers of a launch). -/
+def Env.intList : (Γ : List Ty) → Env KCL Γ → List Int
+  | [], _ => []
+  | .int :: Γ, ρ => (ρ.1 : Int) :: Env.intList Γ ρ.2
+  | .real :: Γ, ρ => Env.intList Γ ρ.2
+  | .bool :: Γ, ρ => Env.intList Γ ρ.2
+  | .uint _ :: Γ, ρ => Env.intList Γ ρ.2
+  | .iarr _ :: Γ, ρ => Env.intList Γ ρ.2
+  | .arr _ :: Γ, ρ => Env.intList Γ ρ.2
+
+/-- **The numbers of a launch**: everything that the decisions of a launch read from the parameters and the
+inputs: the grid, the numbers of scalars of the outputs, the sizes and the extents of the inputs, the `int`
+parameters, and the proved range of every buffer of integers. `Kernel.deviceWidth` and `Kernel.deviceAllIn` are
+functions of the kernel and of these numbers (`Kernel.atoms`, `Kernel.launchAt`, `Kernel.condsHold` read nothing
+else), so their values are kept by them (`decisionOf`). The lists are separated by `-1`, which is no size. -/
+def launchNums (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs) (gdims ms : List Nat) :
+    List Int :=
+  let nat (l : List Nat) (rest : List Int) : List Int := l.foldr (fun n acc => (n : Int) :: acc) (-1 :: rest)
+  let er : List Int := (Ins.eranges k.sig.bufs ins).foldr
+    (fun o acc => match o with
+      | some i => 1 :: i.lo :: i.hi :: acc
+      | none => 0 :: acc) []
+  nat gdims (nat ms (nat (Ins.sizes k.sig.bufs ins)
+    ((Ins.dimss k.sig.bufs ins).foldr (fun d acc => nat d acc) (-1 :: (Env.intList k.sig.params params ++ (-1 :: er))))))
+
+/-- **The decisions of a launch**: the machine integers (`deviceWidthOf`) and the flag `all_in`
+(`deviceAllInOf`), computed once per kernel object and numbers of the launch (`launchNums`) while the entry stays
+in the memo of the runtime: a launch that is repeated with the same sizes (a loop of a solver) evaluates no
+polynomial and no condition. The entry is found by a hash of the numbers and kept with the numbers themselves,
+which are compared: a different launch with the same hash is computed as it is. -/
+unsafe def decisionOf (p : DevPlan) (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
+    (gdims ms : List Nat) : Option IntW × Bool :=
+  let nums := launchNums k params ins gdims ms
+  let h : UInt64 := nums.foldl (fun acc x => mixHash acc (hash x)) 7
+  let compute (_ : Unit) : Option IntW × Bool :=
+    match deviceWidthOf (K := K) p k params ins gdims ms with
+    | some w => (some w, deviceAllInOf p k params ins gdims ms)
+    | none => (none, false)
+  -- an even tag that is not `0`: the tags of the plan (`0`) and of the source texts (odd) are others
+  let e : List Int × Option IntW × Bool := memoFor p.kernel ((h ||| 1) <<< 1) fun _ => (nums, compute ())
+  if e.1 == nums then e.2 else compute ()
+
 /-- A fresh buffer of `m` scalars for an output of a launch: uninitialised when the launch stores every scalar
 (`covered`), and else filled with zeros on the device (one allocation, one fill launch, no sync). -/
 unsafe def freshObj (m : Nat) (covered : Bool) : CLBufferObj :=
@@ -245,13 +290,13 @@ unsafe def Kernel.runUnchecked (k : Kernel) (params : Env KCL k.sig.params) (ins
   let p := planOf k
   if nothingToDo p gdims [m] then init
   else
-    match deviceWidthOf p k params ins gdims [m] with
-    | some w =>
-      let allIn := inBounds.getD (deviceAllInOf p k params ins gdims [m])
+    match decisionOf (K := K) p k params ins gdims [m] with
+    | (some w, allIn) =>
+      let allIn := inBounds.getD allIn
       let x := prepare p k w params ins
       let io := Ins.objs k.sig.bufs ins
       tensorOf m (x.launch p w gdims io #[init.data.toObj] #[.fresh 0 m] allIn)[0]!
-    | none => dbgTrace (slowMessage p gdims) fun _ => k.evalTensor params ins gdims init
+    | (none, _) => dbgTrace (slowMessage p gdims) fun _ => k.evalTensor params ins gdims init
 
 /-- One launch that reads and stores into the buffer of the input `j` (the body of `runInPlaceCL`, without the
 proofs). -/
@@ -261,13 +306,12 @@ unsafe def Kernel.runInPlaceUnchecked (k : Kernel) (params : Env KCL k.sig.param
   let m := (ins.get j).size
   if nothingToDo p gdims [m] then (ins.get j).tensor
   else
-    match deviceWidthOf p k params ins gdims [m] with
-    | some w =>
-      let allIn := deviceAllInOf p k params ins gdims [m]
+    match decisionOf (K := K) p k params ins gdims [m] with
+    | (some w, allIn) =>
       let x := prepare p k w params ins
       let io := Ins.objs k.sig.bufs ins
       (tensorOf m (x.launch p w gdims io #[] #[.input j.idx m] allIn)[0]! : Tensor KCL (Fin m))
-    | none => dbgTrace (slowMessage p gdims) fun _ => k.evalTensor params ins gdims (ins.get j).tensor
+    | (none, _) => dbgTrace (slowMessage p gdims) fun _ => k.evalTensor params ins gdims (ins.get j).tensor
 
 /-- One launch that stores into the buffers of all the outputs (the body of `runAllCL`, without the proof). -/
 unsafe def Kernel.runAllUnchecked (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
@@ -275,14 +319,13 @@ unsafe def Kernel.runAllUnchecked (k : Kernel) (params : Env KCL k.sig.params) (
   let p := planOf k
   if nothingToDo p gdims ms then inits
   else
-    match deviceWidthOf p k params ins gdims ms with
-    | some w =>
-      let allIn := deviceAllInOf p k params ins gdims ms
+    match decisionOf (K := K) p k params ins gdims ms with
+    | (some w, allIn) =>
       let x := prepare p k w params ins
       let io := Ins.objs k.sig.bufs ins
       let slots := (ms.zipIdx.map fun (m, f) => OutSlot.fresh f m).toArray
       Outs.ofObjs ms (x.launch p w gdims io (Outs.objs inits) slots allIn).toList
-    | none => dbgTrace (slowMessage p gdims) fun _ => k.evalAll params ins gdims inits
+    | (none, _) => dbgTrace (slowMessage p gdims) fun _ => k.evalAll params ins gdims inits
 
 /-- The buffers of the declared outputs that have a tensor of their own, in order. -/
 unsafe def OutDecl.objs {Γ : List Ty} (ins : Ins KCL Γ) (ds : List (OutDecl Γ)) (inits : OutDecl.Inits KCL ds) :
@@ -304,15 +347,14 @@ unsafe def Kernel.runAllInPlaceUnchecked (k : Kernel) (params : Env KCL k.sig.pa
   let ms := OutDecl.sizes ins ds
   if nothingToDo p gdims ms then OutDecl.outs ins ds inits
   else
-    match deviceWidthOf p k params ins gdims ms with
-    | some w =>
-      let allIn := deviceAllInOf p k params ins gdims ms
+    match decisionOf (K := K) p k params ins gdims ms with
+    | (some w, allIn) =>
       let x := prepare p k w params ins
       let slots := (OutDecl.slots (Γ := k.sig.bufs) x.sizes.toList ds 0).toArray
       let fresh := OutDecl.objs ins ds inits
       let io := Ins.objs k.sig.bufs ins
       (Outs.ofObjs ms (x.launch p w gdims io fresh slots allIn).toList : Outs KCL ms)
-    | none => dbgTrace (slowMessage p gdims) fun _ => k.evalAll params ins gdims (OutDecl.outs ins ds inits)
+    | (none, _) => dbgTrace (slowMessage p gdims) fun _ => k.evalAll params ins gdims (OutDecl.outs ins ds inits)
 
 /-- One launch into a fresh output of `m` scalars (the body of `runNewCL`, without the proof): one allocation,
 no zeros when the launch stores every scalar (`DevPlan.fresh`), and else one fill on the device. -/
@@ -321,14 +363,13 @@ unsafe def Kernel.runNewUnchecked (k : Kernel) (params : Env KCL k.sig.params) (
   let p := planOf k
   if nothingToDo p gdims [m] then tensorOf (K := K) m (freshObj (K := K) (KCL := KCL) m false)
   else
-    match deviceWidthOf p k params ins gdims [m] with
-    | some w =>
-      let allIn := deviceAllInOf p k params ins gdims [m]
+    match decisionOf (K := K) p k params ins gdims [m] with
+    | (some w, allIn) =>
       let x := prepare p k w params ins
       let io := Ins.objs k.sig.bufs ins
       let out := freshObj (K := K) (KCL := KCL) m (p.fresh (axesSize gdims) 0 m)
       tensorOf m (x.launch p w gdims io #[out] #[.fresh 0 m] allIn)[0]!
-    | none =>
+    | (none, _) =>
       dbgTrace (slowMessage p gdims) fun _ =>
         k.evalTensor params ins gdims (tensorOf (K := K) m (freshObj (K := K) (KCL := KCL) m false))
 
@@ -340,16 +381,15 @@ unsafe def Kernel.runAllNewUnchecked (k : Kernel) (params : Env KCL k.sig.params
     Outs.ofObjs (K := K) ms (ms.map fun m => freshObj (K := K) (KCL := KCL) m false)
   if nothingToDo p gdims ms then zeros ()
   else
-    match deviceWidthOf p k params ins gdims ms with
-    | some w =>
-      let allIn := deviceAllInOf p k params ins gdims ms
+    match decisionOf (K := K) p k params ins gdims ms with
+    | (some w, allIn) =>
       let x := prepare p k w params ins
       let io := Ins.objs k.sig.bufs ins
       let slots := (ms.zipIdx.map fun (m, f) => OutSlot.fresh f m).toArray
       let ng := axesSize gdims
       let fresh := (ms.zipIdx.map fun (m, j) => freshObj (K := K) (KCL := KCL) m (p.fresh ng j m)).toArray
       Outs.ofObjs ms (x.launch p w gdims io fresh slots allIn).toList
-    | none => dbgTrace (slowMessage p gdims) fun _ => k.evalAll params ins gdims (zeros ())
+    | (none, _) => dbgTrace (slowMessage p gdims) fun _ => k.evalAll params ins gdims (zeros ())
 
 /-- One launch that reads and stores into the buffer of the input `j` of small arrays (the body of
 `runInPlaceArrCL`, without the proofs): the output is the flat storage of that buffer. -/
@@ -360,13 +400,12 @@ unsafe def Kernel.runInPlaceArrUnchecked (k : Kernel) (params : Env KCL k.sig.pa
   let m := (ins.get j).size * s.numel
   if nothingToDo p gdims [m] then Tensor.ofFlat (ins.get j).flat
   else
-    match deviceWidthOf p k params ins gdims [m] with
-    | some w =>
-      let allIn := deviceAllInOf p k params ins gdims [m]
+    match decisionOf (K := K) p k params ins gdims [m] with
+    | (some w, allIn) =>
       let x := prepare p k w params ins
       let io := Ins.objs k.sig.bufs ins
       Tensor.ofFlat (tensorOf m (x.launch p w gdims io #[] #[.input j.idx m] allIn)[0]! : Tensor KCL (Fin m))
-    | none =>
+    | (none, _) =>
       dbgTrace (slowMessage p gdims) fun _ => Tensor.ofFlat (k.evalTensor params ins gdims (ins.get j).flat)
 
 /-- Run-time body of `runCL`. -/

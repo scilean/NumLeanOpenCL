@@ -231,12 +231,15 @@ def launches (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCL
   checkLaunch "vdemo_in" vdemo () (↑(vec (m + 4) (g K 7)), ()) [groups] (z m) (.code .i32) (inside := true)
 
 def run : IO Unit := do
-  -- the barriers the printer places, in each of the two branches of the text
+  -- the barriers the printer places: a kernel with shared arrays is two kernels, `kmain` (bounds tests) and
+  -- `kmain_in` (none), each with one barrier after the shared arrays are zeroed and one before the loop
   let src := demo.toOpenCL .f64 .i32
-  check (occurrences src "barrier(" == 3) s!"WorkGroups: unexpected barriers in the generated kernel:\n{src}"
-  check (occurrences (demoN.toOpenCL .f64 .i32) "barrier(" == 3) "WorkGroups: unexpected barriers in demoN"
-  IO.println "Kernel: demo, demoN: 3 barriers in the generated text (one after the shared arrays are zeroed, one \
-    before the loop in each of the two branches, none inside the loop)"
+  check (occurrences src "barrier(" == 4) s!"WorkGroups: unexpected barriers in the generated kernel:\n{src}"
+  check (occurrences (demoN.toOpenCL .f64 .i32) "barrier(" == 4) "WorkGroups: unexpected barriers in demoN"
+  check (occurrences src "__kernel" == 2 && occurrences src "kmain_in(" == 1)
+    s!"WorkGroups: expected the two kernels kmain and kmain_in in the generated text:\n{src}"
+  IO.println "Kernel: demo, demoN: two kernels in the generated text (kmain, kmain_in), 4 barriers (in each kernel \
+    one after the shared arrays are zeroed and one before the loop, none inside the loop)"
   -- the vector loads of the branch without bounds tests
   let srcV := vdemo.toOpenCL .f64 .i32
   check (occurrences srcV "const double4*)" == 3) s!"WorkGroups: expected three vector loads in the generated kernel:\n{srcV}"

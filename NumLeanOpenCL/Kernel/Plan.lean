@@ -34,9 +34,10 @@ the generated code evaluates) at the sizes of the outputs in elements. Its condi
 (`DevPlan.conds`); a launch evaluates them. It is sound: `Kernel.Lemmas.guardedLoadsInBounds_of_deviceAllIn`,
 `Kernel.Lemmas.storesInBounds_of_deviceAllIn`.
 
-`DevPlan.covers` is the test of a launch into a fresh output (`Kernel.runNew`): `true` for an output that the
-kernel stores at every position `gid` (the shape of `ElemKernel.toKernel`), so that an output of exactly one
-element per work item needs no zeros before the launch.
+`DevPlan.covers` is the test of a launch into a fresh output (`Kernel.runNew`): `true` for an output to which
+the work item `0` of every group stores at the position of the group (`Kernel.coversOut`: the per-element
+kernels, the reductions over lanes), so that an output of exactly one element per group needs no zeros before
+the launch.
 -/
 
 @[expose] public section
@@ -70,26 +71,144 @@ structure DevPlan where
   conds : Option (List SBound.Cond)
   /-- The kernel of the device text without bounds tests, when the text has two (`LaunchSig.deviceNameIn`). -/
   entryIn : Option String
-  /-- For every output: every work item stores its element of the output at its position (`Kernel.coversOut`). -/
+  /-- For every output: the work item `0` of every group stores to it at the position of the group
+  (`Kernel.coversOut`). -/
   covers : Array Bool
 
-/-- The statement stores to the output at the position `j` at `Expr.gid`, whatever its variables are: a store
-that is not under a condition or in a loop. -/
-def Stmt.storesGid {S : Sig} (j : Nat) : {Γ : List Ty} → Stmt S Γ → Bool
-  | _, .store b .gid _ => b.idx == j
-  | _, .seq a b => a.storesGid j || b.storesGid j
-  | _, .letMut _ rest => rest.storesGid j
-  | _, _ => false
+/-! ### Which outputs a launch stores entirely
 
-/-- **Every work item of the kernel stores its element of the output `j`**: the kernel has one work item per
-group and no shared array, and its one step stores to the output `j` at the position of the work item
-(`Expr.gid`) outside every condition and loop. This is the shape of `ElemKernel.toKernel`. A launch of such a
-kernel over `G` groups stores every scalar of an output of `G` elements (`DevPlan.fresh`). -/
+A launch into a fresh output (`Kernel.runNew`) needs no zeros when it stores every scalar of the output. The
+driver can tell it for the kernels in which **the work item `0` of every group stores to the output at the
+position of the group** (`Expr.gid`): every per-element kernel (`ElemKernel.toKernel`: its one work item stores
+its element at `gid`) and the reductions over lanes (`sumLanes`, `dotLanes`, `gemvLanesN`, …: `if v < 1 then
+part[gid] := acc` with `v` the local index). `Cover.prog` finds such a store by following the integers and the
+booleans of the work item `0` through the program: a value is a known number, the position of the group, a known
+truth value, or unknown; a store counts when it is outside every loop and every condition that is not known to
+hold. It is a sufficient test, computed once per kernel (`DevPlan.covers`). -/
+
+namespace Cover
+
+/-- What is known of a value of the work item `0` of a group: an integer, the position of the group, a truth
+value, or nothing. -/
+inductive Val where
+  | int (c : Int)
+  | gid
+  | bool (b : Bool)
+  | top
+  deriving BEq
+
+/-- The value of an expression of the work item `0` of a group (`lid`: the first parameter of the signature is
+its local index, which is `0`), with `ρ` what is known of the local variables (innermost first). -/
+def expr {S : Sig} (lid : Bool) : {Γ : List Ty} → {τ : Ty} → List Val → Expr S Γ τ → Val
+  | _, _, ρ, .var v => ρ.getD v.idx .top
+  | _, _, _, .param v => if lid && v.idx == 0 then .int 0 else .top
+  | _, _, _, .gid => .gid
+  -- the index of the group along the one axis of a launch is its position (`axisIndex gdims g 1 0 = g`)
+  | _, _, _, .gaxis r k => if r == 1 && k == 0 then .gid else .top
+  | _, _, _, .litInt n => .int n
+  | _, _, _, .litBool b => .bool b
+  | _, _, ρ, .ineg a =>
+    match expr lid ρ a with
+    | .int c => .int (-c)
+    | _ => .top
+  | _, _, ρ, .ibin op a b =>
+    match expr lid ρ a, expr lid ρ b with
+    | .int x, .int y => .int (op.eval x y)
+    | _, _ => .top
+  | _, _, ρ, .icmp op a b =>
+    match expr lid ρ a, expr lid ρ b with
+    | .int x, .int y => .bool (op.evalInt x y)
+    | _, _ => .top
+  | _, _, ρ, .not a =>
+    match expr lid ρ a with
+    | .bool b => .bool (!b)
+    | _ => .top
+  | _, _, ρ, .and a b =>
+    match expr lid ρ a, expr lid ρ b with
+    | .bool x, .bool y => .bool (x && y)
+    | _, _ => .top
+  | _, _, ρ, .or a b =>
+    match expr lid ρ a, expr lid ρ b with
+    | .bool x, .bool y => .bool (x || y)
+    | _, _ => .top
+  | _, _, ρ, .select c a b =>
+    match expr lid ρ c with
+    | .bool true => expr lid ρ a
+    | .bool false => expr lid ρ b
+    | _ => .top
+  | _, _, _, _ => .top
+
+/-- What is known after either of two branches: what both agree on. -/
+def join (a b : List Val) : List Val := List.zipWith (fun x y => if x == y then x else .top) a b
+
+/-- The local variables with those at the positions `js` unknown. -/
+def forget (ρ : List Val) (js : List Nat) : List Val := js.foldl (fun ρ j => ρ.set j .top) ρ
+
+/-- The positions of the variables of `Γ` beneath one more variable. -/
+def lower (js : List Nat) : List Nat := js.filterMap fun j => if j == 0 then none else some (j - 1)
+
+/-- The local variables (by position, innermost first) that a statement may assign. -/
+def assigned {S : Sig} : {Γ : List Ty} → Stmt S Γ → List Nat
+  | _, .skip => []
+  | _, .seq a b => assigned a ++ assigned b
+  | _, .assign v _ => [v.idx]
+  | _, .setComp v _ _ => [v.idx]
+  | _, .letMut _ rest => lower (assigned rest)
+  | _, .ite _ t e => assigned t ++ assigned e
+  | _, .forRange _ _ body => lower (assigned body)
+  | _, .store _ _ _ => []
+
+/-- A statement of the work item `0`: what is known of the local variables after it, and whether it stores to the
+output at the position `o` of the buffers to store to, at the position of the group, outside every loop and
+every condition that is not known to hold. -/
+def stmt {S : Sig} (o : Nat) : {Γ : List Ty} → Stmt S Γ → List Val → List Val × Bool
+  | _, .skip, ρ => (ρ, false)
+  | _, .seq a b, ρ =>
+    let r := stmt o a ρ
+    let r' := stmt o b r.1
+    (r'.1, r.2 || r'.2)
+  | _, .assign v e, ρ => (ρ.set v.idx (expr true ρ e), false)
+  | _, .setComp v _ _, ρ => (ρ.set v.idx .top, false)
+  | _, .letMut e rest, ρ =>
+    let r := stmt o rest (expr true ρ e :: ρ)
+    (r.1.drop 1, r.2)
+  | _, .ite c t e, ρ =>
+    match expr true ρ c with
+    | .bool true => stmt o t ρ
+    | .bool false => stmt o e ρ
+    | _ => (join (stmt o t ρ).1 (stmt o e ρ).1, false)
+  | _, .forRange _ _ body, ρ => (forget ρ (lower (assigned body)), false)
+  | _, .store b i _, ρ => (ρ, b.idx == o && expr true ρ i == .gid)
+
+/-- The private variables (by position) that a program may assign. -/
+def passigned {S : Sig} {shared : List Ty} : {d : Nat} → {Γ : List Ty} → Prog S shared d Γ → List Nat
+  | _, _, .skip => []
+  | _, _, .seq a b => passigned a ++ passigned b
+  | _, _, .step s => assigned s
+  | _, _, .letMut _ rest => lower (passigned rest)
+  | _, _, .forRange _ _ body => passigned body
+
+/-- A program of the work item `0` (see `stmt`): a loop of the group counts for no store. -/
+def prog {S : Sig} {shared : List Ty} (o : Nat) : {d : Nat} → {Γ : List Ty} → Prog S shared d Γ → List Val →
+    List Val × Bool
+  | _, _, .skip, ρ => (ρ, false)
+  | _, _, .seq a b, ρ =>
+    let r := prog o a ρ
+    let r' := prog o b r.1
+    (r'.1, r.2 || r'.2)
+  | _, _, .step s, ρ => stmt o s ρ
+  | _, _, .letMut e rest, ρ =>
+    let r := prog o rest (expr true ρ e :: ρ)
+    (r.1.drop 1, r.2)
+  | _, _, .forRange _ _ body, ρ => (forget ρ (passigned body), false)
+
+end Cover
+
+/-- **The work item `0` of every group of the kernel stores to the output `j` at the position of the group**
+(`Cover.prog`, from the local indices `0` of that work item). A launch of such a kernel over `G` groups stores
+every scalar of an output of `G` elements (`DevPlan.fresh`). -/
 def Kernel.coversOut (k : Kernel) (j : Nat) : Bool :=
-  k.laxes.isEmpty && k.shared.isEmpty &&
-    match k.body with
-    | .step s => s.storesGid j
-    | _ => false
+  (Cover.prog (k.shared.length + j) k.body (List.replicate k.laxes.length (.int 0))).2
 
 /-- The plan of a kernel. -/
 def Kernel.devPlan (k : Kernel) : DevPlan :=
@@ -112,8 +231,8 @@ def DevPlan.entry (p : DevPlan) (allIn : Bool) : String :=
   if allIn then p.entryIn.getD Codegen.fnName else Codegen.fnName
 
 /-- **A fresh output needs no zeros**: the launch over `ng` groups stores every scalar of the output `j` of `m`
-scalars (the kernel stores the element of every work item, `Kernel.coversOut`, and the output has exactly one
-element per work item). -/
+scalars (every group stores its element, `Kernel.coversOut`, and the output has exactly one element per
+group). -/
 def DevPlan.fresh (p : DevPlan) (ng j m : Nat) : Bool :=
   p.covers.getD j false && m == ng * p.outWidths.getD j 1
 

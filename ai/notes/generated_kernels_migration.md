@@ -1,15 +1,59 @@
-# Generated kernels in place of the hand-written ones: the list (2026-11-21)
+# Generated kernels in place of the hand-written ones
 
 The hand-written OpenCL kernels of this library (`opencl/*.cl`, launched by `c/numleanopencl_*.c`) and the kernels
-of NumLean's kernel language (`NumLean/Kernel/Lib/`, `Ops/`; checkout `ccd6ee49`) that compute the same
-operations, now that the driver `NumLeanOpenCL/Kernel/` launches generated code. **This is a list and a first
-measurement, not the replacement**: the replacement is the next task and depends on the points of the last
-section.
+of NumLean's kernel language (`NumLean/Kernel/Lib/`, `Ops/`, `Ring/`, `Complex/`) that compute the same
+operations through the driver `NumLeanOpenCL/Kernel/`.
 
-"Ran on the device": the test group of `Tests/OpenCLTests/` in which the generated kernel is compared with the
-interpreter on host tensors, bit for bit, at `Float32` and `Float64`, on the NVIDIA RTX 5070 Ti. All of them pass.
+## State (2026-11-21, second pass; NumLean `b4fe5204`)
 
-## The list
+**The generated tensor algebra exists on the device for the four scalars, tested and lawful; no hand-written
+family was removed**, because no operation is at parity with its hand-written kernel at every size
+(`ai/notes/kernel_benchmarks.md`: the table per operation and size, against cuBLAS too, the causes and the
+requests to NumLean).
+
+| | generated side on the device | law | tests | instance of the library |
+|---|---|---|---|---|
+| `Float32`, `Float64` | `NumLean.KernelLang.deviceRingOps32/64 : TensorRingOps (CLBuffer K) (CL K)` = `tensorRingOpsOfKernels` over `KernelOps (CL K)` (`NumLeanOpenCL/Kernel/Ring.lean`) | `lawfulRounding_deviceRingOps32/64 : LawfulRoundingTensorRingOps`, from NumLean's `Lemmas.lawfulRoundingTensorRingOps` with `LawfulRoundingROps (CL K)` (`Data/Scalar/Rounding.lean`) and `addZeroExact32/64` | `KernelRing` (every method, device = interpreted kernels bit for bit, every launch without bounds tests), `RingGenerated` (NumLean's API with the generated structure as the instance, within rounding of the host; the launches per method) | hand-written (`instTensorRingOpsCLBuffer`) |
+| `Complex32`, `Complex64` | `deviceCxRingOps32/64` = `Cx.tensorRingOps` on device buffers read as `real[2]` on the same `cl_mem` (`instPairStorageCL32/64`, `NumLeanOpenCL/Kernel/Complex.lean`) | `lawful_deviceCxRingOps32/64 : LawfulTensorRingOps` (`Cx.lawfulTensorRingOps`, with `ComplexPairArith (CL R) (CL K)`) | `KernelCx` (every method, the conjugation flags, `beta` none/some, layouts: device = interpreted kernels = NumLean's host instance, bit for bit; the storage; the counters) | hand-written |
+
+To compute with the generated kernels in a file: `attribute [local instance] NumLean.KernelLang.deviceRingOps32`
+(and `…64`, `deviceCxRingOps32`, `deviceCxRingOps64`). To make them the instances of the library: declare them
+as instances in `Kernel/Ring.lean` and `Kernel/Complex.lean` (they are found after the generic one and before
+nothing else once `Data/Ring/Instances.lean` is gone) and delete the families of the table below; the rounding
+instances become `lawfulRounding_deviceRingOps32/64`.
+
+### Per family: what stays, and why (measured: `kernel_benchmarks.md`)
+
+| family (`opencl/`, C wrapper, Lean) | operations | generated counterpart | stays because |
+|---|---|---|---|
+| `ring.cl`, `numleanopencl_ring.c`, `Data/Ring/Elementwise.lean` | axpy, axpySelf, scal, mul, ger (4 scalars) | `Ops.axpyR`, `axpySelfR`, `scalR`, `mulR`, `gerR`; complex `caxpyR`, … | one launch each, the same device time, but 11–12.5 µs per call against 7.4–7.7 µs up to 10^6 entries (host cost of a generated launch: requests R1, R2); `gerR` is 3 launches (gathers of `x`, `y`: R4): 33 against 8 µs |
+| `reduce.cl`, `Data/Ring/Reduce.lean` | sum, dot | `Ops.sumR`, `dotR` (lanes); complex `csumR`, `cdotR` (serial) | real: 2 launches, a fill and 3 allocations against 2 launches: 35–39 against 14–15 µs (R3); complex: one work item folds the vector: 0.24–2.7 s at 10^7 against 0.1–0.4 ms (R7) |
+| `gemv.cl`, `Data/Ring/Gemv.lean` | gemv | `Ops.gemvNewR`, `gemvR`; complex `cgemvR` | 3 launches and a fill against 1: 39 against 8.7 µs up to 1024 (R3, R4, R5); complex: a serial dot per row, 8–27x from 512 |
+| `gemm.cl`, `numleanopencl_gemm.c`, `Data/Ring/Gemm.lean` | gemm | `Ops.gemmNew`, `gemmR` (`gemmRegStd`, `gemmBatch`); complex `cgemmR` | 4 launches and a fill against 1, and one tile for every size: Float32 5.4x at 64, 2.1x at 256, 1.5x of the fused hand-written kernel at 4096; Float64 16x at 64, 6.7x at 256, 1.05–1.12x of the fused kernel from 1024 (R4, R5, R6); complex 4.4–5.4x (Complex32) |
+| `scatter.cl`, `Data/Ring/Scatter.lean` | `TensorScatterAddOps.tensorScatterAdd` (ordered scatter-add through two layouts, repeated destinations allowed) | none: `Ops.scatterAddR` is `C[cmap t] := β C[cmap t] + P[t]` for an **injective** `cmap` and a row-major `P`; a store kernel needs different destinations (`Kernel.Independent`) | no generated counterpart of the method; `scatterK`/`scatterAddK` run on the device (`KernelOpsRank`, and inside `gemvR`, `gemmR`) |
+| `kmap.cl`, `kcmap.cl`, `numleanopencl_kmap.c`, `Data/Kernel/` | `TensorKernelOps`, `ComplexTensorKernelOps` (maps and map-reductions of a `MapExpr`) | none (`MapExpr.toKernel` is not in NumLean) | no generated counterpart |
+| `layout.cl`, `fill.cl`, `scalar.cl`, `lookup` | `TensorType`, fills, the device scalars, the lookup maps | data movement and scalars, not kernels of the language (`gatherK`, `sliceK`, `placeS` exist for reals) | not in the scope of the kernel language |
+
+### What changed on the driver in this pass
+
+* `KernelOps (CL K)` implements the new fields: `runNew`, `runAllNew` (one allocation; zeros by one fill on the
+  device only when `DevPlan.fresh` cannot tell that every scalar is stored: per-element kernels and the
+  reductions over lanes need none), `runInPlaceArr` (the one buffer of small arrays).
+* `Kernel.deviceAllIn` is NumLean's `Kernel.launchInBounds` (lazy guards) with the conditions kept in the plan;
+  every launch of `Ops/` through `tensorRingOpsOfKernels` runs the code without bounds tests (asserted in
+  `KernelRing`); the entry of a kernel with shared arrays is `kmain_in` (`LaunchSig.deviceEntry`).
+* `Kernel.deviceWidth` falls back to `Kernel.launchWidthAt`; the decisions of a launch are kept per kernel and
+  numbers of the launch (2.4 µs per launch saved).
+* Index buffers with their exact range on the device: `AnyBuf.ofCLInt32Ranged`, `ofCLInt64Ranged`, and
+  `AnyBuf.toDevice` of `AnyBuf.ofInt32Ranged`.
+* Complex device buffers as `real[2]` buffers on the same `cl_mem` (`CLBuffer.toPairs`, `ofPairs`; the runtime
+  counts the buffer objects on one memory, `numleanopencl_buffer_reinterpret`).
+
+The sections below are the first pass, kept as they were written: the list, and its timing (before `runNew`, the
+built kernel objects, `all_in` and the memo of the decisions; the numbers of the hand-written side are the same
+kernels as now).
+
+## The list of the first pass (2026-11-21, NumLean `ccd6ee49`)
 
 | Family (`opencl/`) | Hand-written kernels | Generated kernel (NumLean) | Operation on tensors | Ran on the device |
 |---|---|---|---|---|
@@ -101,7 +145,13 @@ Reading:
 * **`Tensor.ofFn fun _ => 0` on device tensors costs about 8 µs per element** (0.75 s for 10^5): what
   `ElemKernel.run`, `Layout.gather` and `zeros` of `tensorRingOpsOfKernels` do today.
 
-## What the replacement needs first
+## What the replacement needed first (first pass), and its state now
+
+State now: 1 done in NumLean (`runFlat` is `runNew`; `zeros` is one fill; but see R3); 2 done for the gathers, the
+slices and the complex operations, **not for `Ops.axpyR`, `scalR`, `mulR`, `axpySelfR`, `gerR`, `scalAll`,
+`scatterR`, `scatterAddR`** (R1); 3 done here; 4 done here (`runNew`), **not used by the reductions through
+layouts and the products** (R3); 5 open (R6); 6 done here; 7: the complex operations exist
+(`Cx.tensorRingOps`), the rest is open; 8 done (`ofInt32Ranged`).
 
 1. **NumLean: no element-by-element initial output** (`codegen_opencl_findings.md`, N1). `ElemKernel.runFlat` and
    `zeros` must use `Tensor.replicate 0`, and then a launch without initial contents for kernels that store every

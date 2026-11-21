@@ -22,9 +22,9 @@ them, on tensors of `CL K` (buffers of reals) and of `SmallTensor (CL K) s` (buf
   the device first, and the other holders keep their contents), no sync. An update in place
   (`Kernel.runInPlace`, `OutDecl.buf`, `Kernel.runInPlaceArr` for a buffer of small arrays) reads and stores
   into the one buffer. A launch into a fresh output (`Kernel.runNew`, `Kernel.runAllNew`) is one allocation and
-  one launch: the output is not initialised when the kernel stores the element of every work item and the
-  output has one element per work item (`DevPlan.fresh`: every per-element kernel), and is filled with zeros
-  by one fill on the device otherwise.
+  one launch: the output is not initialised when the work item `0` of every group stores to it at the position
+  of the group and the output has one element per group (`DevPlan.fresh`, `Kernel.coversOut`: every
+  per-element kernel, the reductions over lanes), and is filled with zeros by one fill on the device otherwise.
 * **The bounds tests** (`Kernel.deviceAllIn`): a launch that NumLean's test `Kernel.launchInBounds` accepts
   runs the code without bounds tests (the flag `all_in`, or the entry `kmain_in` of a kernel with shared
   arrays: `LaunchSig.deviceEntry`).
@@ -46,9 +46,13 @@ That rests on
   trusted base in `Codegen/Lower.lean`, the soundness of the integer width (proved:
   `Kernel.Lemmas.storesW_eq_stores_of_deviceWidth`) and of the flag `all_in` (proved:
   `Kernel.Lemmas.guardedLoadsInBounds_of_deviceAllIn`, `storesInBounds_of_deviceAllIn`);
-* the test of a fresh output (`DevPlan.fresh`, `Kernel.coversOut`: not proved): that a kernel of that shape
-  stores every scalar of an output with one element per work item, so that the uninitialised memory is never
-  read back;
+* the test of a fresh output (`DevPlan.fresh`, `Kernel.coversOut`, `Cover.prog` in `Kernel/Plan.lean`: not
+  proved): that a kernel in which the analysis finds a store of the work item `0` at the position of the group
+  stores every scalar of an output with one element per group, so that the uninitialised memory is never read
+  back;
+* the memo of the decisions of a launch (`decisionOf`, `Internal/Launch.lean`): `Kernel.deviceWidth` and
+  `Kernel.deviceAllIn` are kept per kernel and numbers of the launch (`launchNums`: the grid, the sizes, the
+  extents, the `int` parameters, the ranges of the buffers of integers), which is everything they read;
 * the binding of the arguments and the device grid (`DevPlan.launch`), the runtime (`CLBuffer.launchArgs`,
   `c/numleanopencl_launch.c`) and the memo of the plan and of the text by kernel object (`memoFor`);
 * the OpenCL compiler and device: `+ - * /`, `sqrt` and `fma` correctly rounded and nothing contracted

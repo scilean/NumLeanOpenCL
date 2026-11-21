@@ -1,15 +1,54 @@
-# The generated OpenCL on a device: findings (2026-11-21)
+# The generated OpenCL on a device: findings
 
-NumLean's code generator (`NumLean/Kernel/Codegen/`, checkout `ccd6ee49` of the branch `kernel-port`) had only
-been checked by `clang -x cl -fsyntax-only` before the driver of this project (`NumLeanOpenCL/Kernel/`) ran its
-text. This note records what running it found: faults of the generated text, and what else in NumLean stands in
-the way of running kernels on a device. NumLean is not patched from here; each entry has the kernel, the
-symptom, and the fix proposed.
+What running NumLean's generated OpenCL (`NumLean/Kernel/Codegen/`) through the driver of this project
+(`NumLeanOpenCL/Kernel/`) found: faults of the generated text, and what else in NumLean stands in the way of
+running kernels on a device. NumLean is not patched from here; each entry has the kernel, the symptom, and the
+fix proposed.
 
 Devices: NVIDIA GeForce RTX 5070 Ti (OpenCL 3.0 CUDA 13.0.100, driver 580.196.07), the device of the tests; and
 PoCL 5.0 on the CPU (`NUMLEAN_OPENCL_DEVICE=0`, LLVM 16), as a second OpenCL compiler.
 
-## Summary
+## Second pass (2026-11-21, NumLean `b4fe5204`): the state of the findings, and the new ones
+
+| # | What | State |
+|---|---|---|
+| F1 | barriers under the `all_in` branch (PoCL) | **fixed in NumLean** (two kernels `kmain`/`kmain_in`); the driver launches `LaunchSig.deviceEntry`. PoCL: see "PoCL, second pass" below |
+| N1 | the initial output built element by element | **fixed in NumLean** (`runFlat` is `Kernel.runNew`, `zeros` is one fill) and here (`runNewCL`: one allocation, no fill where the driver can tell that every scalar is stored). Remaining: G3 |
+| N2 | a kernel object per launch | fixed for `Layout.gather`, `sliceT`, `placeT` and the complex operations (`X.built`); **open for the real `Ops`** (G1) |
+| N3 | launches without a machine integer width | counters, `int[d]`, the integer primitives and `farIndex -5e18` now run generated code (`Kernel.launchWidthAt`; the old assertions run in the suite and pass: `KernelExamples`, `KernelFunctions`, `KernelIntVectors`). A plain `AnyBuf.ofInt32` buffer still gives a 64-bit launch, by design: the supported form is the buffer with its range (`AnyBuf.ofInt32Ranged`, `AnyBuf.ofCLInt32Ranged` here); the old statement is printed as a known failure by `KernelIntBuffers` |
+| N4 | no update in place on `real[2]` buffers | **fixed in NumLean** (`Kernel.runInPlaceArr`, `StoreKernelT`) and here (`runInPlaceArrCL`: the one buffer) |
+| N5 | modules outside the umbrella | unchanged (`Kernel/Ring/`, `Kernel/Complex/`, `Codegen/`, `Machine/` are built on demand into the checkout) |
+
+**No fault of the generated text was found on the RTX in the second pass either**: 26 test groups (`Kernel*`,
+`RingGenerated`), with the complex kernels on `real[2]` buffers, the fresh outputs, the entries `kmain_in` of
+every lane kernel and product (every launch of `Ops/` runs without bounds tests), bit for bit against the
+interpreter.
+
+New findings, all about the cost of the launches that NumLean's operations make on a device (measured in
+`ai/notes/kernel_benchmarks.md`, where each is a request R1–R7 with its numbers):
+
+| # | Where | What | Cost on the RTX |
+|---|---|---|---|
+| G1 | `Ops.axpyR`, `scalR`, `mulR`, `axpySelfR`, `gerR`, `scalAll`, `scatterR`, `scatterAddR` | launch `(X r).runInPlace`/`.run`, which builds `toKernel` per call, although `X.built r` exists | 2.7 µs per launch (the structural memo of the driver) |
+| G2 | `Ops/Axpy.lean` (`axpyInts`), and the other `…Ints` | the normalised axes are computed again for every integer parameter | 0.85 µs per call at rank 1 |
+| G3 | `tensorRingOpsOfKernels`, `sumPartialsR`, `dotPartialsR`, `gemvRows`, `gemmNewFast`, `gemmPart` | tensors of zeros built by the caller (`zeros _`, also `zeros 1`, which the compiled `sumPartials` ignores) and launches with `.run … zero` where every entry is stored; `KernelOps` has no launch that tells the backend that the launch stores every location | per tensor of zeros one allocation and one fill launch (3.7 µs on the device and the host cost of a launch) |
+| G4 | `gemvRows`, `gerR`, `gemmNewFast`, the complex products | an operand with a contiguous layout is gathered (copied) | an allocation, a launch and a copy per operand |
+| G5 | `gemvNewR`, `gemmNewFast` | `alpha` applied by a second launch (`scalAll`) | a launch and a pass over the output |
+| G6 | `gemmRegStd` | one work-group shape for every size and scalar | Float64: 202 µs at 64³ against 11; Float32: 2.1x at 256³ |
+| G7 | `Cx.tensorRingOps`: `cdotR`, `csumR`, `cgemvK`, `cgemmK` | one work item folds a whole vector (row, entry) | dot: 0.77 s (Complex32) and 2.7 s (Complex64) at 10^7 entries against 0.2–0.4 ms |
+
+A fault of the first runs of this pass, in the test commands and not in the code: the output of `lake test` was
+filtered with a pattern that also removed the lines `FAILED …` (which the runtime prints after an unfinished
+line), so four failing checks were not seen until the suite was run without a filter. They were statements of
+the first pass that the newer NumLean made false, and are updated: `counter` now has a bound and runs
+generated code with 32-bit integers (`KernelExamples`); the text of a kernel with shared arrays has two kernels
+and 4 barriers, not 3 (`KernelWorkGroups`); `sumPartials`, `dotPartials`, `sumT`, `dotT` are compiled as
+launches into fresh outputs, so each makes one allocation (`KernelReduce`, `KernelGemv`: the counters are
+asserted with the allocation).
+
+## First pass (2026-11-21, NumLean `ccd6ee49`)
+
+### Summary of the first pass
 
 | # | Where | What | Device | State |
 |---|---|---|---|---|

@@ -1,0 +1,167 @@
+module
+
+public import NumLeanOpenCL.Kernel.Internal.Pairs
+public import NumLeanOpenCL.Kernel.Run
+public import NumLeanOpenCL.Data.Scalar.Rounding
+public import NumLean.Kernel.Complex.Instance
+
+/-!
+# Complex scalars on the device as buffers of `real[2]`
+
+NumLean's complex kernels (`NumLean/Kernel/Complex/`) compute on the parts of a complex tensor: a tensor of `n`
+complex scalars is read as the tensor of the `n` pairs `real[2]` of their parts (`Cx.toPairs`, `Cx.ofPairs`),
+through the class `PairStorage R K Rs Ks`. This module gives the class for device buffers, and with it the
+tensor algebra of the complex device scalars by generated kernels.
+
+* `CLBuffer.toPairs d`, `CLBuffer.ofPairs d`: **a device buffer of complex scalars as the device buffer of their
+  parts, and back, on the same `cl_mem`**: no copy, no allocation, no launch, no sync. Logically they are the
+  copying specifications of the class (`Internal.copyToPairs`, `Internal.copyOfPairs` at the device storages), so
+  the laws of the class hold by `rfl`.
+* `instPairStorageCL32`, `instPairStorageCL64`: `PairStorage (CL R) (CL K) (CLBuffer R) (CLBuffer K)` for
+  `Complex32` over `Float32` and `Complex64` over `Float64`.
+* `ComplexPairArith CLFloat32 CLComplex32`, `ComplexPairArith CLFloat64 CLComplex64`: the complex device scalars
+  compute on pairs, part by part, as the host scalars do (from the host instances, through `toHost`).
+* `deviceCxRingOps32`, `deviceCxRingOps64`: **`TensorRingOps (CLBuffer K) (CL K)` for the complex device scalars,
+  every method launches of generated kernels** (`Cx.tensorRingOps`), with `lawful_deviceCxRingOps32`,
+  `lawful_deviceCxRingOps64`: every law of `LawfulTensorRingOps` (`Cx.lawfulTensorRingOps`): each method
+  computes NumLean's `Vector` specification, bit for bit the arithmetic of `Complex32`/`Complex64`.
+
+They are **definitions, not instances**: the instance of this library for complex device tensors is the one of
+the hand-written kernels (`Data/Ring/Instances.lean`), which is faster where the generated side reduces serially
+(`ai/notes/kernel_benchmarks.md`). To compute with the generated kernels in a file:
+`attribute [local instance] NumLean.KernelLang.deviceCxRingOps32`.
+
+## What is trusted
+
+The two maps are attached with `@[implemented_by]` (`toPairsImpl`, `ofPairsImpl`, `Internal/Pairs.lean`). Trusted, not
+proved: that the device buffer of `n` complex scalars, read as `2 n` reals, holds what `Internal.copyToPairs`
+computes (`re z₀, im z₀, re z₁, …`), and the other way round (`Internal.copyOfPairs`: `make d₀ d₁, …`, the
+`⌊m / 2⌋` whole pairs of `m` reals). That rests on
+
+* the encoding of the host scalars: an element of `K` is the bytes of its real part followed by the bytes of its
+  imaginary part (`PairByteRepr R K`, proved in NumLean for `Complex32` and `Complex64`), and a device buffer
+  holds the `ByteRepr` bytes of its elements (the model of `CLBuffer`);
+* the device scalars: `re`, `im` and `make` of `CL K` are those of `K` on the host values (`toHost_re`,
+  `toHost_im`, `toHost_make`);
+* the runtime (`numleanopencl_buffer_reinterpret`, `c/numleanopencl_buffer.c`): a buffer object that is held
+  by nothing else is changed in place; of a shared one a second object on the same memory is made, and the
+  runtime writes neither in place while the other lives, so the rule of this library for updates in place holds
+  for both (tested: `Tests/OpenCLTests/KernelCx.lean`).
+
+On host buffers NumLean proves the same statement instead of trusting it (`Internal.bufferToPairs_eq`): there the
+buffer is a quotient of its bytes that Lean can see.
+-/
+
+@[expose] public section
+
+namespace NumLean
+
+open NumLean.KernelLang
+
+namespace CLBuffer
+
+variable {R K RCL KCL : Type} {n nK : Nat} [ByteRepr R n] [NeZero n] [ByteRepr K nK] [NeZero nK]
+  [OpenCLType R RCL] [OpenCLType K KCL] [FieldOps RCL] [RCOps RCL KCL] [ArrayType (CLBuffer R) RCL]
+  [ArrayType (CLBuffer K) KCL]
+
+/-- **The device buffer of the parts of a device buffer of complex scalars**: `re d₀, im d₀, re d₁, …`. At run
+time the same `cl_mem` with the element type changed: no copy (see the module documentation for what is
+trusted). -/
+@[implemented_by toPairsImpl]
+def toPairs (d : CLBuffer K) : CLBuffer R :=
+  Internal.copyToPairs (R := RCL) (K := KCL) d
+
+/-- **The device buffer of the complex scalars of a device buffer of parts**: `make d₀ d₁, make d₂ d₃, …`. At
+run time the same `cl_mem` with the element type changed: no copy. -/
+@[implemented_by ofPairsImpl]
+def ofPairs (d : CLBuffer R) : CLBuffer K :=
+  Internal.copyOfPairs (R := RCL) (K := KCL) d
+
+end CLBuffer
+
+namespace KernelLang
+
+/-- The storage of `CL Complex32` read as the storage of `CL Float32`, in pairs: the same device memory. -/
+instance instPairStorageCL32 : PairStorage CLFloat32 CLComplex32 (CLBuffer Float32) (CLBuffer Complex32) where
+  toPairs := CLBuffer.toPairs (RCL := CLFloat32) (KCL := CLComplex32)
+  ofPairs := CLBuffer.ofPairs (RCL := CLFloat32) (KCL := CLComplex32)
+  toPairs_eq _ := rfl
+  ofPairs_eq _ := rfl
+
+/-- The storage of `CL Complex64` read as the storage of `CL Float64`, in pairs: the same device memory. -/
+instance instPairStorageCL64 : PairStorage CLFloat64 CLComplex64 (CLBuffer Float64) (CLBuffer Complex64) where
+  toPairs := CLBuffer.toPairs (RCL := CLFloat64) (KCL := CLComplex64)
+  ofPairs := CLBuffer.ofPairs (RCL := CLFloat64) (KCL := CLComplex64)
+  toPairs_eq _ := rfl
+  ofPairs_eq _ := rfl
+
+/-- `CL Complex32` computes on pairs of `CL Float32`: the laws of `Complex32`, through `toHost`. -/
+instance : ComplexPairArith CLFloat32 CLComplex32 where
+  re_zero := by apply CLFloat32.ext; simp [RCOps.re]; rfl
+  im_zero := by apply CLFloat32.ext; simp [RCOps.im]; rfl
+  re_add z w := by apply CLFloat32.ext; simp [RCOps.re]; rfl
+  im_add z w := by apply CLFloat32.ext; simp [RCOps.im]; rfl
+  re_sub z w := by apply CLFloat32.ext; simp [RCOps.re]; rfl
+  im_sub z w := by apply CLFloat32.ext; simp [RCOps.im]; rfl
+  re_mul z w := by apply CLFloat32.ext; simp [RCOps.re, RCOps.im]; rfl
+  im_mul z w := by apply CLFloat32.ext; simp [RCOps.re, RCOps.im]; rfl
+  re_star z := by apply CLFloat32.ext; simp [RCOps.re]; rfl
+  im_star z := by apply CLFloat32.ext; simp [RCOps.im]; rfl
+  re_smul r z := by
+    apply CLFloat32.ext
+    show (CLComplex32.re (CLComplex32.rsmul r z)).toHost = (r * CLComplex32.re z).toHost
+    simp
+    rfl
+  im_smul r z := by
+    apply CLFloat32.ext
+    show (CLComplex32.im (CLComplex32.rsmul r z)).toHost = (r * CLComplex32.im z).toHost
+    simp
+    rfl
+
+/-- `CL Complex64` computes on pairs of `CL Float64`: the laws of `Complex64`, through `toHost`. -/
+instance : ComplexPairArith CLFloat64 CLComplex64 where
+  re_zero := by apply CLFloat64.ext; simp [RCOps.re]; rfl
+  im_zero := by apply CLFloat64.ext; simp [RCOps.im]; rfl
+  re_add z w := by apply CLFloat64.ext; simp [RCOps.re]; rfl
+  im_add z w := by apply CLFloat64.ext; simp [RCOps.im]; rfl
+  re_sub z w := by apply CLFloat64.ext; simp [RCOps.re]; rfl
+  im_sub z w := by apply CLFloat64.ext; simp [RCOps.im]; rfl
+  re_mul z w := by apply CLFloat64.ext; simp [RCOps.re, RCOps.im]; rfl
+  im_mul z w := by apply CLFloat64.ext; simp [RCOps.re, RCOps.im]; rfl
+  re_star z := by apply CLFloat64.ext; simp [RCOps.re]; rfl
+  im_star z := by apply CLFloat64.ext; simp [RCOps.im]; rfl
+  re_smul r z := by
+    apply CLFloat64.ext
+    show (CLComplex64.re (CLComplex64.rsmul r z)).toHost = (r * CLComplex64.re z).toHost
+    simp
+    rfl
+  im_smul r z := by
+    apply CLFloat64.ext
+    show (CLComplex64.im (CLComplex64.rsmul r z)).toHost = (r * CLComplex64.im z).toHost
+    simp
+    rfl
+
+/-- **The tensor algebra of `CL Complex32` by generated kernels** (`Cx.tensorRingOps`): every method is launches
+of kernels on the buffers of `real[2]` of its operands, the same device memory. Not an instance (see the module
+documentation). -/
+@[reducible] def deviceCxRingOps32 : TensorRingOps (CLBuffer Complex32) CLComplex32 :=
+  Cx.tensorRingOps (R := CLFloat32)
+
+/-- **The tensor algebra of `CL Complex64` by generated kernels** (`Cx.tensorRingOps`). Not an instance. -/
+@[reducible] def deviceCxRingOps64 : TensorRingOps (CLBuffer Complex64) CLComplex64 :=
+  Cx.tensorRingOps (R := CLFloat64)
+
+/-- **`deviceCxRingOps32` satisfies every law of `LawfulTensorRingOps`**: each method computes NumLean's `Vector`
+specification on the device scalars (which are logically the host scalars). -/
+theorem lawful_deviceCxRingOps32 :
+    @LawfulTensorRingOps (CLBuffer Complex32) CLComplex32 _ _ _ _ deviceCxRingOps32 :=
+  Cx.lawfulTensorRingOps (R := CLFloat32)
+
+/-- **`deviceCxRingOps64` satisfies every law of `LawfulTensorRingOps`.** -/
+theorem lawful_deviceCxRingOps64 :
+    @LawfulTensorRingOps (CLBuffer Complex64) CLComplex64 _ _ _ _ deviceCxRingOps64 :=
+  Cx.lawfulTensorRingOps (R := CLFloat64)
+
+end KernelLang
+
+end NumLean

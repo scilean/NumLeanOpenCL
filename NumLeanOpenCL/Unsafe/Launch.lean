@@ -87,6 +87,17 @@ unsafe def launchArgs (_source _options _kernel : @& String) (bufs : Array CLBuf
     (_global _loc : @& Array Nat) (_unchecked : Bool := false) : Array CLBufferObj :=
   bufs
 
+/-- `reinterpretObj x newElemBytes`: **the same device memory read as elements of `newElemBytes` bytes**
+(`count * elemBytes / newElemBytes` whole elements), without a copy and without an OpenCL call. `x` is owned: an
+exclusive buffer object is changed in place and returned; for a shared one a second buffer object on the same
+memory is returned, and the runtime counts the objects that hold the memory, so that neither is written in place
+while the other lives (a write copies it on the device first, as for any shared buffer); a host `ByteArray` is
+returned as it is. The caller knows that the bytes of an element of the one type are the bytes of the elements of
+the other in order (a complex scalar and its two parts). -/
+@[extern "numleanopencl_buffer_reinterpret"]
+unsafe def reinterpretObj (x : CLBufferObj) (_newElemBytes : @& Nat) : CLBufferObj :=
+  x
+
 end CLBuffer
 
 /-- The number of launches of `CLBuffer.launchArgs` that the caller declared to run code without bounds tests,

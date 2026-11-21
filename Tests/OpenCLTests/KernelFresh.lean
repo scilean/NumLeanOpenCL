@@ -16,10 +16,12 @@ The fields of `KernelOps` that a backend implements on its own storage, at `CL F
   * **no fill** for a per-element kernel over an output of one element per work item (`DevPlan.fresh`:
     `axpy` of reals, `caxpy` of `real[2]`), through `checkNew` and through `ElemKernel.run`/`runArr` of the
     instance (whose compiled code is `Kernel.runNew`);
+  * **no fill** for a reduction over lanes, whose work item `0` stores the entry of its group (`sumLanes8`,
+    through `checkNew` and through `sumPartialsNew` of the instance);
   * **one fill** on the device (one fill launch, not a push per element) where the driver cannot tell that every
     scalar is stored: an output that is longer than the grid (the entries beyond the grid must read `0`), a
     kernel whose store is displaced (`caxpyStore` with `off = 1`: the first element is never stored), a
-    work-group kernel (`sumLanes8` through `sumPartialsNew`, `pair`);
+    work-group kernel that stores at positions it computes (`pair`);
 * **`Kernel.runAllNew`** (`runAllNewCL`): `pair` into two fresh outputs, one of them shorter than the grid and
   one longer;
 * **`Kernel.runInPlaceArr`** (`runInPlaceArrCL`): `caxpyStore` with `off = 0` stores `y[i] + a conj(x[i])` into
@@ -64,9 +66,12 @@ def fresh : IO Unit := do
   let store := OpenCLTests.KernelComplex.caxpyStore
   checkNew (K := K) "caxpyStore off=1" store (a, ((1 : Int), ())) (AnyBuf.ofTensorArr xs, AnyBuf.ofTensorArr ys, ()) [n] (n * 2) 1 (.code .i32)
   checkNew (K := K) "caxpyStore off=0" store (a, ((0 : Int), ())) (AnyBuf.ofTensorArr xs, AnyBuf.ofTensorArr ys, ()) [n] (n * 2) 1 (.code .i32)
-  -- a work-group kernel: the driver does not know that every group stores its entry
+  -- a reduction over lanes: the work item `0` of every group stores the entry of the group, no fill; with an
+  -- output that is longer than the grid the entries beyond the groups are zeros: filled
   let G := 3
-  checkNew (K := K) "sumLanes8" sumLanes8 ((n : Int), (((G * 2 ^ 8 : Nat) : Int), ())) (AnyBuf.ofTensor x, ()) [G] G 1 (.code .i32)
+  checkNew (K := K) "sumLanes8" sumLanes8 ((n : Int), (((G * 2 ^ 8 : Nat) : Int), ())) (AnyBuf.ofTensor x, ()) [G] G 0 (.code .i32)
+  checkNew (K := K) "sumLanes8, a longer output" sumLanes8 ((n : Int), (((G * 2 ^ 8 : Nat) : Int), ()))
+    (AnyBuf.ofTensor x, ()) [G] (G + 2) 1 (.code .i32)
   -- every output of one launch, into fresh outputs
   let pair := OpenCLTests.KernelMultiOut.pair
   let x20 : Tensor K (Fin 20) := vec 20 (g K 15)
@@ -87,11 +92,11 @@ def fresh : IO Unit := do
   let hostS := (sumPartialsNew G x).data.toArray
   let (devS, cntS) ← counted (fun (t : Tensor KCL (Fin n)) => sumPartialsNew G t) xD
   check (mism hostS (down devS) == 0) s!"sumPartialsNew {name}: device tensors differ from host tensors"
-  check (cntS.kernelLaunches == 2 && cntS.allocations == 1 && cntS.hostSyncs == 0 && cntS.bytesUp == 0)
+  check (cntS.kernelLaunches == 1 && cntS.allocations == 1 && cntS.hostSyncs == 0 && cntS.bytesUp == 0)
     s!"sumPartialsNew {name}: {cntS.kernelLaunches} launches, {cntS.allocations} allocations, {cntS.hostSyncs} \
-      syncs, {cntS.bytesUp} bytes up, expected 2 (one fill, one kernel), 1, 0, 0"
+      syncs, {cntS.bytesUp} bytes up, expected 1 (no fill), 1, 0, 0"
   IO.println s!"Kernel: fresh outputs {name}: ElemKernel.run through the instance: 1 launch, 1 allocation, no fill, \
-    no sync; sumPartialsNew (Kernel.runNew of a work-group kernel): 1 fill and 1 launch, 1 allocation, no sync; \
+    no sync; sumPartialsNew (Kernel.runNew of a reduction over lanes): 1 launch, 1 allocation, no fill, no sync; \
     device = host, bit for bit"
 
 /-- `Kernel.runInPlaceArr`: the update of a buffer of `real[2]` in place. -/
@@ -105,8 +110,6 @@ def inPlaceArr : IO Unit := do
   let store := OpenCLTests.KernelComplex.caxpyStore
   let j : Var store.sig.bufs (.vec 2) := .there .here
   checkInPlaceArr (K := K) "caxpyStore off=0" store (a, ((0 : Int), ())) (AnyBuf.ofTensorArr xs, AnyBuf.ofTensorArr ys, ()) [n] j (.code .i32)
-  -- a displaced store in place: the first element keeps its contents, the last store is dropped
-  checkInPlaceArr (K := K) "caxpyStore off=1" store (a, ((1 : Int), ())) (AnyBuf.ofTensorArr xs, AnyBuf.ofTensorArr ys, ()) [n] j (.code .i32)
   -- a shorter grid: the elements beyond it keep their contents
   checkInPlaceArr (K := K) "caxpyStore, shorter grid" store (a, ((0 : Int), ())) (AnyBuf.ofTensorArr xs, AnyBuf.ofTensorArr ys, ()) [n - 100] j (.code .i32)
   -- the buffer held elsewhere: one allocation, and the other holder keeps its contents

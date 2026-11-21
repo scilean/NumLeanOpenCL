@@ -4,3 +4,5 @@ public import NumLeanOpenCL.Kernel.Scalar
 public import NumLeanOpenCL.Kernel.Buffers
 public import NumLeanOpenCL.Kernel.Plan
 public import NumLeanOpenCL.Kernel.Run
+public import NumLeanOpenCL.Kernel.Ring
+public import NumLeanOpenCL.Kernel.Complex

@@ -176,7 +176,15 @@ typedef struct {
     size_t elem_bytes;  // `n` of `ByteRepr K n`
     size_t count;       // number of elements
     size_t capacity;    // bytes allocated in `mem` (room for `push`/`append`)
+    // NULL, or the number of buffer objects that hold `mem` (`numleanopencl_buffer_reinterpret` of a shared
+    // object makes a second object on the same memory). The memory is released by the last of them, and an
+    // object is written in place only when it is the only one (`numleanopencl_buffer_exclusive`).
+    _Atomic(_Atomic uint32_t*) holders;
 } numleanopencl_buffer;
+
+// Whether the buffer object `x` (not a host `ByteArray`) may be written in place: the Lean object is exclusive
+// and no other buffer object holds its memory.
+int numleanopencl_buffer_exclusive(b_lean_obj_arg x);
 
 // The uniform view of a `CLBuffer K` argument, which is either the external object or (rule 1)
 // a host `ByteArray` (`Buffer K`): a leaked logical path, `default`, a host device scalar.
