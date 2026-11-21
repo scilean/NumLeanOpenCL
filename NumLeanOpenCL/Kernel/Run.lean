@@ -5,7 +5,8 @@ public import NumLeanOpenCL.Kernel.Internal.Launch
 /-!
 # Kernels on OpenCL device tensors: the instances `KernelOps (CL Float32)` and `KernelOps (CL Float64)`
 
-`Kernel.run`, `Kernel.runInPlace`, `Kernel.runAll` and `Kernel.runAllInPlace` of the kernel language
+`Kernel.run`, `Kernel.runInPlace`, `Kernel.runAll`, `Kernel.runAllInPlace`, `Kernel.runNew`, `Kernel.runAllNew`
+and `Kernel.runInPlaceArr` of the kernel language
 (`NumLean/Kernel/Run/Tensor.lean`), and with them `ElemKernel.run`, `StoreKernel.run` and every function built on
 them, on tensors of `CL K` (buffers of reals) and of `SmallTensor (CL K) s` (buffers of small arrays), for
 `K = Float32` and `K = Float64`.
@@ -19,9 +20,16 @@ them, on tensors of `CL K` (buffers of reals) and of `SmallTensor (CL K) s` (buf
   `LaunchSig` asks for (`DevPlan.launch`); every output is stored into the device buffer of its tensor: one
   launch, no allocation when the launch holds the only reference to that buffer (a shared buffer is copied on
   the device first, and the other holders keep their contents), no sync. An update in place
-  (`Kernel.runInPlace`, `OutDecl.buf`) reads and stores into the one buffer.
+  (`Kernel.runInPlace`, `OutDecl.buf`, `Kernel.runInPlaceArr` for a buffer of small arrays) reads and stores
+  into the one buffer. A launch into a fresh output (`Kernel.runNew`, `Kernel.runAllNew`) is one allocation and
+  one launch: the output is not initialised when the kernel stores the element of every work item and the
+  output has one element per work item (`DevPlan.fresh`: every per-element kernel), and is filled with zeros
+  by one fill on the device otherwise.
+* **The bounds tests** (`Kernel.deviceAllIn`): a launch that NumLean's test `Kernel.launchInBounds` accepts
+  runs the code without bounds tests (the flag `all_in`, or the entry `kmain_in` of a kernel with shared
+  arrays: `LaunchSig.deviceEntry`).
 * **The decision** (`Kernel.deviceWidth`, `Kernel/Plan.lean`): the generated code runs with 32-bit or 64-bit
-  integers when `Kernel.launchWidth` proves them exact for the launch; otherwise, or when the code generator
+  integers when `Kernel.launchWidth`, or else `Kernel.launchWidthAt`, proves them exact for the launch; otherwise, or when the code generator
   cannot compile the kernel for a device, the reference itself runs on the device tensors (correct and slow, with
   a message on standard error).
 * The proofs of independence and of the update in place are erased arguments: a launch checks nothing.
@@ -35,8 +43,12 @@ attached with `@[implemented_by]`, so the following is trusted, not proved: that
 That rests on
 
 * NumLean's code generator (`NumLean/Kernel/Codegen/`: the lowering and the OpenCL dialect), which states its own
-  trusted base in `Codegen/Lower.lean`, and the soundness of the integer width (proved:
-  `Kernel.Lemmas.storesW_eq_stores_of_launchWidth`, used through `Kernel.Lemmas.launchWidth_of_deviceWidth`);
+  trusted base in `Codegen/Lower.lean`, the soundness of the integer width (proved:
+  `Kernel.Lemmas.storesW_eq_stores_of_deviceWidth`) and of the flag `all_in` (proved:
+  `Kernel.Lemmas.guardedLoadsInBounds_of_deviceAllIn`, `storesInBounds_of_deviceAllIn`);
+* the test of a fresh output (`DevPlan.fresh`, `Kernel.coversOut`: not proved): that a kernel of that shape
+  stores every scalar of an output with one element per work item, so that the uninitialised memory is never
+  read back;
 * the binding of the arguments and the device grid (`DevPlan.launch`), the runtime (`CLBuffer.launchArgs`,
   `c/numleanopencl_launch.c`) and the memo of the plan and of the text by kernel object (`memoFor`);
 * the OpenCL compiler and device: `+ - * /`, `sqrt` and `fma` correctly rounded and nothing contracted
@@ -104,6 +116,39 @@ def runAllInPlaceCL {K KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLTy
     (_ : k.InPlaceAll params ins gdims ds) : Outs KCL (OutDecl.sizes ins ds) :=
   k.evalAll params ins gdims (OutDecl.outs ins ds inits)
 
+/-- `Kernel.runNew` on device tensors: logically the reference from the tensor of zeros, at run time one
+allocation and one launch; the output is filled with zeros first (one fill on the device) only when the driver
+cannot tell that the launch stores every scalar (`DevPlan.fresh`). -/
+@[implemented_by runNewImpl]
+def runNewCL {K KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLType K KCL] [CLScalar K (CL K)] [CLReal K]
+    [ROps KCL] {Rt : {r : Rank} → Shape r → Type} [SmallTensorOps KCL Rt] [HasDefaultFlatRepr KCL (CLBuffer K)]
+    (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs) (gdims : List Nat) (m : Nat)
+    (_ : k.Independent params (Ins.views k.sig.bufs ins) gdims m) : Tensor KCL (Fin m) :=
+  k.evalTensor params ins gdims (Tensor.replicate 0)
+
+/-- `Kernel.runAllNew` on device tensors: logically the reference from tensors of zeros, at run time one
+allocation per output and one launch (zeros as for `runNewCL`). -/
+@[implemented_by runAllNewImpl]
+def runAllNewCL {K KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLType K KCL] [CLScalar K (CL K)] [CLReal K]
+    [ROps KCL] {Rt : {r : Rank} → Shape r → Type} [SmallTensorOps KCL Rt] [HasDefaultFlatRepr KCL (CLBuffer K)]
+    (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs) (gdims : List Nat) (ms : List Nat)
+    (_ : k.IndependentAll params (Ins.views k.sig.bufs ins) gdims ms) : Outs KCL ms :=
+  k.evalAll params ins gdims (Outs.zeros ms)
+
+/-- `Kernel.runInPlaceArr` on device tensors: logically the reference from the flat storage of the input `j` of
+small arrays, read as small arrays again; at run time one launch that reads and stores into the buffer of that
+input. -/
+@[implemented_by runInPlaceArrImpl]
+def runInPlaceArrCL {K KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLType K KCL] [CLScalar K (CL K)]
+    [CLReal K] [ROps KCL] {Rt : {r : Rank} → Shape r → Type} [SmallTensorOps KCL Rt]
+    [HasDefaultFlatRepr KCL (CLBuffer K)]
+    (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs) (gdims : List Nat)
+    {r : Rank} {s : Shape r} (j : Var k.sig.bufs (.arr s))
+    (_ : k.Independent params (Ins.views k.sig.bufs ins) gdims ((ins.get j).size * s.numel))
+    (_ : k.InPlaceW params (Ins.views k.sig.bufs ins) gdims s.numel j.idx ((ins.get j).size * s.numel)) :
+    Tensor (SmallTensor KCL s) (Fin (ins.get j).size) :=
+  Tensor.ofFlat (k.evalTensor params ins gdims (ins.get j).flat)
+
 /-- **Kernels on device tensors of `CL Float32`** (see the module documentation). -/
 instance instKernelOpsCLFloat32 : KernelOps CLFloat32 where
   run := runCL (K := Float32)
@@ -114,6 +159,9 @@ instance instKernelOpsCLFloat32 : KernelOps CLFloat32 where
   runAll_eq _ _ _ _ _ _ _ := rfl
   runAllInPlace := runAllInPlaceCL (K := Float32)
   runAllInPlace_eq _ _ _ _ _ _ _ _ := rfl
+  runInPlaceArr k params ins gdims _ _ j h hs := ⟨runInPlaceArrCL (K := Float32) k params ins gdims j h hs, rfl⟩
+  runNew k params ins gdims m h := ⟨runNewCL (K := Float32) k params ins gdims m h, rfl⟩
+  runAllNew k params ins gdims ms h := ⟨runAllNewCL (K := Float32) k params ins gdims ms h, rfl⟩
 
 /-- **Kernels on device tensors of `CL Float64`** (see the module documentation). -/
 instance instKernelOpsCLFloat64 : KernelOps CLFloat64 where
@@ -125,5 +173,8 @@ instance instKernelOpsCLFloat64 : KernelOps CLFloat64 where
   runAll_eq _ _ _ _ _ _ _ := rfl
   runAllInPlace := runAllInPlaceCL (K := Float64)
   runAllInPlace_eq _ _ _ _ _ _ _ _ := rfl
+  runInPlaceArr k params ins gdims _ _ j h hs := ⟨runInPlaceArrCL (K := Float64) k params ins gdims j h hs, rfl⟩
+  runNew k params ins gdims m h := ⟨runNewCL (K := Float64) k params ins gdims m h, rfl⟩
+  runAllNew k params ins gdims ms h := ⟨runAllNewCL (K := Float64) k params ins gdims ms h, rfl⟩
 
 end NumLean.KernelLang

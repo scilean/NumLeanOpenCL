@@ -195,9 +195,19 @@ def launches (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCL
 
 end
 
+/-- The checks at both precisions. **Every launch of generated code that the methods make on the device runs the
+code without bounds tests**: the launches of `NumLean/Kernel/Ops/` are inside their buffers and NumLean's test
+(`Kernel.launchInBounds`, `Kernel.deviceAllIn`) accepts each of them (the flag `all_in` of a per-element kernel,
+the entry `kmain_in` of the lane kernels and of the products). -/
 def run : IO Unit := do
-  launches Float32
-  if ← hasFp64 then launches Float64
-  else IO.println "Kernel: Float64 skipped (the device has no double precision)"
+  let ((), gen, unchecked) ← countGenerated do
+    launches Float32
+    if ← hasFp64 then launches Float64
+    else IO.println "Kernel: Float64 skipped (the device has no double precision)"
+  check (gen > 0 && unchecked == gen)
+    s!"Ring: {gen} launches of generated code, of which {unchecked} without bounds tests: every launch of Ops \
+      must be accepted by Kernel.deviceAllIn"
+  IO.println s!"Kernel: Ring: {gen} launches of generated code by the methods of tensorRingOpsOfKernels, all of \
+    them without bounds tests (Kernel.deviceAllIn)"
 
 end OpenCLTests.KernelRing

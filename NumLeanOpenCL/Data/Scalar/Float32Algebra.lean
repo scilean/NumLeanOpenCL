@@ -228,6 +228,53 @@ instance : ROps CLFloat32 where
 /-- Finiteness is the host value's (no sync in the logic; at run time `isFinite` reads the value). -/
 theorem isFinite_toHost (x : CLFloat32) : ROps.IsFinite x ↔ ROps.IsFinite x.toHost := Iff.rfl
 
+/-- `floorInt`, `cellIndex` and `isNaN` are the host value's. -/
+theorem floorInt_toHost (x : CLFloat32) : ROps.floorInt x = ROps.floorInt x.toHost := by
+  show CLFloat32.floorInt x = NumLean.Float32.floorInt x.toHost
+  unfold CLFloat32.floorInt
+  rfl
+
+theorem cellIndex_toHost (x : CLFloat32) (n : Nat) : ROps.cellIndex x n = ROps.cellIndex x.toHost n := by
+  show CLFloat32.cellIndex x n = _
+  unfold CLFloat32.cellIndex
+  rfl
+
+theorem isNaN_toHost (x : CLFloat32) : ROps.isNaN x = ROps.isNaN x.toHost := by
+  show CLFloat32.isNaN x = _
+  unfold CLFloat32.isNaN
+  rfl
+
+/-- The order is the host values'. -/
+theorem le_iff_toHost (a b : CLFloat32) : a ≤ b ↔ a.toHost ≤ b.toHost := Iff.rfl
+
+theorem lt_iff_toHost (a b : CLFloat32) : a < b ↔ a.toHost < b.toHost := Iff.rfl
+
+/-- `π` is the host type's. -/
+theorem toHost_pi : (ROps.pi : CLFloat32).toHost = (ROps.pi : Float32) := by
+  show (toDevice _).toHost = _
+  rw [toHost_toDevice]
+  rfl
+
+/-- The operations of `ROps` through `toHost`. -/
+theorem toHost_ropsSqrt (a : CLFloat32) : (ROps.sqrt a).toHost = ROps.sqrt a.toHost := toHost_sqrt a
+
+theorem toHost_ropsFma (a b c : CLFloat32) : (ROps.fma a b c).toHost = ROps.fma a.toHost b.toHost c.toHost :=
+  toHost_fma a b c
+
+theorem toHost_ropsAbs (a : CLFloat32) : (ROps.abs a).toHost = ROps.abs a.toHost := toHost_abs a
+
+theorem toHost_ropsMax (a b : CLFloat32) : (ROps.max a b).toHost = ROps.max a.toHost b.toHost := toHost_max a b
+
+theorem toHost_ropsMin (a b : CLFloat32) : (ROps.min a b).toHost = ROps.min a.toHost b.toHost := toHost_min a b
+
+theorem toHost_ropsFloor (a : CLFloat32) : (ROps.floor a).toHost = ROps.floor a.toHost := toHost_floor a
+
+theorem toHost_ropsCeil (a : CLFloat32) : (ROps.ceil a).toHost = ROps.ceil a.toHost := toHost_ceil a
+
+theorem toHost_ropsRound (a : CLFloat32) : (ROps.round a).toHost = ROps.round a.toHost := toHost_round a
+
+theorem star_eq (a : CLFloat32) : star a = a := rfl
+
 /-- The machine precision is the host type's. -/
 theorem toHost_machinePrec : (ROps.machinePrec : CLFloat32).toHost = (ROps.machinePrec : Float32) := by
   show (toDevice _).toHost = _

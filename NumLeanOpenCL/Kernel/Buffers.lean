@@ -1,6 +1,7 @@
 module
 
 public import NumLeanOpenCL.Kernel.Internal.Buffers
+public import NumLean.Kernel.Machine.IntRange
 
 /-!
 # The inputs of a launch on the device
@@ -14,6 +15,15 @@ buffer `CLBuffer K`), and a buffer of integers is
   `CLBuffer`, or `AnyBuf.toDevice` of a host input.
 
 `AnyBuf.toDevice` and `Ins.toDevice` move host inputs to the device (one upload per buffer).
+
+**The range of an index buffer.** The integer analysis of a launch works with the range that a buffer of
+integers carries. `AnyBuf.ofCLInt32` and `AnyBuf.ofCLInt64` give the range of the storage type (a launch that
+reads such a buffer computes with 64-bit integers, or runs the semantics). For 32-bit launches attach the exact
+range where the buffer is made: on the host before the upload (`(AnyBuf.ofInt32Ranged x).toDevice`: `toDevice`
+keeps the range), or for a buffer that is already on the device `AnyBuf.ofCLInt32Ranged`,
+`AnyBuf.ofCLInt64Ranged`, which download the contents once (one sync, when the buffer is made, not at a launch)
+and find the least and the greatest element; a range known by proof is attached with `AnyBuf.withRange` (nothing
+is read).
 
 **Logically** a device buffer of integers is its contents: `IntStore.toDevice` is the identity and
 `AnyBuf.ofCLInt32 b` has the storage `IntStore.i32 b.toBuffer`. At run time the storage is the device buffer
@@ -60,6 +70,41 @@ def AnyBuf.ofCLInt64 (b : CLBuffer Int64) (dims : List Nat) : AnyBuf R .int :=
       have h2 := Int64.toInt_lt (b.toBuffer.toArray.getD j 0)
       constructor <;> dsimp only <;> omega)
     (by constructor <;> decide)
+
+/-- **A device buffer of 32-bit integers as a buffer of integers with the exact range of its elements** (and
+zero): it stays on the device, and the range is found by one pass over its contents, downloaded once when the
+buffer is made (one sync; no upload and no sync at a launch). A launch that reads indices from it computes with
+32-bit integers when the indices and the sizes allow it. -/
+@[implemented_by AnyBuf.ofCLInt32RangedImpl]
+def AnyBuf.ofCLInt32Ranged (b : CLBuffer Int32) (dims : List Nat) : AnyBuf R .int :=
+  let a := b.toBuffer.toArray
+  let r := Bound.rangeOf a.size fun j _ => (a.getD j 0).toInt
+  .ints b.size dims (fun j => (a.getD j 0).toInt) (.i32 b.toBuffer) r.1
+    (fun j => by
+      by_cases h : j < a.size
+      · exact r.2.2.2 j h
+      · have h0 : a.getD j 0 = 0 := by simp [Array.getD, h]
+        have h1 : (0 : Int32).toInt = 0 := by decide
+        rw [h0, h1]
+        exact ⟨r.2.1, r.2.2.1⟩)
+    ⟨r.2.1, r.2.2.1⟩
+
+/-- **A device buffer of 64-bit integers as a buffer of integers with the exact range of its elements** (and
+zero), as `AnyBuf.ofCLInt32Ranged`: with elements below `2 ^ 31` in magnitude, a launch that reads them may
+compute with 32-bit integers. -/
+@[implemented_by AnyBuf.ofCLInt64RangedImpl]
+def AnyBuf.ofCLInt64Ranged (b : CLBuffer Int64) (dims : List Nat) : AnyBuf R .int :=
+  let a := b.toBuffer.toArray
+  let r := Bound.rangeOf a.size fun j _ => (a.getD j 0).toInt
+  .ints b.size dims (fun j => (a.getD j 0).toInt) (.i64 b.toBuffer) r.1
+    (fun j => by
+      by_cases h : j < a.size
+      · exact r.2.2.2 j h
+      · have h0 : a.getD j 0 = 0 := by simp [Array.getD, h]
+        have h1 : (0 : Int64).toInt = 0 := by decide
+        rw [h0, h1]
+        exact ⟨r.2.1, r.2.2.1⟩)
+    ⟨r.2.1, r.2.2.1⟩
 
 /-- A device buffer of unsigned 32-bit integers as a buffer of `u32`: it stays on the device. -/
 @[implemented_by AnyBuf.ofCLUInt32Impl]

@@ -79,14 +79,25 @@ owned as an output of `launchRaw` (written in place when it is an exclusive buff
 first when it is shared, uploaded when it is a host `ByteArray`); the others are borrowed. The result is `bufs`
 after the launch, with the written buffers replaced by the buffers that were written. The kernel of a source text
 is found by the address of the `String` first, so a caller that keeps the text of a kernel pays no comparison of
-texts. -/
+texts. `unchecked`: the caller states that the code of this launch has no bounds tests; such launches are counted
+(`uncheckedLaunches`), and nothing else depends on it. -/
 @[extern "numleanopencl_launch_args"]
 unsafe def launchArgs (_source _options _kernel : @& String) (bufs : Array CLBufferObj)
     (_elemBytes : @& Array Nat) (_written : @& Array Bool) (_scalars : @& Array ByteArray) (_order : @& Array Nat)
-    (_global _loc : @& Array Nat) : Array CLBufferObj :=
+    (_global _loc : @& Array Nat) (_unchecked : Bool := false) : Array CLBufferObj :=
   bufs
 
 end CLBuffer
+
+/-- The number of launches of `CLBuffer.launchArgs` that the caller declared to run code without bounds tests,
+since the process started: a test reads it to see which code a launch of the kernel language ran. -/
+@[extern "numleanopencl_unchecked_launches_get"]
+opaque uncheckedLaunches : IO Nat
+
+/-- The number of launches of `CLBuffer.launchArgs` since the process started (the launches of generated
+kernels: the fills and the hand-written kernels of this library are not among them). -/
+@[extern "numleanopencl_args_launches_get"]
+opaque generatedLaunches : IO Nat
 
 /-- The largest work-group of the device (`CL_DEVICE_MAX_WORK_GROUP_SIZE`; `0` when OpenCL cannot be initialised).
 A constant of the process: the device is chosen once. -/

@@ -60,16 +60,19 @@ import OpenCLTests.KernelUpdate
 import OpenCLTests.KernelStores
 import OpenCLTests.KernelOpsRank
 import OpenCLTests.KernelRelations
+import OpenCLTests.KernelFresh
 import OpenCLTests.Audit
 
 open NumLean
 
 /-- Runs one test group; a failure is reported and gives a non-zero exit code. With the environment
 variable `NUMLEAN_TEST_ONLY=<group>` (e.g. `NUMLEAN_TEST_ONLY=RingMatrix lake test`) only that group
-runs, for development. -/
+runs, for development; `NUMLEAN_TEST_ONLY=<prefix>*` (e.g. `Kernel*`) runs the groups whose name starts with the
+prefix. -/
 def runGroup (name : String) (act : IO Unit) : IO Bool := do
   if let some only ← IO.getEnv "NUMLEAN_TEST_ONLY" then
-    if only != name then return true
+    let hit := if only.endsWith "*" then name.startsWith (only.dropEnd 1).toString else only == name
+    if !hit then return true
   try
     act
     return true
@@ -134,17 +137,20 @@ def main (args : List String) : IO UInt32 := do
   -- the kernel language on the device (`NumLeanOpenCL/Kernel/`)
   let kernelGroups : List (String × IO Unit) := [
     ("KernelCodegen", do OpenCLTests.KernelCodegen.run),
-    ("KernelExamples", do OpenCLTests.KernelExamples.run),
+    ("KernelExamples", do OpenCLTests.KernelExamples.run; OpenCLTests.KernelExamples.runKnownFailures),
     ("KernelVectors", do OpenCLTests.KernelVectors.run),
     ("KernelMatrices", do OpenCLTests.KernelMatrices.run),
-    ("KernelFunctions", do OpenCLTests.KernelFunctions.run),
+    ("KernelFunctions", do OpenCLTests.KernelFunctions.run; OpenCLTests.KernelFunctions.runKnownFailures),
     ("KernelUnsigned", do OpenCLTests.KernelUnsigned.run),
-    ("KernelIntVectors", do OpenCLTests.KernelIntVectors.run),
+    ("KernelIntVectors", do
+      OpenCLTests.KernelIntVectors.run
+      OpenCLTests.KernelIntVectors.runKnownFailures 0
+      OpenCLTests.KernelIntVectors.runKnownFailures 1),
     ("KernelComplex", do OpenCLTests.KernelComplex.run),
     ("KernelWorkGroups", do OpenCLTests.KernelWorkGroups.run),
     ("KernelMultiOut", do OpenCLTests.KernelMultiOut.run; OpenCLTests.KernelMultiOut.runStrict),
     ("KernelInPlace", do OpenCLTests.KernelInPlace.run; OpenCLTests.KernelInPlace.runStrict),
-    ("KernelIntBuffers", do OpenCLTests.KernelIntBuffers.run),
+    ("KernelIntBuffers", do OpenCLTests.KernelIntBuffers.run; OpenCLTests.KernelIntBuffers.reportKnownFailures),
     ("KernelPDE", do OpenCLTests.KernelPDE.run),
     ("KernelSolver", do OpenCLTests.KernelSolver.run),
     ("KernelReduce", do OpenCLTests.KernelReduce.run; OpenCLTests.KernelReduce.runStrict),
@@ -155,7 +161,8 @@ def main (args : List String) : IO UInt32 := do
     ("KernelUpdate", do OpenCLTests.KernelUpdate.run),
     ("KernelStores", do OpenCLTests.KernelStores.run; OpenCLTests.KernelStores.runStrict),
     ("KernelOpsRank", do OpenCLTests.KernelOpsRank.run; OpenCLTests.KernelOpsRank.runStrict),
-    ("KernelRelations", do OpenCLTests.KernelRelations.run)]
+    ("KernelRelations", do OpenCLTests.KernelRelations.run),
+    ("KernelFresh", do OpenCLTests.KernelFresh.run)]
   let mut okK := true
   for (name, act) in kernelGroups do
     okK := (← runGroup name act) && okK

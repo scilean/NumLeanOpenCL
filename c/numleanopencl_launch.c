@@ -157,10 +157,25 @@ static numleanopencl_kernel* kernel_of_text(b_lean_obj_arg source, const char* o
 // argument: `2 * i` is the buffer `i`, `2 * i + 1` the scalar `i`; a buffer may be several arguments. A buffer
 // with `written[i]` is owned as an output of `launchRaw` (in place when exclusive, a device copy when shared, an
 // upload for a host view); the others are borrowed. Any failure is a panic that returns the buffers as they are.
+// `unchecked`: the caller states that the code of this launch has no bounds tests; such launches are counted
+// (`OpenCL.uncheckedLaunches`), nothing else depends on it.
+static _Atomic uint64_t g_unchecked_launches;
+static _Atomic uint64_t g_args_launches;  // every successful launch of `launchArgs`
+
+LEAN_EXPORT lean_obj_res numleanopencl_args_launches_get(lean_obj_arg world) {
+    (void)world;
+    return lean_io_result_mk_ok(lean_uint64_to_nat(atomic_load_explicit(&g_args_launches, memory_order_relaxed)));
+}
+
+LEAN_EXPORT lean_obj_res numleanopencl_unchecked_launches_get(lean_obj_arg world) {
+    (void)world;
+    return lean_io_result_mk_ok(lean_uint64_to_nat(atomic_load_explicit(&g_unchecked_launches, memory_order_relaxed)));
+}
+
 LEAN_EXPORT lean_obj_res numleanopencl_launch_args(b_lean_obj_arg source, b_lean_obj_arg options, b_lean_obj_arg kernel,
                                                    lean_obj_arg bufs, b_lean_obj_arg ebs, b_lean_obj_arg written,
                                                    b_lean_obj_arg scalars, b_lean_obj_arg order,
-                                                   b_lean_obj_arg global, b_lean_obj_arg local) {
+                                                   b_lean_obj_arg global, b_lean_obj_arg local, uint8_t unchecked) {
     size_t nb = lean_array_size(bufs), nsc = lean_array_size(scalars), na = lean_array_size(order);
     size_t dim = lean_array_size(global), ldim = lean_array_size(local);
     if (lean_array_size(ebs) != nb || lean_array_size(written) != nb)
@@ -229,6 +244,8 @@ LEAN_EXPORT lean_obj_res numleanopencl_launch_args(b_lean_obj_arg source, b_lean
         }
         what = lean_string_cstr(kernel);
         e = numleanopencl_launch(k, (cl_uint)na, args, (cl_uint)dim, gsz, ldim ? lsz : NULL);
+        if (e == CL_SUCCESS) atomic_fetch_add_explicit(&g_args_launches, 1, memory_order_relaxed);
+        if (e == CL_SUCCESS && unchecked) atomic_fetch_add_explicit(&g_unchecked_launches, 1, memory_order_relaxed);
     }
     for (size_t i = 0; i < done && i < nb; i++)
         if (borrowed[i]) numleanopencl_view_release(&views[i]);

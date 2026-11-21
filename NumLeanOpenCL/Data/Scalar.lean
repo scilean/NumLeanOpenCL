@@ -16,3 +16,4 @@ public import NumLeanOpenCL.Data.Scalar.Complex64
 public import NumLeanOpenCL.Data.Scalar.Complex64Functions
 public import NumLeanOpenCL.Data.Scalar.Complex64Algebra
 public import NumLeanOpenCL.Data.Scalar.Elem64
+public import NumLeanOpenCL.Data.Scalar.Rounding

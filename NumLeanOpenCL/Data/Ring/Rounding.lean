@@ -1,6 +1,7 @@
 module
 
 public import NumLeanOpenCL.Data.Ring.Instances
+public import NumLeanOpenCL.Data.Scalar.Rounding
 
 /-!
 # NumLean's rounding laws on device tensors
@@ -27,56 +28,6 @@ public section
 namespace NumLean
 
 open Tensor
-
-/-! ### `ToReal` on device scalars: the host value's -/
-
-namespace CLFloat32
-
-noncomputable instance : ToReal CLFloat32 where
-  toReal x := toReal (toHost x)
-  ofReal r := toDevice (ToReal.ofReal r)
-  toReal_ofReal hs r := by
-    have hs' : Function.Surjective (toReal : Float32 → ℝ) := fun r => by
-      obtain ⟨x, hx⟩ := hs r
-      exact ⟨toHost x, hx⟩
-    show toReal (toHost (toDevice _)) = r
-    rw [toHost_toDevice, ToReal.toReal_ofReal hs']
-  ofReal_toReal hi x := by
-    have hi' : Function.Injective (toReal : Float32 → ℝ) := fun a b h => by
-      apply toDevice_injective
-      apply hi
-      show toReal (toHost (toDevice a)) = toReal (toHost (toDevice b))
-      rw [toHost_toDevice, toHost_toDevice, h]
-    show toDevice (ToReal.ofReal (toReal (toHost x))) = x
-    rw [ToReal.ofReal_toReal hi', toDevice_toHost]
-
-theorem toReal_def (x : CLFloat32) : toReal x = toReal x.toHost := rfl
-
-end CLFloat32
-
-namespace CLFloat64
-
-noncomputable instance : ToReal CLFloat64 where
-  toReal x := toReal (toHost x)
-  ofReal r := toDevice (ToReal.ofReal r)
-  toReal_ofReal hs r := by
-    have hs' : Function.Surjective (toReal : Float64 → ℝ) := fun r => by
-      obtain ⟨x, hx⟩ := hs r
-      exact ⟨toHost x, hx⟩
-    show toReal (toHost (toDevice _)) = r
-    rw [toHost_toDevice, ToReal.toReal_ofReal hs']
-  ofReal_toReal hi x := by
-    have hi' : Function.Injective (toReal : Float64 → ℝ) := fun a b h => by
-      apply toDevice_injective
-      apply hi
-      show toReal (toHost (toDevice a)) = toReal (toHost (toDevice b))
-      rw [toHost_toDevice, toHost_toDevice, h]
-    show toDevice (ToReal.ofReal (toReal (toHost x))) = x
-    rw [ToReal.ofReal_toReal hi', toDevice_toHost]
-
-theorem toReal_def (x : CLFloat64) : toReal x = toReal x.toHost := rfl
-
-end CLFloat64
 
 /-! ### The transfer for real scalars -/
 
@@ -333,54 +284,6 @@ theorem lawfulRoundingComplexTensorRingOps {R : Type} {RCL : Type} [OpenCLType R
 end CLScalar
 
 /-! ### The instances -/
-
-namespace CLFloat32
-
-theorem unitRoundoff_eq : unitRoundoff CLFloat32 = unitRoundoff Float32 := by
-  unfold unitRoundoff
-  rw [toReal_def, toHost_machinePrec]
-
-theorem underflowBound_eq : underflowBound CLFloat32 = underflowBound Float32 := by
-  unfold underflowBound
-  rw [toReal_def, toHost_minSubnormal]
-
-end CLFloat32
-
-namespace CLFloat64
-
-theorem unitRoundoff_eq : unitRoundoff CLFloat64 = unitRoundoff Float64 := by
-  unfold unitRoundoff
-  rw [toReal_def, toHost_machinePrec]
-
-theorem underflowBound_eq : underflowBound CLFloat64 = underflowBound Float64 := by
-  unfold underflowBound
-  rw [toReal_def, toHost_minSubnormal]
-
-end CLFloat64
-
-namespace CLComplex32
-
-theorem toComplex_toHost (z : CLComplex32) : RCOps.toComplex z = RCOps.toComplex z.toHost := by
-  show (⟨toReal (re z), toReal (im z)⟩ : ℂ) = ⟨toReal z.toHost.re, toReal z.toHost.im⟩
-  rw [CLFloat32.toReal_def, CLFloat32.toReal_def, toHost_re, toHost_im]
-
-theorem isFinite_toHost (z : CLComplex32) : RCOps.IsFinite z ↔ RCOps.IsFinite z.toHost := by
-  show ROps.IsFinite (re z) ∧ ROps.IsFinite (im z) ↔ ROps.IsFinite z.toHost.re ∧ ROps.IsFinite z.toHost.im
-  rw [CLFloat32.isFinite_toHost, CLFloat32.isFinite_toHost, toHost_re, toHost_im]
-
-end CLComplex32
-
-namespace CLComplex64
-
-theorem toComplex_toHost (z : CLComplex64) : RCOps.toComplex z = RCOps.toComplex z.toHost := by
-  show (⟨toReal (re z), toReal (im z)⟩ : ℂ) = ⟨toReal z.toHost.re, toReal z.toHost.im⟩
-  rw [CLFloat64.toReal_def, CLFloat64.toReal_def, toHost_re, toHost_im]
-
-theorem isFinite_toHost (z : CLComplex64) : RCOps.IsFinite z ↔ RCOps.IsFinite z.toHost := by
-  show ROps.IsFinite (re z) ∧ ROps.IsFinite (im z) ↔ ROps.IsFinite z.toHost.re ∧ ROps.IsFinite z.toHost.im
-  rw [CLFloat64.isFinite_toHost, CLFloat64.isFinite_toHost, toHost_re, toHost_im]
-
-end CLComplex64
 
 instance : LawfulRoundingTensorRingOps (CLBuffer Float32) CLFloat32 :=
   CLScalar.lawfulRoundingTensorRingOps CLFloat32.toReal_def CLFloat32.isFinite_toHost

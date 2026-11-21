@@ -3,6 +3,7 @@ module
 public import NumLeanOpenCL.Kernel.Buffers
 public import NumLean.Kernel.Codegen.Print
 public import NumLean.Kernel.Machine.BoundLemmas
+public import NumLean.Kernel.Machine.InBoundsLemmas
 
 /-!
 # The plan of a kernel on the device, and the decision of a launch
@@ -21,12 +22,21 @@ error). It is `some w` exactly when
 * the device can launch the grid: a kernel that is handed its position along the axes of the grid
   (`LaunchSig.deviceGrid`) is launched over a grid of at most as many axes as the device launch has
   (`LaunchSig.deviceRank`);
-* `Kernel.launchWidth` gives the width `w` for the launch (`Kernel.Lemmas.launchWidth_of_deviceWidth`), which is
-  sound for the semantics on machine integers (`Kernel.Lemmas.storesW_eq_stores_of_launchWidth`).
+* `Kernel.launchWidth` gives the width `w` for the launch (the polynomial of the kernel, computed once per
+  kernel, at the numbers of the launch), or else `Kernel.launchWidthAt` does (the analysis of that one launch:
+  for the kernels whose polynomial is `none`, as small arrays of integers and the integer primitives). Either is
+  sound for the semantics on machine integers (`Kernel.Lemmas.storesW_eq_stores_of_deviceWidth`).
 
 `Kernel.deviceAllIn` is the flag `all_in` of a launch (every load and store is inside its buffer, so the code
-without bounds tests runs): `false` for every launch until NumLean's in-bounds test (`Kernel.inBounds`) is used
-here.
+without bounds tests runs: the flag of a per-element kernel, the entry `kmain_in` of a kernel with shared
+arrays, `LaunchSig.deviceEntry`): NumLean's test `Kernel.launchInBounds` with lazy guards (`lz := true`, what
+the generated code evaluates) at the sizes of the outputs in elements. Its conditions are found once per kernel
+(`DevPlan.conds`); a launch evaluates them. It is sound: `Kernel.Lemmas.guardedLoadsInBounds_of_deviceAllIn`,
+`Kernel.Lemmas.storesInBounds_of_deviceAllIn`.
+
+`DevPlan.covers` is the test of a launch into a fresh output (`Kernel.runNew`): `true` for an output that the
+kernel stores at every position `gid` (the shape of `ElemKernel.toKernel`), so that an output of exactly one
+element per work item needs no zeros before the launch.
 -/
 
 @[expose] public section
@@ -55,6 +65,31 @@ structure DevPlan where
   lsize : Nat
   /-- The number of scalars of an element of every output (`Ty.outWidth`). -/
   outWidths : Array Nat
+  /-- The conditions on the numbers of a launch under which every load and store is inside its buffer
+  (`Kernel.boundsWhen` with lazy guards); `none`: the launch keeps its bounds tests. -/
+  conds : Option (List SBound.Cond)
+  /-- The kernel of the device text without bounds tests, when the text has two (`LaunchSig.deviceNameIn`). -/
+  entryIn : Option String
+  /-- For every output: every work item stores its element of the output at its position (`Kernel.coversOut`). -/
+  covers : Array Bool
+
+/-- The statement stores to the output at the position `j` at `Expr.gid`, whatever its variables are: a store
+that is not under a condition or in a loop. -/
+def Stmt.storesGid {S : Sig} (j : Nat) : {Γ : List Ty} → Stmt S Γ → Bool
+  | _, .store b .gid _ => b.idx == j
+  | _, .seq a b => a.storesGid j || b.storesGid j
+  | _, .letMut _ rest => rest.storesGid j
+  | _, _ => false
+
+/-- **Every work item of the kernel stores its element of the output `j`**: the kernel has one work item per
+group and no shared array, and its one step stores to the output `j` at the position of the work item
+(`Expr.gid`) outside every condition and loop. This is the shape of `ElemKernel.toKernel`. A launch of such a
+kernel over `G` groups stores every scalar of an output of `G` elements (`DevPlan.fresh`). -/
+def Kernel.coversOut (k : Kernel) (j : Nat) : Bool :=
+  k.laxes.isEmpty && k.shared.isEmpty &&
+    match k.body with
+    | .step s => s.storesGid j
+    | _ => false
 
 /-- The plan of a kernel. -/
 def Kernel.devPlan (k : Kernel) : DevPlan :=
@@ -67,7 +102,20 @@ def Kernel.devPlan (k : Kernel) : DevPlan :=
     grid := sig.deviceGrid
     wg := sig.wgSize.toArray
     lsize := k.lsize
-    outWidths := (k.sig.outs.map Ty.outWidth).toArray }
+    outWidths := (k.sig.outs.map Ty.outWidth).toArray
+    conds := k.boundsWhen (lz := true)
+    entryIn := sig.deviceNameIn
+    covers := (List.range k.sig.outs.length).toArray.map k.coversOut }
+
+/-- The kernel of the device text to launch (`LaunchSig.deviceEntry`). -/
+def DevPlan.entry (p : DevPlan) (allIn : Bool) : String :=
+  if allIn then p.entryIn.getD Codegen.fnName else Codegen.fnName
+
+/-- **A fresh output needs no zeros**: the launch over `ng` groups stores every scalar of the output `j` of `m`
+scalars (the kernel stores the element of every work item, `Kernel.coversOut`, and the output has exactly one
+element per work item). -/
+def DevPlan.fresh (p : DevPlan) (ng j m : Nat) : Bool :=
+  p.covers.getD j false && m == ng * p.outWidths.getD j 1
 
 /-- The device can launch a grid of `gdims` groups of the kernel: a kernel that reads its position along the
 axes of the grid from the device is launched over at most as many axes as the device launch has. -/
@@ -79,39 +127,77 @@ def DevPlan.osizes (p : DevPlan) (ms : List Nat) : List Nat :=
     let w := p.outWidths.getD j 1
     if w ≤ 1 then m else (m + w - 1) / w
 
-/-- The decision of a launch from the plan and the numbers `ν` of the launch. -/
-def DevPlan.width (p : DevPlan) (ν : Bound.Atom → Nat) (gdims : List Nat) : Option IntW :=
-  if p.issues.isEmpty && p.gridOK gdims then p.bound.bind fun b => Bound.width b ν else none
+/-- The width of a launch from the polynomial of the plan and the numbers `ν` of the launch. -/
+def DevPlan.width (p : DevPlan) (ν : Bound.Atom → Nat) : Option IntW :=
+  p.bound.bind fun b => Bound.width b ν
 
 section
 
 variable {R Rs : Type} [ROps R] {Rt : {r : Rank} → Shape r → Type} [SmallTensorOps R Rt] [HasDefaultFlatRepr R Rs]
   [ArrayType Rs R]
 
+/-- The code generator and the device can run the launch at all (the first two conditions of the module
+documentation). -/
+def DevPlan.runs (p : DevPlan) (gdims : List Nat) : Bool := p.issues.isEmpty && p.gridOK gdims
+
 /-- **The decision of a launch on the device**: `some w` when the launch of a grid of `gdims` groups with outputs
 of `ms` scalars runs the generated code with the machine integers `w`; `none` when it runs the semantics (see
-the module documentation). -/
+the module documentation). The width is that of the polynomial of the kernel (`Kernel.launchWidth`), or else
+that of the analysis of this launch (`Kernel.launchWidthAt`). -/
 def Kernel.deviceWidth (k : Kernel) (params : Env R k.sig.params) (ins : Ins R k.sig.bufs) (gdims ms : List Nat) :
     Option IntW :=
-  k.devPlan.width
-    (k.atoms params (Ins.views k.sig.bufs ins) gdims (k.devPlan.osizes ms) (Ins.emags k.sig.bufs ins)) gdims
+  if k.devPlan.runs gdims then
+    (k.launchWidth params ins gdims (k.devPlan.osizes ms)).or
+      (k.launchWidthAt params ins gdims (k.devPlan.osizes ms))
+  else none
 
-/-- The width of a launch on the device is the width that `Kernel.launchWidth` gives for it: the generated code
-runs only with machine integers that are sound for the launch. -/
+/-- The width of a launch on the device is the width that `Kernel.launchWidth` or `Kernel.launchWidthAt` gives
+for it. -/
 theorem Kernel.Lemmas.launchWidth_of_deviceWidth (k : Kernel) (params : Env R k.sig.params)
     (ins : Ins R k.sig.bufs) (gdims ms : List Nat) (w : IntW) (h : k.deviceWidth params ins gdims ms = some w) :
-    k.launchWidth params ins gdims (k.devPlan.osizes ms) = some w := by
-  unfold Kernel.deviceWidth DevPlan.width at h
+    k.launchWidth params ins gdims (k.devPlan.osizes ms) = some w ∨
+      k.launchWidthAt params ins gdims (k.devPlan.osizes ms) = some w := by
+  unfold Kernel.deviceWidth at h
   split at h
-  · exact h
+  · cases hl : k.launchWidth params ins gdims (k.devPlan.osizes ms) with
+    | none => rw [hl] at h; exact Or.inr (by simpa using h)
+    | some w' => rw [hl] at h; exact Or.inl (by simpa using h)
   · exact absurd h (by simp)
 
+/-- **The generated code runs only with machine integers that are sound for the launch**: with the width of
+`Kernel.deviceWidth` the stores of the launch on machine integers are the stores of the semantics. -/
+theorem Kernel.Lemmas.storesW_eq_stores_of_deviceWidth (k : Kernel) (params : Env R k.sig.params)
+    (ins : Ins R k.sig.bufs) (gdims ms : List Nat) (w : IntW) (h : k.deviceWidth params ins gdims ms = some w) :
+    k.storesW w.wrap params (Ins.views k.sig.bufs ins) gdims = k.stores params (Ins.views k.sig.bufs ins) gdims := by
+  rcases Kernel.Lemmas.launchWidth_of_deviceWidth k params ins gdims ms w h with h | h
+  · exact Kernel.Lemmas.storesW_eq_stores_of_launchWidth k params ins gdims _ w h
+  · exact Kernel.Lemmas.storesW_eq_stores_of_launchWidthAt k params ins gdims _ w h
+
 /-- **The flag `all_in` of a launch**: every load and every store of the launch is inside its buffer, so the
-generated code without bounds tests may run. `false` for every launch: NumLean's test (`Kernel.inBounds`,
-`Machine/InBounds.lean`) is not used yet. This is the one place to switch it on. -/
-def Kernel.deviceAllIn (k : Kernel) (_params : Env R k.sig.params) (_ins : Ins R k.sig.bufs)
-    (_gdims _ms : List Nat) : Bool :=
-  false
+generated code without bounds tests may run: NumLean's test `Kernel.launchInBounds` with lazy guards, for
+outputs of `ms` scalars (`DevPlan.osizes`: their numbers of elements). -/
+def Kernel.deviceAllIn (k : Kernel) (params : Env R k.sig.params) (ins : Ins R k.sig.bufs)
+    (gdims ms : List Nat) : Bool :=
+  k.launchInBounds params ins gdims (k.devPlan.osizes ms) (lz := true)
+
+/-- The flag is sound for the loads: when it is set, every load that code with lazy guards evaluates in the
+launch is inside its buffer. -/
+theorem Kernel.Lemmas.guardedLoadsInBounds_of_deviceAllIn (k : Kernel) (params : Env R k.sig.params)
+    (ins : Ins R k.sig.bufs) (gdims ms : List Nat) (h : k.deviceAllIn params ins gdims ms = true)
+    (g : Nat) (hg : g < axesSize gdims) :
+    k.body.GuardedLoadsInBounds k.lsize gdims params (Ins.views k.sig.bufs ins) g () k.initState :=
+  Kernel.Lemmas.guardedLoadsInBounds_of_launchInBounds k params ins gdims _ h g hg
+
+/-- The flag is sound for the stores: when it is set, every store of the launch is inside the buffer it goes
+to. -/
+theorem Kernel.Lemmas.storesInBounds_of_deviceAllIn (k : Kernel) (params : Env R k.sig.params)
+    (ins : Ins R k.sig.bufs) (gdims ms : List Nat) (h : k.deviceAllIn params ins gdims ms = true)
+    (g : Nat) (hg : g < axesSize gdims) :
+    k.body.StoresInBounds k.ssize (k.devPlan.osizes ms) k.lsize gdims params (Ins.views k.sig.bufs ins) g ()
+        k.initState ∧
+      ∀ w ∈ k.evalGroup params (Ins.views k.sig.bufs ins) gdims g,
+        0 ≤ w.idx ∧ w.idx < ((k.devPlan.osizes ms).getD w.target.idx 0 : Nat) :=
+  Kernel.Lemmas.storesInBounds_of_launchInBounds k params ins gdims _ true h g hg
 
 end
 
@@ -154,8 +240,7 @@ def slowMessage (p : DevPlan) (gdims : List Nat) : String :=
     if !p.issues.isEmpty then s!"the generated code cannot compute this kernel ({"; ".intercalate p.issues})"
     else if !p.gridOK gdims then
       s!"the launch has {gdims.length} axes and the kernel reads its position on {p.rank}"
-    else if p.bound.isNone then "an integer of the kernel has no bound"
-    else "an integer of this launch does not fit 64 bits"
+    else "an integer of this launch has no bound that fits 64 bits"
   s!"NumLeanOpenCL: {why}: running the semantics on the device tensors, which is slow"
 
 end NumLean.KernelLang
