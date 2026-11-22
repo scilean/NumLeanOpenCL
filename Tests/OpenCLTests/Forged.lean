@@ -15,6 +15,10 @@ which the device once computed something its theorems do not describe, now expec
 * **`device/exp`, `CLFloat32/exp`, …**: the elementary functions of a device scalar are the device's (`devFn`):
   on a host operand and on a pending one they give the same bits, and a launch of a kernel that calls them gives
   the bits of its semantics on device scalars.
+* **`device/device-fn/literals`**: an elementary function of literals (`exp(0.7)`, …), which NVIDIA's OpenCL
+  compiler folded when it built the kernel with other bits than the device computes at run time (20 of 48 values
+  at `Float32`, 1 ulp): the printer passes such an argument through `k_opq` (a `volatile` local), and the launch
+  gives the bits of its semantics (`devFn`).
 * **`device/runtime-cannot-start`**: a program whose runtime cannot start stops (exit code not `0`) instead of
   computing on with default values: the test runs this program again with a device selector that matches no
   device (the group `ForgedChild`) and reads its exit code and its output.
@@ -36,6 +40,26 @@ def gather : ElemKernel .real := kernel% [idx : int, x] =>
 /-- `out[i] = exp(x[i]) + sin(x[i]) * cos(x[i]) + log(x[i] * x[i] + 1)`. -/
 def elementary : ElemKernel .real := kernel% [x] =>
   return exp(x[gid]) + sin(x[gid]) * cos(x[gid]) + log(x[gid] * x[gid] + 1)
+
+/-- Elementary functions of literals (NumLeanNativeFalse `device/device-fn/literals`): NVIDIA's OpenCL compiler
+folded such calls when it built the kernel, with other bits than the device computes at run time; the printer
+puts the argument of an elementary function that reads no memory behind `k_opq` (`C.Helper.opaque`). -/
+def litFns : ElemKernel .real := kernel% [x] =>
+  let k := gid % 12
+  let mut r : real := x[gid]
+  if k == 0 then r := exp(0.7)
+  if k == 1 then r := exp(-87.3)
+  if k == 2 then r := log(3.3)
+  if k == 3 then r := log(1.0000001)
+  if k == 4 then r := sin(10.1)
+  if k == 5 then r := sin(100000.0)
+  if k == 6 then r := cos(1.5707963)
+  if k == 7 then r := cos(33.3)
+  if k == 8 then r := tanh(0.55)
+  if k == 9 then r := tanh(-9.2)
+  if k == 10 then r := exp(10.5) * log(7.7)
+  if k == 11 then r := sin(0.3) + cos(0.3)
+  return r
 
 /-- A primitive made by a user whose meaning is `1`. -/
 def fakeOne : Prim [] .real where
@@ -114,6 +138,22 @@ def runElementary : IO Unit := do
   let bad := (List.range n).filter fun i => dev[i]!.toBits != sem[i]!.toBits
   check bad.isEmpty s!"a kernel with exp, sin, cos, log: {bad.length} of {n} values differ from its semantics on the device scalars"
   IO.println "Forged: a kernel with exp, sin, cos, log gives the bits of its semantics on the device scalars"
+  -- elementary functions of literals: the device compiler must not fold them
+  let m := 48
+  let z32 : Tensor (CL Float32) (Fin m) := Tensor.ofHost (Tensor.ofFn fun (_ : Fin m) => (0 : Float32))
+  let ins32 : Ins (CL Float32) [.real] := (AnyBuf.ofTensor z32, ())
+  let dev32 := (Tensor.toHost (devRun litFns.toKernel () ins32 [m] z32) : Tensor Float32 (Fin m)).data.toArray
+  let sem32 := (Tensor.toHost (litFns.toKernel.evalTensor () ins32 [m] z32) : Tensor Float32 (Fin m)).data.toArray
+  let bad32 := (List.range m).filter fun i => dev32[i]!.toBits != sem32[i]!.toBits
+  check bad32.isEmpty s!"elementary functions of literals, Float32: {bad32.length} of {m} values differ from devFn"
+  if ((← OpenCL.deviceInfo).splitOn "fp64 (double precision): yes").length > 1 then
+    let z64 : Tensor (CL Float64) (Fin m) := Tensor.ofHost (Tensor.ofFn fun (_ : Fin m) => (0 : Float64))
+    let ins64 : Ins (CL Float64) [.real] := (AnyBuf.ofTensor z64, ())
+    let dev64 := (Tensor.toHost (devRun litFns.toKernel () ins64 [m] z64) : Tensor Float64 (Fin m)).data.toArray
+    let sem64 := (Tensor.toHost (litFns.toKernel.evalTensor () ins64 [m] z64) : Tensor Float64 (Fin m)).data.toArray
+    let bad64 := (List.range m).filter fun i => dev64[i]!.toBits != sem64[i]!.toBits
+    check bad64.isEmpty s!"elementary functions of literals, Float64: {bad64.length} of {m} values differ from devFn"
+  IO.println "Forged: elementary functions of literals in a kernel give the bits of devFn (not folded by the device compiler)"
 
 /-- The child: a copy on a runtime that cannot start. It must not print its result. -/
 def child : IO Unit := do

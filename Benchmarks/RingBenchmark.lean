@@ -207,8 +207,9 @@ def bench (S : Scalar K) (side : String) (T : TensorRingOps (CLBuffer K) KCL) (q
 end
 
 /-- `--gemm-tiles`: the product of row-major `m x m` matrices by one launch of each tile of `Ops.gemmNew`
-(`Ops.gemmRunD`, the aligned loads when `m` is a multiple of `4`), to choose the tile by the size
-(`Ops.gemmTileD`; rows `RESULT <scalar> gemm<tile> <m> gen …`). -/
+(`Ops.gemmRunD`, the aligned loads when `m` is a multiple of `4`), with the exact loads where the launch allows
+them and without, to choose the tile by the size (`Ops.gemmTileD`; rows
+`RESULT <scalar> gemm<size>[x] <m> gen …`, `x`: the exact loads). -/
 def gemmTiles {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL] [CLScalar K (CL K)]
     [HasDefaultFlatRepr K (Buffer K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)]
     {Rt : {r : Rank} → Shape r → Type} [SmallTensorOps (CL K) Rt] [KernelOps (CL K)] (S : Scalar K) (one : CL K) (quick : Bool) (sizes : List Nat) : IO Unit := do
@@ -216,17 +217,19 @@ def gemmTiles {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenC
     let A : (CL K)^[m * m] := Tensor.ofHost (Tensor.ofFn fun i => S.make (value i.val * 0.01) 0 : K^[m * m])
     let B : (CL K)^[m * m] := Tensor.ofHost (Tensor.ofFn fun i => S.make (value (i.val + 11) * 0.01) 0 : K^[m * m])
     for t in [Ops.GemmTileD.t128, .t64, .t32, .t16] do
+     for ex in [true, false] do
       let Cr ← IO.mkRef (A : (CL K)^[m * m])
       let run (A B : (CL K)^[m * m]) : (CL K)^[m * m] :=
-        if h : m % 4 = 0 then Ops.gemmRunD t true m m m 1 (fun _ => ⟨h, h⟩) one (AnyBuf.ofTensor A) (AnyBuf.ofTensor B) _
+        if h : m % 4 = 0 then Ops.gemmRunD t true m m m 1 (fun _ => ⟨h, h⟩) one (AnyBuf.ofTensor A) (AnyBuf.ofTensor B) _ ex
         else Ops.gemmRunD t false m m m 1 (fun h => absurd h Bool.false_ne_true) one (AnyBuf.ofTensor A)
-          (AnyBuf.ofTensor B) _
+          (AnyBuf.ofTensor B) _ ex
       if ← wanted "gemm" m then
         let tm ← timeIt quick (do Cr.set (← inside (fun B => run A B) B))
           (do
             let c ← Cr.get
             return if h : m * m / 2 < m * m then S.toFloat (OpenCLType.toHost c[(⟨m * m / 2, h⟩ : Fin (m * m))]) else 0)
-        IO.println s!"RESULT {S.name} gemm{t.size} {m} gen {tm.wall} {tm.device} {tm.check}"
+        IO.println s!"RESULT {S.name} gemm{t.size}{if ex then "x" else ""} {m} gen {tm.wall} {tm.device} {tm.check}"
+
 
 def f32 : Scalar Float32 := ⟨"Float32", fun x _ => x.toFloat32, fun x => x.toFloat⟩
 def f64 : Scalar Float64 := ⟨"Float64", fun x _ => x, fun x => x⟩
@@ -350,6 +353,7 @@ def main (args : List String) : IO UInt32 := do
     pr "gemmRegB64" Ops.gemmRegB64
     pr "gemmRegB32" Ops.gemmRegB32
     pr "gemmRegB16" Ops.gemmRegB16
+    pr "gemmRegB128x" Ops.gemmRegB128x
     return 0
   if args.contains "--micro" then
     micro
