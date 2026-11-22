@@ -8,3 +8,4 @@ public import NumLeanOpenCL.Kernel.Ring
 public import NumLeanOpenCL.Kernel.Complex
 public import NumLeanOpenCL.Kernel.RingInstance
 public import NumLeanOpenCL.Kernel.Scatter
+public import NumLeanOpenCL.Kernel.Copy

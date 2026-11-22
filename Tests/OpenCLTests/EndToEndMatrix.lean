@@ -220,8 +220,8 @@ def matrices : IO Unit := do
 
 /-! ### `gather` and `scatterAdd` -/
 
-/-- `Tensor.gather` of a vector of 13 elements through a `LookupMap` of `m` entries (a table of `m * 8` bytes is
-uploaded per call). -/
+/-- `Tensor.gather` of a vector of 13 elements through a `LookupMap` of `m` entries (a table of `m * 4` bytes, in
+32-bit words, is uploaded per call). -/
 def gatherCase (m : Nat) : IO Unit := do
   let n := 13
   let xH := hostVec n 0
@@ -230,7 +230,7 @@ def gatherCase (m : Nat) : IO Unit := do
   let ref := (Tensor.gather xH map).data.toArray
   let label := s!"gather m={m}"
   let got ← runTensor label (up xH) (fun (x : Vec n) => Tensor.gather x map)
-    (if m == 0 then {} else cnt 1 2 (8 * m))
+    (if m == 0 then {} else cnt 1 2 (4 * m))
   exactEq label got ref
 
 /-- `Tensor.scatterAdd` of `n` sources through the layouts, into a destination of `m` elements. -/

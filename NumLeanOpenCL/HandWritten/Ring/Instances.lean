@@ -4,7 +4,7 @@ public import NumLeanOpenCL.HandWritten.Ring.Elementwise
 public import NumLeanOpenCL.HandWritten.Ring.Reduce
 public import NumLeanOpenCL.HandWritten.Ring.Gemv
 public import NumLeanOpenCL.HandWritten.Ring.Gemm
-public import NumLeanOpenCL.Data.Tensor.TensorType
+public import NumLeanOpenCL.Data.Tensor.ArrayType
 public import NumLean.Interface.TensorAlgebra
 public import NumLean.Interface.TensorAlgebraLemmas
 

@@ -121,6 +121,12 @@ lean_exe kernelBenchmark where
   root := `Benchmarks.KernelBenchmark
   moreLinkLibs := #[libNumLeanOpenCLNative]
 
+/-- The benchmark of the device `TensorType`, the kernels of NumLean's language against the hand-written ones
+(`Benchmarks/CopyBenchmark.lean`): `lake exe copyBenchmark [--quick]`. -/
+lean_exe copyBenchmark where
+  root := `Benchmarks.CopyBenchmark
+  moreLinkLibs := #[libNumLeanOpenCLNative]
+
 /-- The benchmark of the tensor algebra on the device (`Benchmarks/RingBenchmark.lean`): `lake exe ringBenchmark
 [--quick] [--only <scalar>] [--sides <names>]`. -/
 lean_exe ringBenchmark where

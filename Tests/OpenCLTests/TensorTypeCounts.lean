@@ -20,7 +20,7 @@ assertion); bytes go up only for `gather` tables.
 | `InjectiveView.set` (exclusive destination) | 1 (`copySlice`) | 0 | 0 |
 | `InjectiveView.set` (shared destination) | 1 | 1 (device copy) | 0 |
 | `InjectiveView.fill` (a scalar) | 2 (`replicate`, `copySlice`) | 1 (the replicated source) | 0 |
-| `Tensor.gather` (flat and nested) | 1 (`copyGather`) | 2 (result, table) | `m * 8` |
+| `Tensor.gather` (flat and nested) | 1 (`copyGather`) | 2 (result, table) | `m * 4` (32-bit entries) |
 | `View.extract` of a contiguous layout | 2 (`replicate`, `copyRange`) | 2 (first element, result) | 0 |
 | `View.extract` of `k` elements, otherwise | 0 | `1 + k` | 0 |
 
@@ -177,7 +177,7 @@ def gatherCase {X XCL : Type} {nX : Nat} {m n : Nat} [OpenCLType X XCL] [HasDefa
   let dx : Tensor XCL (Fin n) ← inside Tensor.ofHost hx
   let (r, d) ← OpenCL.withCounters (inside (fun (x : Tensor XCL (Fin n)) => Tensor.gather x map) dx)
   expect s!"{label}: gather" d
-    (if m * nX == 0 then {} else { kernelLaunches := 1, allocations := 2, bytesUp := m * 8 })
+    (if m * nX == 0 then {} else { kernelLaunches := 1, allocations := 2, bytesUp := m * 4 })
   check (sameElems r.data.toBuffer expected.data) s!"{label}: gather differs from the host"
 
 def gathers : IO Unit := do

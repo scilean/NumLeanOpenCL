@@ -1667,6 +1667,9 @@ body `ofBuffer (Buffer.ofArray (Vector.copyGather ⟨src.toBuffer.toArray, _⟩ 
 
 #### (d) `instance instTensorTypeCLBuffer : TensorType (CLBuffer K)` (2026-10-23)
 
+*Superseded (2026-11-22, branch `copies`): the instances of the device scalars are kernels of NumLean's language
+(`Kernel/Copy.lean`); this one is the reference `handWrittenTensorType` in `HandWritten/TensorType.lean`.*
+
 `NumLeanOpenCL/Data/Tensor/TensorType.lean` (imported by `Data/Tensor.lean`, covered by the `tensorTarget`
 audit), no externs of its own. Binders `{K n} [ByteRepr K n] [NeZero n] {KCL} [OpenCLType K KCL] [CLScalar K
 KCL] [HasDefaultFlatRepr KCL (CLBuffer K)]`; the instance is `TensorType (CLBuffer K) (K := KCL)`.

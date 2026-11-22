@@ -1,22 +1,19 @@
 module
 
-public import NumLeanOpenCL.Data.Tensor.ArrayType
+public import NumLeanOpenCL.Data.Tensor.OfBuffer
 public import NumLeanOpenCL.Data.CLBuffer.Layout
 public import NumLeanOpenCL.Data.CLBuffer.Gather
 public import NumLean.Interface.Host.Internal.TensorType
 public import NumLean.Tensor.Notation
 
 /-!
-# `TensorType (CLBuffer K)`: data movement on device tensors
+# The hand-written `TensorType (CLBuffer K)`: a reference for the benchmarks
 
-`instTensorTypeCLBuffer : TensorType (CLBuffer K)` makes `copySlice`, `copySliceSelf`,
-`swapSliceSelf` and `copyGather` on `(CL K)^[I]` run as the OpenCL kernels of Phase 4
-(`CLBuffer.copySlice`, `copySliceSelf`, `swapSliceSelf`, `copyGather`; `opencl/layout.cl`).
-
-NumLean's generic `instTensorType : TensorType Ks` for every `ArrayType Ks K` already resolves on
-`CLBuffer K` (Phase 3). It runs through `ArrayType.uget`/`uset`, i.e. one device-side copy per
-element. This instance is declared later at the same (default) priority, so it is tried first; the
-test `OpenCLTests.TensorTypeInstance` checks that it is the one selected.
+`handWrittenTensorType : TensorType (CLBuffer K)` runs `copySlice`, `copySliceSelf`, `swapSliceSelf` and
+`copyGather` on `(CL K)^[I]` as the hand-written OpenCL kernels of Phase 4 (`CLBuffer.copySlice`, `copySliceSelf`,
+`swapSliceSelf`, `copyGather`; `opencl/layout.cl`). It is **not an instance**: the instances of the device scalars
+are kernels of NumLean's language (`Kernel/Copy.lean`); this one is kept to measure them against
+(`attribute [local instance] NumLean.handWrittenTensorType`).
 
 The logical body of each wrapper below is NumLean's generic definition at `Ks := CLBuffer K`
 (`ArrayType.copySlice`, …), so the laws are NumLean's (`Tensor.toVector_ofVector`,
@@ -36,14 +33,6 @@ open Tensor
 
 variable {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] {KCL : Type} [OpenCLType K KCL]
   [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)]
-
-/-- The size of the storage of a tensor of `N` scalars. -/
-theorem size_data_eq {N : Nat} (x : (CL K)^[N]) : x.data.size = N := by
-  simpa [arraySize_eq] using x.size_data
-
-/-- The tensor of `N` scalars stored in `xs`, given the size of `xs`. -/
-def tensorOfBuffer {N : Nat} (xs : CLBuffer K) (h : xs.size = N) : (CL K)^[N] :=
-  ⟨xs, by simpa [arraySize_eq] using h⟩
 
 /-- Run-time body of `copySlice`: `CLBuffer.copySlice` on the storages. -/
 def copySliceImpl {m n' : Nat} {r : Rank} {shape : Shape r} (src : (CL K)^[n'])
@@ -105,10 +94,10 @@ def copyGather {m n' width : Nat} (src : (CL K)^[n' * width])
 
 end CLScalar
 
-/-- The data-moving tensor operations on device tensors run as kernels. Declared after NumLean's
-generic `instTensorType` at the same priority, so it is the one found for `CLBuffer K`. The laws
-are NumLean's: the logical bodies are the generic definitions. -/
-instance instTensorTypeCLBuffer {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] {KCL : Type}
+/-- The data-moving tensor operations on device tensors run as the hand-written kernels of `opencl/layout.cl`. Not
+an instance (see the module documentation). The laws are NumLean's: the logical bodies are the generic
+definitions. -/
+@[reducible] def handWrittenTensorType {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] {KCL : Type}
     [OpenCLType K KCL] [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] :
     TensorType (CLBuffer K) (K := CL K) where
   copyGather := CLScalar.copyGather
