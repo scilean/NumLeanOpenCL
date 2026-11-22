@@ -15,7 +15,7 @@ import NumLeanOpenCL
 * `gen`: the generated kernels, the instances of the library: `deviceRingOps32/64` (`tensorRingOpsOfKernels`) for
   the real scalars, `deviceCxLanes32/64` (`Cx.tensorRingOpsLanes`) for the complex ones;
 * `built` (only with `--sides built`, `Float32`, the vector rows): `gen` with `tensorAxpy` launched by the
-  kernel object built once (`axpyN.built`), to measure what the kernel object built per launch costs.
+  kernel object built once (`updN.built .axpy`), to measure what the kernel object built per launch costs.
 
 `--micro` prints the host time of the parts of one generated launch of `Ops.axpy` (the normalised axes and the
 parameters, the plan, the decisions, the source and the arguments).
@@ -255,14 +255,15 @@ variable {q : Rank} {shape : Shape q}
 variable {R Rs : Type} [ROps R] {Rt : {r : Rank} → Shape r → Type} [SmallTensorOps R Rt] [HasDefaultFlatRepr R Rs]
   [ArrayType Rs R] [KernelOps R]
 
-/-- `Ops.axpy` with the kernel object built once (`axpyN.built`): the same launch by definition. -/
+/-- `Ops.axpy` with the kernel object built once (`updN.built .axpy`): the same launch by definition. -/
 def axpyRW {n m : Nat} (a : R) (xs : R^[n]) (xmap : Layout shape h(n)) (ys : R^[m]) (ymap : Layout shape h(m))
     (hymap : ymap.Injective) : R^[m] :=
-  (axpyN (axpyGrid xmap ymap).dims.length).runInPlaceWith (axpyN.built (axpyGrid xmap ymap).dims.length) rfl
+  (updN .axpy (axpyGrid xmap ymap).dims.length).runInPlaceWith
+    (updN.built .axpy (axpyGrid xmap ymap).dims.length) rfl
     (a, Env.ints (axpyInts xmap ymap) _)
     (AnyBuf.ofTensor ys, (AnyBuf.ofTensor xs, ())) (axpyGrid xmap ymap) .here
-    (Update.Lemmas.axpyN_independent _ a _ _ _ _ m (Lemmas.axpy_posY_inj xmap ymap hymap))
-    (Update.Lemmas.axpyN_inPlace _ a _ _ _ _ m)
+    (Update.Lemmas.updN_independent .axpy _ a _ _ _ _ m (Lemmas.axpy_posY_inj xmap ymap hymap))
+    (Update.Lemmas.updN_inPlace .axpy _ a _ _ _ _ m)
 
 /-- `tensorRingOpsOfKernels` with `tensorAxpy` launched by the kernel object built once. -/
 @[instance_reducible] def built : TensorRingOps Rs R :=
@@ -291,17 +292,17 @@ unsafe def microImpl : IO Unit := do
   time "grid+ints" fun i => do
     let m ← blackBox xmap
     let g := axpyGrid m m
-    let e : Env CLFloat32 (axpyN g.dims.length).sig.params := (a, Env.ints (axpyInts m m) _)
+    let e : Env CLFloat32 (updN .axpy g.dims.length).sig.params := (a, Env.ints (axpyInts m m) _)
     let _ ← blackBox e.1
     return g.dims.length + i % 2 + (Env.toArgs (K := Float32) IntW.i32 _ e).length
   let g := axpyGrid xmap xmap
   let r := g.dims.length
-  let k := axpyN.built r
+  let k := updN.built .axpy r
   let params : Env CLFloat32 k.sig.params := (a, Env.ints (axpyInts xmap xmap) _)
   let ins : Ins CLFloat32 k.sig.bufs := (AnyBuf.ofTensor y, (AnyBuf.ofTensor x, ()))
   time "planOf" fun i => do
     let j ← blackBox i
-    let p := planOf (if j < N + 5 then k else axpyN.built 3)
+    let p := planOf (if j < N + 5 then k else updN.built .axpy 3)
     return p.rank
   let p := planOf k
   time "deviceWidthOf" fun _ => do
@@ -344,7 +345,7 @@ def main (args : List String) : IO UInt32 := do
     let pr (name : String) (k : Kernel) : IO Unit := do
       IO.println s!"===== {name} (Float32, 32-bit integers) ====="
       IO.println (k.devPlan.text .f32 .i32 []).1
-    pr "axpyN 1" (axpyN.build 1).toKernel
+    pr "updN .axpy 1" (updN.built .axpy 1)
     pr "gemmRegB128" Ops.gemmRegB128
     pr "gemmRegB64" Ops.gemmRegB64
     pr "gemmRegB32" Ops.gemmRegB32

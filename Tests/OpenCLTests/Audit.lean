@@ -190,7 +190,7 @@ def kernelTarget : Target :=
 
 run_cmd audit kernelTarget
 
-/-- The driver of the kernel language (`NumLeanOpenCL/Kernel/`): the logical definitions (`runCL`, …, the device
+/-- The driver of the kernel language (`NumLeanOpenCL/Kernel/`): the logical definitions (`launchCL`, `launchNewCL`, the device
 buffers of integers, `Kernel.deviceWidth`) and the instances `KernelOps (CL K)` depend on the three standard
 axioms only and do not use the model; the `unsafe` definitions are the `@[implemented_by]` bodies and their
 helpers, and may forget the element type of a buffer (`trustedUnsafe`). -/

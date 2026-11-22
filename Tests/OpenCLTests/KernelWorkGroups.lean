@@ -96,7 +96,7 @@ theorem demoN_outKeys (x : BufView R .real) (groups g : Nat) :
 /-- **The launch of `demoN` is independent**, for every input, number of groups and output size. -/
 theorem demoN_independent (x : BufView R .real) (groups m : Nat) :
     demoN.Independent (R := R) () (x, ()) [groups] m := by
-  refine ⟨fun g _ => raceFree_of_allSteps _ _ _ _ _ _ (demoN_stepsSafe x groups g) () _, ?_⟩
+  refine Kernel.Lemmas.independent_of (fun g _ => raceFree_of_allSteps _ _ _ _ _ _ (demoN_stepsSafe x groups g) () _) ?_
   unfold Kernel.outStores Kernel.stores
   rw [List.flatMap_assoc]
   refine Stores.Lemmas.independent_flatMap _ _ List.nodup_range (fun g _ => ?_) (fun i _ j _ a ha b hb _ hab => ?_)

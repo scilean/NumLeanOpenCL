@@ -5,20 +5,20 @@ import OpenCLTests.KernelUtil
 
 The device half of NumLean's `Tests/Kernel/Ops/UpdateRank.lean`, `GerRank.lean` and `OpsRank.lean` (the old
 `Scatter/UpdateRank.lean`, `GerRank.lean`, `OpsRank.lean`, `ScatterRank.lean`). The operations are the library's
-(`NumLean/Kernel/Ops/Axpy.lean`, `Update.lean`, `Ger.lean`, `Scatter.lean`), over the library kernels `axpyN`,
-`scatterOpK`, `mulK`, `gerK`, `scatterK`, `scatterAddK`, `gatherK` (`NumLean/Kernel/Lib/`); nothing but the
-theorem `halves_disjoint` is copied.
+(`NumLean/Kernel/Ops/Axpy.lean`, `Update.lean`, `Ger.lean`, `Scatter.lean`), over the library kernels `updN`
+(`.axpy`, `.mul`, `.set`, `.xpby`), `scalN`, `gerN`, `gatherN` (`NumLean/Kernel/Lib/`); nothing but the theorem
+`halves_disjoint` is copied.
 
 For shapes of ranks 1 to 5 and the row-major, the column-major and (rank 1) strided layouts, at `Float32` and
 `Float64`:
 
 * **the instance**: `Ops.axpy`, `scal`, `mul`, `axpySelf`, `gerGathered`, `gerByEntry`, `scatterR`, `scatterAddR`,
-  `scatterOp` (`axpy`, `mul`, `scal`) at the host scalar on host tensors and at the device scalar on device tensors,
-  **bit for bit**, on rounded data;
+  `scatterOp` (`axpy`, `mul`, `set`, `xpby`) at the host scalar on host tensors and at the device scalar on device
+  tensors, **bit for bit**, on rounded data;
 * on data on which the arithmetic is exact (small integers), the device also against NumLean's `tensorAxpy`,
   `tensorScal`, `tensorMul`, `tensorAxpySelf`, `tensorGer` on the host, bit for bit (what the old tests compared);
-* **the launches**: the kernels of `axpy`, `mul`, `scatterOp`, `scatterR`, `scatterAddR` and `gerGathered` with the
-  parameters and the normalised grid the operations give them, as one launch against the interpreter
+* **the launches**: the kernels of `axpy`, `mul`, `scal`, `scatterOp`, `scatterR`, `scatterAddR` and `gerGathered`
+  with the parameters and the normalised grid the operations give them, as one launch against the interpreter
   (`checkLaunch`, and `checkInPlace` for the updates: no allocation), each asserted to be generated code with
   32-bit integers;
 * the counters of the operations in place on an exclusively held destination: 1 launch, 0 allocations, 0 bytes
@@ -116,26 +116,30 @@ def testLayouts {q : Rank} {shape : Shape q} {N : Nat} (xmap ymap : Layout shape
   same s!"scatterAddR {name}" (scatterAddR a pr yr ymap hy) (scatterAddR ad (up pr) (up yr) ymap hy)
   same s!"scatterOpt none {name}" (scatterOpt none pr yr ymap hy) (scatterOpt none (up pr) (up yr) ymap hy)
   same s!"scatterOpt some {name}" (scatterOpt (some a) pr yr ymap hy) (scatterOpt (some ad) (up pr) (up yr) ymap hy)
-  for op in [Update.Op.axpy, .mul, .scal] do
+  for op in [Update.Op.axpy, .mul, .set, .xpby] do
     same s!"scatterOp {repr op} {name}" (scatterOp op a pr yr ymap hy) (scatterOp op ad (up pr) (up yr) ymap hy)
   IO.println s!"Kernel: {name} {TestReal.name K}: axpy, scal, mul, scatterR, scatterAddR, scatterOpt, scatterOp \
-    (axpy, mul, scal) through the instance: device = host, bit for bit; on exact data = NumLean's tensorAxpy, \
+    (axpy, mul, set, xpby) through the instance: device = host, bit for bit; on exact data = NumLean's tensorAxpy, \
     tensorScal, tensorMul"
   -- the kernels of these operations as one launch, with the parameters and the grid the operations give them
   let r2 := (axpyGrid xmap ymap).dims.length
-  checkLaunch s!"axpyN {r2} {name}" (axpyN r2).toKernel (a, Env.ints (axpyInts xmap ymap) _)
+  checkLaunch s!"updN .axpy {r2} {name}" (updN .axpy r2).toKernel (a, Env.ints (axpyInts xmap ymap) _)
     (AnyBuf.ofTensor yr, (AnyBuf.ofTensor xr, ())) (axpyGrid xmap ymap).dims (rnd K N 4) w32
-  checkInPlace s!"axpyN {r2} {name}" (axpyN r2).toKernel (a, Env.ints (axpyInts xmap ymap) _)
+  checkInPlace s!"updN .axpy {r2} {name}" (updN .axpy r2).toKernel (a, Env.ints (axpyInts xmap ymap) _)
     (AnyBuf.ofTensor yr, (AnyBuf.ofTensor xr, ())) (axpyGrid xmap ymap).dims .here w32
-  checkInPlace s!"mulK {r2} {name}" (mulK r2).toKernel (a, Env.ints (axpyInts xmap ymap) _)
+  checkInPlace s!"updN .mul {r2} {name}" (updN .mul r2).toKernel (a, Env.ints (axpyInts xmap ymap) _)
     (AnyBuf.ofTensor yr, (AnyBuf.ofTensor xr, ())) (axpyGrid xmap ymap).dims .here w32
   let r1 := (Layout.grid1 ymap).dims.length
-  for op in [Update.Op.axpy, .mul, .scal] do
-    checkInPlace s!"scatterOpK {repr op} {r1} {name}" (scatterOpK op r1).toKernel (a, Env.ints (Layout.ints0 ymap) _)
-      (AnyBuf.ofTensor yr, (AnyBuf.ofTensor pr, ())) (Layout.grid1 ymap).dims .here w32
-  checkLaunch s!"scatterK {r1} {name}" (scatterK r1).toKernel (Env.ints (Layout.ints0 ymap) _)
-    (AnyBuf.ofTensor pr, ()) (Layout.grid1 ymap).dims yr w32
-  checkInPlace s!"scatterAddK {r1} {name}" (scatterAddK r1).toKernel (a, Env.ints (Layout.ints0 ymap) _)
+  for op in [Update.Op.axpy, .mul] do
+    checkInPlace s!"updN {repr op} {r1} rowMajor {name}" (updN op r1 true).toKernel
+      (a, Env.ints (Layout.ints0 ymap) _) (AnyBuf.ofTensor yr, (AnyBuf.ofTensor pr, ())) (Layout.grid1 ymap).dims .here
+      w32
+  checkInPlace s!"scalN {r1} {name}" (scalN r1).toKernel (a, Env.ints (Layout.ints0 ymap) _)
+    (AnyBuf.ofTensor yr, ()) (Layout.grid1 ymap).dims .here w32
+  -- `updN .set` does not read its real parameter
+  checkLaunch s!"updN .set {r1} rowMajor {name}" (updN .set r1 true).toKernel (a, Env.ints (Layout.ints0 ymap) _)
+    (AnyBuf.ofTensor yr, (AnyBuf.ofTensor pr, ())) (Layout.grid1 ymap).dims yr w32
+  checkInPlace s!"updN .xpby {r1} rowMajor {name}" (updN .xpby r1 true).toKernel (a, Env.ints (Layout.ints0 ymap) _)
     (AnyBuf.ofTensor yr, (AnyBuf.ofTensor pr, ())) (Layout.grid1 ymap).dims .here w32
 
 /-- The operations over a shape, for the row-major and the column-major layouts of `x` and of `y`. -/
@@ -207,10 +211,10 @@ def testGer {rr rc : Rank} (rows : Shape rr) (cols : Shape rc) (name : String) :
       place) and gerByEntry: device = host, bit for bit; on exact data = NumLean's tensorGer"
     -- the kernel of the update as one launch, on the gathered vectors
     let r := (Layout.grid1 amap).dims.length
-    checkLaunch s!"gerK {r} {name}, {lname}" (gerK r).toKernel (alpha, Env.ints (gerInts amap) _)
+    checkLaunch s!"gerN {r} {name}, {lname}" (gerN r).toKernel (alpha, Env.ints (gerInts amap) _)
       (AnyBuf.ofTensor Ar, (AnyBuf.ofTensor (Layout.gather xr xmap), (AnyBuf.ofTensor (Layout.gather yr ymap), ())))
       (Layout.grid1 amap).dims (rnd K an 9) (.code .i32)
-    checkInPlace s!"gerK {r} {name}, {lname}" (gerK r).toKernel (alpha, Env.ints (gerInts amap) _)
+    checkInPlace s!"gerN {r} {name}, {lname}" (gerN r).toKernel (alpha, Env.ints (gerInts amap) _)
       (AnyBuf.ofTensor Ar, (AnyBuf.ofTensor (Layout.gather xr xmap), (AnyBuf.ofTensor (Layout.gather yr ymap), ())))
       (Layout.grid1 amap).dims .here (.code .i32)
   one (Layout.rowMajor _) (Layout.rowMajor _) (Layout.rowMajor _) (FinHTupleMap.Lemmas.injective_rowMajorMap _) "row"

@@ -500,18 +500,14 @@ def Ins.storages : (Γ : List Ty) → Ins R Γ → List (Option Rs × Option Int
   | [], _ => []
   | _ :: Γ, ins => (ins.1.data?, ins.1.store?) :: Ins.storages Γ ins.2
 
-/-- The storage of the tensor of every output, with its number of scalars. -/
-def Outs.storages : {ms : List Nat} → Outs R ms → List (Rs × Nat)
-  | [], _ => []
-  | m :: _, (t, ts) => (t.data, m) :: Outs.storages ts
-
 /-- Where every declared output is stored, with its number of scalars: the storage of its tensor of `inits`, or
-the position of the input buffer whose storage it is. -/
+the position of the input buffer (of reals or of small arrays) whose storage it is. -/
 def OutDecl.places {Γ : List Ty} (ins : Ins R Γ) :
     (ds : List (OutDecl Γ)) → OutDecl.Inits R ds → List ((Rs ⊕ Nat) × Nat)
   | [], _ => []
   | .fresh m :: ds, (t, ts) => (.inl t.data, m) :: OutDecl.places ins ds ts
   | .buf v :: ds, ts => (.inr v.idx, (ins.get v).size) :: OutDecl.places ins ds ts
+  | @OutDecl.bufArr _ _ s v :: ds, ts => (.inr v.idx, (ins.get v).size * s.numel) :: OutDecl.places ins ds ts
 
 end
 

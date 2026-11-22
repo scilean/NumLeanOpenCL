@@ -121,9 +121,10 @@ unsafe def devRunAllImpl {K KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [Ope
     [CLScalar K (CL K)] [CLReal K] [ROps KCL] {Rt : {r : Rank} → Shape r → Type} [SmallTensorOps KCL Rt]
     [HasDefaultFlatRepr KCL (CLBuffer K)] (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
     (gdims : List Nat) {ms : List Nat} (inits : Outs KCL ms) : Outs KCL ms :=
-  k.runAllUnchecked params ins gdims inits
+  unsafeCast (k.runAllInPlaceUnchecked params ins gdims (ms.map .fresh) (OutDecl.freshInits inits))
 
-/-- One launch on the device that returns every output, without the proof. -/
+/-- One launch on the device that returns every output, without the proof (`Kernel.runAllInPlaceUnchecked` with
+outputs that all have a tensor of their own, as `Kernel.runAll`). -/
 @[implemented_by devRunAllImpl]
 def devRunAll {K KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLType K KCL]
     [CLScalar K (CL K)] [CLReal K] [ROps KCL] {Rt : {r : Rank} → Shape r → Type} [SmallTensorOps KCL Rt]
@@ -164,7 +165,7 @@ unsafe def devRunInPlaceArrImpl {K KCL : Type} {e : Nat} [ByteRepr K e] [NeZero 
     [HasDefaultFlatRepr KCL (CLBuffer K)] (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
     (gdims : List Nat) {r : Rank} {s : Shape r} (j : Var k.sig.bufs (.arr s)) :
     Tensor (SmallTensor KCL s) (Fin (ins.get j).size) :=
-  k.runInPlaceArrUnchecked params ins gdims j
+  Tensor.ofFlat (k.runInPlaceArrFlatUnchecked params ins gdims j)
 
 /-- One launch on the device that stores into its input `j` of small arrays, without the proofs. -/
 @[implemented_by devRunInPlaceArrImpl]

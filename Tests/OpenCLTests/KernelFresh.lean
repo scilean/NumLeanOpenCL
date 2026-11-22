@@ -8,9 +8,11 @@ import NumLean.Kernel.Run.ElemKernel
 /-!
 # Launches into fresh outputs and in place on buffers of small arrays, on the device
 
-The fields of `KernelOps` that a backend implements on its own storage, at `CL Float32` and `CL Float64`:
+The launches into fresh outputs and in place of a buffer of small arrays, definitions over the two fields of
+`KernelOps` (`launch`, `launchNew`) that a backend implements on its own storage, at `CL Float32` and
+`CL Float64`:
 
-* **`Kernel.runNew`** (`runNewCL`): the launch into a fresh output, logically from the tensor of zeros. Against
+* **`Kernel.runNew`** (`launchNewCL … [m] false`): the launch into a fresh output, logically from the tensor of zeros. Against
   the interpreter from `Tensor.replicate 0` on host tensors, bit for bit, with the counters: one allocation (the
   output), no sync, no upload, and
   * **no fill** for a per-element kernel over an output of one element per work item (`DevPlan.fresh`:
@@ -22,9 +24,9 @@ The fields of `KernelOps` that a backend implements on its own storage, at `CL F
     scalar is stored: an output that is longer than the grid (the entries beyond the grid must read `0`), a
     kernel whose store is displaced (`caxpyStore` with `off = 1`: the first element is never stored), a
     work-group kernel that stores at positions it computes (`pair`);
-* **`Kernel.runAllNew`** (`runAllNewCL`): `pair` into two fresh outputs, one of them shorter than the grid and
+* **`Kernel.runAllNew`** (`launchNewCL … ms false`): `pair` into two fresh outputs, one of them shorter than the grid and
   one longer;
-* **`Kernel.runInPlaceArr`** (`runInPlaceArrCL`): `caxpyStore` with `off = 0` stores `y[i] + a conj(x[i])` into
+* **`Kernel.runInPlaceArr`** (`launchCL … [.bufArr j]`): `caxpyStore` with `off = 0` stores `y[i] + a conj(x[i])` into
   the buffer `y` of `real[2]` that it reads: one launch, no allocation when the launch holds the buffer alone;
   one allocation when the buffer is held elsewhere, and the other holder keeps its contents.
 -/

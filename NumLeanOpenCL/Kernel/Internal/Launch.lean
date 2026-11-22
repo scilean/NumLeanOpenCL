@@ -20,8 +20,10 @@ Unsafe code, used by the `@[implemented_by]` bodies of `Kernel/Run.lean` only:
 * `DevPlan.launch`: **one launch** (`CLBuffer.launchArgs`): the arguments bound from the roles of
   `Kernel.launchSig`, the device grid as `LaunchSig` says, every output stored into its buffer (a buffer of its
   own, or the buffer of an input: an update in place);
-* `runImpl`, `runInPlaceImpl`, `runAllImpl`, `runAllInPlaceImpl`, `runNewImpl`, `runNewCoveredImpl`, `runAllNewImpl`,
-  `runInPlaceArrImpl`: the bodies of the launches of `KernelOps`.
+* `launchImpl`, `launchNewImpl`: the bodies of the two launches of `KernelOps` (`KernelOps.launch`,
+  `KernelOps.launchNew`); a launch of one output takes the path of its kind (`Kernel.runUnchecked`,
+  `Kernel.runInPlaceUnchecked`, `Kernel.runInPlaceArrFlatUnchecked`, `Kernel.runNewUnchecked`), which tries the
+  launch by the runtime (`CLBuffer.kfast`) first.
 
 **Ownership** (the rule of this library for updates in place, `c/numleanopencl_launch.c`): the buffer of an
 output is written in place when the launch holds its only reference, and is copied on the device first when it
@@ -217,10 +219,6 @@ unsafe def tensorOf (m : Nat) (b : CLBufferObj) : Tensor KCL (Fin m) :=
   let buf : CLBuffer K := CLBuffer.ofObj K b
   if h : buf.size = m then ⟨buf, by simpa using h⟩ else Tensor.ofFn fun _ => 0
 
-/-- The buffers of the tensors of the outputs. -/
-unsafe def Outs.objs {ms : List Nat} (outs : Outs KCL ms) : Array CLBufferObj :=
-  ((Outs.storages outs).map fun s => s.1.toObj).toArray
-
 /-- The tensors of the outputs from their buffers after a launch. -/
 unsafe def Outs.ofObjs : (ms : List Nat) → List CLBufferObj → Outs KCL ms
   | [], _ => ()
@@ -376,14 +374,15 @@ unsafe def Prep.decided (x : Prep) (tag : UInt8) (p : DevPlan) (k : Kernel) (par
 
 /-! ### The launches
 
-The four launches without the proofs that `KernelOps` demands (`Kernel.runUnchecked`, …): what a launch does is
-the same with or without them, since they are erased. They are named so that a test of the generated code can
-launch a kernel whose independence it has not proved, and compare with the interpreter. -/
+The launches without the proofs that `KernelOps` demands (`Kernel.runUnchecked`, …), and the two bodies that
+take them: what a launch does is the same with or without them, since they are erased. They are named so that a
+test of the generated code can launch a kernel whose independence it has not proved, and compare with the
+interpreter. -/
 
-/-- One launch that stores into the buffer of `init` (the body of `runCL`, without the proof). `inBounds`:
-`none` for the instances (the flag `all_in` is `Kernel.deviceAllIn`); `some b` for the tests of the generated
-code, which choose the copy to run: with `some true` the caller states that every load and every store of the
-launch is inside its buffer, and with `some false` the code with bounds tests runs. -/
+/-- One launch that stores into the buffer of `init` (the body of `launchCL` for the one output `OutDecl.fresh m`,
+without the proof). `inBounds`: `none` for the instances (the flag `all_in` is `Kernel.deviceAllIn`); `some b`
+for the tests of the generated code, which choose the copy to run: with `some true` the caller states that every
+load and every store of the launch is inside its buffer, and with `some false` the code with bounds tests runs. -/
 unsafe def Kernel.runDriver (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
     (gdims : List Nat) {m : Nat} (init : Tensor KCL (Fin m)) (inBounds : Option Bool := none) :
     Tensor KCL (Fin m) :=
@@ -409,8 +408,8 @@ unsafe def Kernel.runUnchecked (k : Kernel) (params : Env KCL k.sig.params) (ins
     if r.isHit then tensorOf m r.out
     else k.runDriver params (@CLBuffer.KFast.ins _ ⟨unsafeCast ()⟩ r) gdims (tensorOf (K := K) m r.out)
 
-/-- One launch that reads and stores into the buffer of the input `j` (the body of `runInPlaceCL`, without the
-proofs). -/
+/-- One launch that reads and stores into the buffer of the input `j` (the body of `launchCL` for the one output
+`OutDecl.buf j`, without the proofs). -/
 unsafe def Kernel.runInPlaceDriver (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
     (gdims : List Nat) (j : Var k.sig.bufs .real) : Tensor KCL (Fin (ins.get j).size) :=
   let p := planFast (precTag (CLReal.prec K)) k
@@ -433,33 +432,21 @@ unsafe def Kernel.runInPlaceUnchecked (k : Kernel) (params : Env KCL k.sig.param
   if r.isHit then unsafeCast (tensorOf (K := K) m r.out)
   else unsafeCast (k.runInPlaceDriver (K := K) params (@CLBuffer.KFast.ins _ ⟨unsafeCast ()⟩ r) gdims j)
 
-/-- One launch that stores into the buffers of all the outputs (the body of `runAllCL`, without the proof). -/
-unsafe def Kernel.runAllUnchecked (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
-    (gdims : List Nat) {ms : List Nat} (inits : Outs KCL ms) : Outs KCL ms :=
-  let p := planOf k
-  if nothingToDo p gdims ms then inits
-  else
-    match decisionOf (K := K) p k params ins gdims ms with
-    | (some w, allIn) =>
-      let x := prepare p k w params ins
-      let io := Ins.objs k.sig.bufs ins
-      let slots := (ms.zipIdx.map fun (m, f) => OutSlot.fresh f m).toArray
-      Outs.ofObjs ms (x.launch p w gdims io (Outs.objs inits) slots allIn).toList
-    | (none, _) => dbgTrace (slowMessage p gdims) fun _ => k.evalAll params ins gdims inits
-
 /-- The buffers of the declared outputs that have a tensor of their own, in order. -/
 unsafe def OutDecl.objs {Γ : List Ty} (ins : Ins KCL Γ) (ds : List (OutDecl Γ)) (inits : OutDecl.Inits KCL ds) :
     Array CLBufferObj :=
   ((OutDecl.places ins ds inits).filterMap fun s => s.1.elim (fun d => some d.toObj) (fun _ => none)).toArray
 
-/-- The declared outputs as the outputs of a launch: the buffer of its own tensor (numbered in order), or the
-buffer of an input. -/
-def OutDecl.slots {Γ : List Ty} (sizes : List Nat) : List (OutDecl Γ) → Nat → List OutSlot
-  | [], _ => []
-  | .fresh m :: ds, f => .fresh f m :: OutDecl.slots sizes ds (f + 1)
-  | .buf v :: ds, f => .input v.idx (sizes.getD v.idx 0) :: OutDecl.slots sizes ds f
+/-- The declared outputs as the outputs of a launch, with their numbers of scalars `ms` (`OutDecl.sizes`): the
+buffer of its own tensor (numbered in order), or the buffer of an input (of reals or of small arrays). -/
+def OutDecl.slots {Γ : List Ty} : List (OutDecl Γ) → List Nat → Nat → List OutSlot
+  | .fresh _ :: ds, m :: ms, f => .fresh f m :: OutDecl.slots ds ms (f + 1)
+  | .buf v :: ds, m :: ms, f => .input v.idx m :: OutDecl.slots ds ms f
+  | .bufArr v :: ds, m :: ms, f => .input v.idx m :: OutDecl.slots ds ms f
+  | _, _, _ => []
 
-/-- One launch that stores every output as declared (the body of `runAllInPlaceCL`, without the proofs). -/
+/-- One launch that stores every output as declared (the body of `launchCL` for several outputs, without the
+proofs). -/
 unsafe def Kernel.runAllInPlaceUnchecked (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
     (gdims : List Nat) (ds : List (OutDecl k.sig.bufs)) (inits : OutDecl.Inits KCL ds) :
     Outs KCL (OutDecl.sizes ins ds) :=
@@ -470,15 +457,15 @@ unsafe def Kernel.runAllInPlaceUnchecked (k : Kernel) (params : Env KCL k.sig.pa
     match decisionOf (K := K) p k params ins gdims ms with
     | (some w, allIn) =>
       let x := prepare p k w params ins
-      let slots := (OutDecl.slots (Γ := k.sig.bufs) x.sizes.toList ds 0).toArray
+      let slots := (OutDecl.slots ds ms 0).toArray
       let fresh := OutDecl.objs ins ds inits
       let io := Ins.objs k.sig.bufs ins
       (Outs.ofObjs ms (x.launch p w gdims io fresh slots allIn).toList : Outs KCL ms)
     | (none, _) => dbgTrace (slowMessage p gdims) fun _ => k.evalAll params ins gdims (OutDecl.outs ins ds inits)
 
-/-- One launch into a fresh output of `m` scalars (the body of `runNewCL`, without the proof): one allocation,
-no zeros when the launch stores every scalar (`DevPlan.fresh`, or `covered`: the caller's proof of
-`Kernel.runNewCovered`), and else one fill on the device. -/
+/-- One launch into a fresh output of `m` scalars (the body of `launchNewCL` for one output, without the
+proofs): one allocation, no zeros when the launch stores every scalar (`DevPlan.fresh`, or `covered`: the caller's
+proof of `Kernel.Covers`, as for `Kernel.runNewCovered`), and else one fill on the device. -/
 unsafe def Kernel.runNewDriver (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
     (gdims : List Nat) (m : Nat) (covered : Bool := false) : Tensor KCL (Fin m) :=
   let p := planFast (precTag (CLReal.prec K)) k
@@ -501,9 +488,11 @@ unsafe def Kernel.runNewUnchecked (k : Kernel) (params : Env KCL k.sig.params) (
   if r.isHit then tensorOf m r.out
   else k.runNewDriver params (@CLBuffer.KFast.ins _ ⟨unsafeCast ()⟩ r) gdims m covered
 
-/-- One launch into fresh outputs of `ms[j]` scalars (the body of `runAllNewCL`, without the proof). -/
+/-- One launch into fresh outputs of `ms[j]` scalars (the body of `launchNewCL` for several outputs, without the
+proofs): one allocation per output, no zeros for an output that the launch stores entirely (`DevPlan.fresh`, or
+`covered`: the caller's proof of `Kernel.Covers`), and else one fill on the device. -/
 unsafe def Kernel.runAllNewUnchecked (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
-    (gdims : List Nat) (ms : List Nat) : Outs KCL ms :=
+    (gdims : List Nat) (ms : List Nat) (covered : Bool := false) : Outs KCL ms :=
   let p := planOf k
   let zeros (_ : Unit) : Outs KCL ms :=
     Outs.ofObjs (K := K) ms (ms.map fun m => freshObj (K := K) (KCL := KCL) m false)
@@ -515,89 +504,64 @@ unsafe def Kernel.runAllNewUnchecked (k : Kernel) (params : Env KCL k.sig.params
       let io := Ins.objs k.sig.bufs ins
       let slots := (ms.zipIdx.map fun (m, f) => OutSlot.fresh f m).toArray
       let ng := axesSize gdims
-      let fresh := (ms.zipIdx.map fun (m, j) => freshObj (K := K) (KCL := KCL) m (p.fresh ng j m)).toArray
+      let fresh := (ms.zipIdx.map fun (m, j) => freshObj (K := K) (KCL := KCL) m (covered || p.fresh ng j m)).toArray
       Outs.ofObjs ms (x.launch p w gdims io fresh slots allIn).toList
     | (none, _) => dbgTrace (slowMessage p gdims) fun _ => k.evalAll params ins gdims (zeros ())
 
-/-- One launch that reads and stores into the buffer of the input `j` of small arrays (the body of
-`runInPlaceArrCL`, without the proofs): the output is the flat storage of that buffer. -/
+/-- One launch that reads and stores into the flat storage of the input `j` of small arrays (the body of
+`launchCL` for the one output `OutDecl.bufArr j`, without the proofs). -/
 unsafe def Kernel.runInPlaceArrDriver (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
     (gdims : List Nat) {r : Rank} {s : Shape r} (j : Var k.sig.bufs (.arr s)) :
-    Tensor (SmallTensor KCL s) (Fin (ins.get j).size) :=
+    Tensor KCL (Fin ((ins.get j).size * s.numel)) :=
   let p := planFast (precTag (CLReal.prec K)) k
   let m := (ins.get j).size * s.numel
-  if nothingToDo p gdims [m] then Tensor.ofFlat (ins.get j).flat
+  if nothingToDo p gdims [m] then (ins.get j).flat
   else
     match decisionOf (K := K) p k params ins gdims [m] with
     | (some w, allIn) =>
       let x := (prepare p k w params ins (if p.outWidths.size == 1 then some j.idx else none)).decided
         (precTag (CLReal.prec K)) p k params ins gdims 1 j.idx w allIn
       let io := Ins.objs k.sig.bufs ins
-      Tensor.ofFlat (tensorOf m (x.launch p w gdims io #[] #[.input j.idx m] allIn)[0]! : Tensor KCL (Fin m))
-    | (none, _) =>
-      dbgTrace (slowMessage p gdims) fun _ => Tensor.ofFlat (k.evalTensor params ins gdims (ins.get j).flat)
+      (tensorOf m (x.launch p w gdims io #[] #[.input j.idx m] allIn)[0]! : Tensor KCL (Fin m))
+    | (none, _) => dbgTrace (slowMessage p gdims) fun _ => k.evalTensor params ins gdims (ins.get j).flat
 
-@[inherit_doc Kernel.runInPlaceArrDriver]
-unsafe def Kernel.runInPlaceArrUnchecked (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
+/-- One launch that reads and stores into the flat storage of the input `j` of small arrays, without the proofs:
+the launch by the runtime (`CLBuffer.kfast`), and else `Kernel.runInPlaceArrDriver`. -/
+unsafe def Kernel.runInPlaceArrFlatUnchecked (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
     (gdims : List Nat) {r : Rank} {s : Shape r} (j : Var k.sig.bufs (.arr s)) :
-    Tensor (SmallTensor KCL s) (Fin (ins.get j).size) :=
+    Tensor KCL (Fin ((ins.get j).size * s.numel)) :=
   let m := (ins.get j).size * s.numel
   let r := CLBuffer.kfast k (precTag (CLReal.prec K)) params ins gdims 1 j.idx (unsafeCast ())
-  if r.isHit then
-    unsafeCast (Tensor.ofFlat (tensorOf (K := K) m r.out : Tensor KCL (Fin m)) : Tensor (SmallTensor KCL s) (Fin _))
+  if r.isHit then unsafeCast (tensorOf (K := K) m r.out)
   else unsafeCast (k.runInPlaceArrDriver (K := K) params (@CLBuffer.KFast.ins _ ⟨unsafeCast ()⟩ r) gdims j)
 
-/-- Run-time body of `runCL`. -/
-unsafe def runImpl (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs) (gdims : List Nat)
-    {m : Nat} (init : Tensor KCL (Fin m)) (_ : k.Independent params (Ins.views k.sig.bufs ins) gdims m) :
-    Tensor KCL (Fin m) :=
-  k.runUnchecked params ins gdims init
-
-/-- Run-time body of `runInPlaceCL`. -/
-unsafe def runInPlaceImpl (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
-    (gdims : List Nat) (j : Var k.sig.bufs .real)
-    (_ : k.Independent params (Ins.views k.sig.bufs ins) gdims (ins.get j).size)
-    (_ : k.InPlace params (Ins.views k.sig.bufs ins) gdims j.idx (ins.get j).size) :
-    Tensor KCL (Fin (ins.get j).size) :=
-  k.runInPlaceUnchecked params ins gdims j
-
-/-- Run-time body of `runAllCL`. -/
-unsafe def runAllImpl (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs) (gdims : List Nat)
-    {ms : List Nat} (inits : Outs KCL ms) (_ : k.IndependentAll params (Ins.views k.sig.bufs ins) gdims ms) :
-    Outs KCL ms :=
-  k.runAllUnchecked params ins gdims inits
-
-/-- Run-time body of `runAllInPlaceCL`. -/
-unsafe def runAllInPlaceImpl (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
-    (gdims : List Nat) (ds : List (OutDecl k.sig.bufs)) (inits : OutDecl.Inits KCL ds)
+/-- **Run-time body of `launchCL`**: one launch that stores every output as declared. A single output takes the
+path of its kind (`Kernel.runUnchecked`, `Kernel.runInPlaceUnchecked`, `Kernel.runInPlaceArrFlatUnchecked`: first
+the launch by the runtime, `CLBuffer.kfast`); several outputs are one launch of the driver
+(`Kernel.runAllInPlaceUnchecked`). -/
+unsafe def launchImpl (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs) (gdims : List Nat)
+    (ds : List (OutDecl k.sig.bufs)) (inits : OutDecl.Inits KCL ds)
     (_ : k.IndependentAll params (Ins.views k.sig.bufs ins) gdims (OutDecl.sizes ins ds))
     (_ : k.InPlaceAll params ins gdims ds) : Outs KCL (OutDecl.sizes ins ds) :=
-  k.runAllInPlaceUnchecked params ins gdims ds inits
+  -- the match does not generalize the other arguments, whose types mention the storage `CLBuffer K` (the audit
+  -- rejects a `match` auxiliary on the model): the initial contents of the one output are its first component
+  match (generalizing := false) ds with
+  | [.fresh m] =>
+    (k.runUnchecked params ins gdims (unsafeCast inits : Tensor KCL (Fin m) × Unit).1, ())
+  | [.buf j] => (k.runInPlaceUnchecked params ins gdims j, ())
+  | [.bufArr j] => (k.runInPlaceArrFlatUnchecked params ins gdims j, ())
+  | _ => unsafeCast (k.runAllInPlaceUnchecked params ins gdims ds inits)
 
-/-- Run-time body of `runNewCL`. -/
-unsafe def runNewImpl (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs) (gdims : List Nat)
-    (m : Nat) (_ : k.Independent params (Ins.views k.sig.bufs ins) gdims m) : Tensor KCL (Fin m) :=
-  k.runNewUnchecked params ins gdims m
-
-/-- Run-time body of `runNewCoveredCL`: the output is never filled (the proof `hc` is the caller's). -/
-unsafe def runNewCoveredImpl (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
-    (gdims : List Nat) (m : Nat) (_ : k.Independent params (Ins.views k.sig.bufs ins) gdims m)
-    (_ : ∀ d : Fin m, ∃ x : KCL, ((d.val : Int), x) ∈ k.outStores params (Ins.views k.sig.bufs ins) gdims 0) :
-    Tensor KCL (Fin m) :=
-  k.runNewUnchecked params ins gdims m true
-
-/-- Run-time body of `runAllNewCL`. -/
-unsafe def runAllNewImpl (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs) (gdims : List Nat)
-    (ms : List Nat) (_ : k.IndependentAll params (Ins.views k.sig.bufs ins) gdims ms) : Outs KCL ms :=
-  k.runAllNewUnchecked params ins gdims ms
-
-/-- Run-time body of `runInPlaceArrCL`. -/
-unsafe def runInPlaceArrImpl (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
-    (gdims : List Nat) {r : Rank} {s : Shape r} (j : Var k.sig.bufs (.arr s))
-    (_ : k.Independent params (Ins.views k.sig.bufs ins) gdims ((ins.get j).size * s.numel))
-    (_ : k.InPlaceW params (Ins.views k.sig.bufs ins) gdims s.numel j.idx ((ins.get j).size * s.numel)) :
-    Tensor (SmallTensor KCL s) (Fin (ins.get j).size) :=
-  k.runInPlaceArrUnchecked params ins gdims j
+/-- **Run-time body of `launchNewCL`**: one launch into fresh outputs, never filled with `covered` (the caller
+proved `Kernel.Covers`). A single output takes the path of `Kernel.runNewUnchecked` (first the launch by the
+runtime, `CLBuffer.kfast`); several outputs are one launch of `Kernel.runAllNewUnchecked`. -/
+unsafe def launchNewImpl (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
+    (gdims : List Nat) (ms : List Nat) (covered : Bool)
+    (_ : k.IndependentAll params (Ins.views k.sig.bufs ins) gdims ms)
+    (_ : covered = true → k.Covers params (Ins.views k.sig.bufs ins) gdims ms) : Outs KCL ms :=
+  match (generalizing := false) ms with
+  | [m] => (k.runNewUnchecked params ins gdims m covered, ())
+  | _ => unsafeCast (k.runAllNewUnchecked params ins gdims ms covered)
 
 end
 

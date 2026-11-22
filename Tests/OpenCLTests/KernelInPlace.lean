@@ -43,7 +43,7 @@ open NumLean.KernelLang.Prog.Lemmas
 /-- Every step of `accum` may run with its first output stored into `dx`: the load of `dx` is at the destination
 of the work item's own store, which it has not issued yet. -/
 theorem accum_steps (dx w x : BufView R .real) (n g m : Nat) (dests : List Int) :
-    accum.body.InPlaceSteps (R := R) accum.lsize [n] () (dx, w, x, ()) g 0 0 m dests := by
+    accum.body.InPlaceSteps (R := R) accum.lsize [n] () (dx, w, x, ()) g 0 1 0 m dests := by
   simp only [accum, Prog.InPlaceSteps]
   refine ⟨stepInPlace_of_loads _ _ _ _ _ _ _ _ _ _ fun δ sh ρ lid => ?_, trivial⟩
   simp [Stmt.Loads, Expr.Loads, Expr.loadN, Stmt.writes, Stmt.eval, Expr.eval, Write.toOuts, Var.split,
@@ -111,7 +111,7 @@ abbrev accumDecls (m' : Nat) : List (OutDecl accum.sig.bufs) := [.buf .here, .fr
 theorem accum_inPlaceAll {n : Nat} (dx w x : R^[n]) (m' : Nat) :
     accum.InPlaceAll (R := R) () (AnyBuf.ofTensor dx, AnyBuf.ofTensor w, AnyBuf.ofTensor x, ()) [n]
       (accumDecls m') :=
-  ⟨⟨(Kernel.Lemmas.inPlace_iff_inPlaceAt_zero _ _ _ _ _ _).mp (accum_inPlace _ _ _ n _), trivial⟩, by simp [OutDecl.bufIdxs, Var.idx]⟩
+  ⟨⟨accum_inPlace _ _ _ n _, trivial⟩, by simp [OutDecl.bufIdxs, Var.idx]⟩
 
 variable [KernelOps R]
 
@@ -124,11 +124,8 @@ def accumRun {n : Nat} (dx w x : R^[n]) {m' : Nat} (p : R^[m']) : R^[n] × R^[m'
 /-- The first output alone, stored into `dx`: `Kernel.runInPlace` with its proofs. -/
 def accumFirst {n : Nat} (dx w x : R^[n]) : R^[n] :=
   accum.runInPlace () (AnyBuf.ofTensor dx, AnyBuf.ofTensor w, AnyBuf.ofTensor x, ()) [n] .here
-    ((Kernel.Lemmas.independent_iff_independentAll _ _ _ _ _).mpr
-      ⟨(accum_independentAll _ _ _ n n 0).1, fun j hj => by
-        have : j = 0 := by simpa using hj
-        subst this
-        exact (accum_independentAll _ _ _ n n 0).2 0 (by simp)⟩)
+    (Kernel.Lemmas.independent_of (accum_independentAll _ _ _ n n 0).1
+      ((accum_independentAll _ _ _ n n 0).2 0 (by simp)))
     (accum_inPlace _ _ _ n _)
 
 end Launch
