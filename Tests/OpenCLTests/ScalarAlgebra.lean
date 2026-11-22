@@ -83,13 +83,13 @@ def operandOf (pending : Bool) (x : Float32) : IO CLFloat32 :=
 and no sync on a pending one (within
 `tol` ulp). -/
 def unCase (label : String) (tol : Nat) (f : CLFloat32 → CLFloat32) (host : Float32 → Float32)
-    (x : Float32) : IO Unit := do
+    (x : Float32) (onDevice : Bool := false) : IO Unit := do
   for pending in [false, true] do
     let a ← operandOf pending x
     let (r, d) ← OpenCL.withCounters (inside f a)
     let (v, dr) ← OpenCL.withCounters (inside CLFloat32.toHost r)
     let tag := s!"{label} {x.toBits} pending={pending}"
-    if pending then
+    if pending || onDevice then
       -- the operand may be consumed in place (rule 4), so 0 or 1 allocations
       check (d.kernelLaunches == 1 && d.allocations ≤ 1 && d.hostSyncs == 0 && d.bytesUp == 0 &&
         d.bytesDown == 0 && d.scalarTransfers == 0) s!"{tag}: counters {repr d}"
@@ -129,10 +129,10 @@ def factorTests : IO Unit := do
   for x in values do
     for n in [0, 1, 3, 10] do
       unCase s!"nsmul {n}" 0 (fun a => n • a) (fun a => n • a) x
-      unCase s!"npow {n}" 18 (fun a => a ^ n) (fun a => a ^ n) x
+      unCase s!"npow {n}" 18 (fun a => a ^ n) (fun a => a ^ n) x (onDevice := true)
     for n in [(0 : Int), 2, -3] do
       unCase s!"zsmul {n}" 0 (fun a => n • a) (fun a => n • a) x
-      unCase s!"zpow {n}" 18 (fun a => a ^ n) (fun a => a ^ n) x
+      unCase s!"zpow {n}" 18 (fun a => a ^ n) (fun a => a ^ n) x (onDevice := true)
     for q in [(0 : ℚ≥0), 1 / 3, 22 / 7] do
       unCase s!"nnqsmul {(q : ℚ)}" 0 (fun a => q • a) (fun a => q • a) x
     for q in [(0 : ℚ), -1 / 3, 22 / 7] do
@@ -197,7 +197,7 @@ def classTests : IO Unit := do
   check (v == 2.5 && v2 == 2.5 && vz == 0 && dz == {}) s!"re/make/im values: {v} {v2} {vz}"
   -- the class functions are the device functions: one launch each, same results
   let host := (2.5 : Float32)
-  unCase "ROps.exp" 5 (fun a => ROps.exp a) Float32.exp host
+  unCase "ROps.exp" 5 (fun a => ROps.exp a) Float32.exp host (onDevice := true)
   unCase "ROps.sqrt" 5 (fun a => ROps.sqrt a) Float32.sqrt host
   unCase "RCOps.csqrt" 5 (fun a => RCOps.csqrt a) Float32.sqrt host
   unCase "RCOps.cabs" 0 (fun a => RCOps.cabs a) Float32.abs (-host)
@@ -209,7 +209,7 @@ def classTests : IO Unit := do
   check (d == {}) s!"star of a pending scalar: {repr d}"
   let (vs, _) ← OpenCL.withCounters (inside CLFloat32.toHost s)
   check (vs == 2.5) s!"star: {vs}"
-  unCase "RCOps.cexp" 5 (fun a => RCOps.cexp a) Float32.exp host
+  unCase "RCOps.cexp" 5 (fun a => RCOps.cexp a) Float32.exp host (onDevice := true)
 
 /-! ### `CLComplex32` -/
 

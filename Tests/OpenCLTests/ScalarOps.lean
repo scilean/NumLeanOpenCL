@@ -102,7 +102,8 @@ def mkOperands (vals : Array Float32) : IO Operands := do
 
 /-- One binary op over all value pairs and all four operand combinations. -/
 def binopTests (ops : Operands) (name : String) (tolUlp : Nat)
-    (dev : CLFloat32 → CLFloat32 → CLFloat32) (host : Float32 → Float32 → Float32) : IO Unit := do
+    (dev : CLFloat32 → CLFloat32 → CLFloat32) (host : Float32 → Float32 → Float32) (onDevice : Bool := false) :
+    IO Unit := do
   let mut stats : Stats := {}
   for i in [0:ops.vals.size] do
     for j in [0:ops.vals.size] do
@@ -115,7 +116,7 @@ def binopTests (ops : Operands) (name : String) (tolUlp : Nat)
         let tag := s!"{name} {x.toBits} {y.toBits} pending=({pa},{pb})"
         let (r, d) ← OpenCL.withCounters (inside (fun p : CLFloat32 × CLFloat32 => dev p.1 p.2) (a, b))
         let (v, dr) ← OpenCL.withCounters (inside CLFloat32.toHost r)
-        if !pa && !pb then
+        if !pa && !pb && !onDevice then
           check (d == {} && dr == {}) s!"{tag}: host-host counters {repr d} {repr dr}"
           check (v.toBits == expected.toBits) s!"{tag}: host-host result {v.toBits}, expected {expected.toBits}"
         else
@@ -126,7 +127,7 @@ def binopTests (ops : Operands) (name : String) (tolUlp : Nat)
   stats.report s!"{name} (pending combinations)"
 
 def unopTests (ops : Operands) (name : String) (tolUlp : Nat)
-    (dev : CLFloat32 → CLFloat32) (host : Float32 → Float32) : IO Unit := do
+    (dev : CLFloat32 → CLFloat32) (host : Float32 → Float32) (onDevice : Bool := false) : IO Unit := do
   let mut stats : Stats := {}
   for i in [0:ops.vals.size] do
     let x := ops.vals[i]!
@@ -136,7 +137,7 @@ def unopTests (ops : Operands) (name : String) (tolUlp : Nat)
       let tag := s!"{name} {x.toBits} pending={pa}"
       let (r, d) ← OpenCL.withCounters (inside dev a)
       let (v, dr) ← OpenCL.withCounters (inside CLFloat32.toHost r)
-      if !pa then
+      if !pa && !onDevice then
         check (d == {} && dr == {}) s!"{tag}: host counters {repr d} {repr dr}"
         check (v.toBits == expected.toBits) s!"{tag}: host result {v.toBits}, expected {expected.toBits}"
       else
@@ -242,32 +243,32 @@ def moreOps : IO Unit := do
   let ops ← mkOperands unaryValues
   unopTests ops "abs" 0 CLFloat32.abs Float32.abs
   unopTests ops "sqrt" 5 CLFloat32.sqrt Float32.sqrt
-  unopTests ops "exp" 5 CLFloat32.exp Float32.exp
-  unopTests ops "log" 5 CLFloat32.log Float32.log
-  unopTests ops "sin" 6 CLFloat32.sin Float32.sin
-  unopTests ops "cos" 6 CLFloat32.cos Float32.cos
-  unopTests ops "tan" 7 CLFloat32.tan Float32.tan
-  unopTests ops "sinh" 6 CLFloat32.sinh Float32.sinh
-  unopTests ops "cosh" 6 CLFloat32.cosh Float32.cosh
-  unopTests ops "tanh" 7 CLFloat32.tanh Float32.tanh
-  unopTests ops "asin" 6 CLFloat32.asin Float32.asin
-  unopTests ops "acos" 6 CLFloat32.acos Float32.acos
-  unopTests ops "atan" 7 CLFloat32.atan Float32.atan
-  unopTests ops "asinh" 6 CLFloat32.asinh Float32.asinh
-  unopTests ops "acosh" 6 CLFloat32.acosh Float32.acosh
-  unopTests ops "atanh" 7 CLFloat32.atanh Float32.atanh
-  unopTests ops "exp2" 5 CLFloat32.exp2 Float32.exp2
-  unopTests ops "log2" 5 CLFloat32.log2 Float32.log2
-  unopTests ops "log10" 5 CLFloat32.log10 Float32.log10
-  unopTests ops "cbrt" 4 CLFloat32.cbrt Float32.cbrt
+  unopTests ops "exp" 5 CLFloat32.exp Float32.exp (onDevice := true)
+  unopTests ops "log" 5 CLFloat32.log Float32.log (onDevice := true)
+  unopTests ops "sin" 6 CLFloat32.sin Float32.sin (onDevice := true)
+  unopTests ops "cos" 6 CLFloat32.cos Float32.cos (onDevice := true)
+  unopTests ops "tan" 7 CLFloat32.tan Float32.tan (onDevice := true)
+  unopTests ops "sinh" 6 CLFloat32.sinh Float32.sinh (onDevice := true)
+  unopTests ops "cosh" 6 CLFloat32.cosh Float32.cosh (onDevice := true)
+  unopTests ops "tanh" 7 CLFloat32.tanh Float32.tanh (onDevice := true)
+  unopTests ops "asin" 6 CLFloat32.asin Float32.asin (onDevice := true)
+  unopTests ops "acos" 6 CLFloat32.acos Float32.acos (onDevice := true)
+  unopTests ops "atan" 7 CLFloat32.atan Float32.atan (onDevice := true)
+  unopTests ops "asinh" 6 CLFloat32.asinh Float32.asinh (onDevice := true)
+  unopTests ops "acosh" 6 CLFloat32.acosh Float32.acosh (onDevice := true)
+  unopTests ops "atanh" 7 CLFloat32.atanh Float32.atanh (onDevice := true)
+  unopTests ops "exp2" 5 CLFloat32.exp2 Float32.exp2 (onDevice := true)
+  unopTests ops "log2" 5 CLFloat32.log2 Float32.log2 (onDevice := true)
+  unopTests ops "log10" 5 CLFloat32.log10 Float32.log10 (onDevice := true)
+  unopTests ops "cbrt" 4 CLFloat32.cbrt Float32.cbrt (onDevice := true)
   unopTests ops "floor" 0 CLFloat32.floor NumLean.Float32.exactFloor
   unopTests ops "ceil" 0 CLFloat32.ceil NumLean.Float32.exactCeil
   unopTests ops "round" 0 CLFloat32.round NumLean.Float32.exactRound
   unopTests ops "inv" 5 CLFloat32.inv (fun x => x⁻¹)
   unopTests ops "carg" 0 CLFloat32.carg (fun x => RCOps.carg (R := Float32) x)
   let bops ← mkOperands binaryValues
-  binopTests bops "pow" 18 CLFloat32.pow Float32.pow
-  binopTests bops "atan2" 8 CLFloat32.atan2 Float32.atan2
+  binopTests bops "pow" 18 CLFloat32.pow Float32.pow (onDevice := true)
+  binopTests bops "atan2" 8 CLFloat32.atan2 Float32.atan2 (onDevice := true)
   binopTests bops "max" 0 CLFloat32.max (fun x y => ROps.max x y)
   binopTests bops "min" 0 CLFloat32.min (fun x y => ROps.min x y)
   -- the host semantics the kernels must follow: NaN-propagating max and min, `carg`

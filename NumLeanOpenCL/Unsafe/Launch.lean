@@ -64,7 +64,7 @@ unsafe def ofObj (K : Type) {n : Nat} [ByteRepr K n] [NeZero n] (x : CLBufferObj
 launch (no sync). `outElemBytes` and `inElemBytes` give the element byte size of each buffer; `global` has 1 to 3
 sizes, `loc` is empty (the driver chooses the local size) or has as many, each
 dividing its global size. A global size 0 makes no OpenCL call. A failure (build error with the log, OpenCL error)
-is a panic that returns the outputs as they are. -/
+stops the program with the message (`lean_internal_panic`): no output is returned. -/
 @[extern "numleanopencl_launch_raw"]
 unsafe def launchRaw (_source _options _kernel : @& String) (outs : Array CLBufferObj)
     (_outElemBytes : @& Array Nat) (_ins : @& Array CLBufferObj) (_inElemBytes : @& Array Nat)

@@ -266,4 +266,40 @@ instance : One CLComplex32 := ⟨toDevice 1⟩
 
 end CLComplex32
 
+/-- **The elementary functions that a device computes with its own library** (the OpenCL built-ins `exp`,
+`log`, …). No standard fixes their last bit, and a device's differs from the host's C library on some arguments
+(NumLeanNativeFalse `CLFloat32/exp`, …: on an NVIDIA GPU and on PoCL). So the device scalars do not claim the host's
+functions: their logical model is the device's own function, an opaque constant per scalar type
+(`CLFloat32.devFn`, `CLFloat64.devFn`) with no law, and every evaluation of it runs on the device. -/
+inductive CLFn where
+  | exp | log | sin | cos | tan | sinh | cosh | tanh | asin | acos | atan | asinh | acosh | atanh
+  | exp2 | log2 | log10 | cbrt
+  deriving DecidableEq, Repr
+
+/-- The op code of the scalar kernel `scalar_unop` (`SCALAR_OP_*` of `opencl/scalar.cl`). -/
+def CLFn.op : CLFn → UInt32
+  | .exp => 7 | .log => 8 | .sin => 9 | .cos => 10 | .tan => 11 | .sinh => 12 | .cosh => 13 | .tanh => 14
+  | .asin => 15 | .acos => 16 | .atan => 17 | .asinh => 18 | .acosh => 19 | .atanh => 20 | .exp2 => 21
+  | .log2 => 22 | .log10 => 23 | .cbrt => 24
+
+/-- The binary elementary functions of a device (`pow`, `atan2`), as `CLFn`. -/
+inductive CLFn₂ where
+  | pow | atan2
+  deriving DecidableEq, Repr
+
+/-- The op code of the scalar kernel `scalar_binop`. -/
+def CLFn₂.op : CLFn₂ → UInt32
+  | .pow => 30 | .atan2 => 31
+
+/-- The complex elementary functions that a device computes with its own library: NumLean's formulas ported to
+OpenCL, with the device's real built-ins (`CLFn`) in the place of the host's. As for `CLFn`, the logical model of
+a complex device scalar is the device's own function (`CLComplex32.devFn`, `CLComplex64.devFn`), not the host's. -/
+inductive CLCFn where
+  | log | exp | sin | cos | tan | sinh | cosh | tanh
+  deriving DecidableEq, Repr
+
+/-- The op code of the complex scalar kernel `scalar_unop` (`SCALAR_OP_*` of the complex program). -/
+def CLCFn.op : CLCFn → UInt32
+  | .exp => 7 | .log => 8 | .sin => 10 | .cos => 11 | .tan => 12 | .sinh => 13 | .cosh => 14 | .tanh => 15
+
 end NumLean

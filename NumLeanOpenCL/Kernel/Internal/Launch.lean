@@ -79,11 +79,13 @@ unsafe def sourceOf (plan : DevPlan) (p : Prec) (w : IntW) (istore : List (Nat �
 keep the buffer on the device with `AnyBuf.toDevice` or `AnyBuf.ofCLInt32` to avoid it), a device buffer is
 passed as it is. -/
 unsafe def IntStore.toObj : IntStore → CLBufferObj × Nat
-  | .i32 b => ((CLBuffer.ofBuffer b).toObj, 4)
-  | .i64 b => ((CLBuffer.ofBuffer b).toObj, 8)
-  | .u32 b => ((CLBuffer.ofBuffer b).toObj, 4)
-  | .u64 b => ((CLBuffer.ofBuffer b).toObj, 8)
-  | .dev bytes _ h => (unsafeCast h, bytes)
+  | .host (.i32 b) => ((CLBuffer.ofBuffer b).toObj, 4)
+  | .host (.i64 b) => ((CLBuffer.ofBuffer b).toObj, 8)
+  | .host (.u32 b) => ((CLBuffer.ofBuffer b).toObj, 4)
+  | .host (.u64 b) => ((CLBuffer.ofBuffer b).toObj, 8)
+  -- integers that no compiled code reads: a launch never reaches here (`Kernel.deviceWidth` asks `Ins.devStoresOK`)
+  | .host (.elems _ _) => ((CLBuffer.emptyWithCapacity 0 : CLBuffer UInt32).toObj, 4)
+  | .dev _ k _ _ _ h => (unsafeCast h, k.1)
 
 /-- Where an output of a launch is stored: in the buffer of the input `i`, or in the buffer number `f` of the
 buffers of the launch that are not inputs; with its number of scalars. -/
@@ -231,7 +233,7 @@ launch, for the kernels without a polynomial). `none` also for a work-group that
 unsafe def deviceWidthOf (p : DevPlan) (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
     (gdims ms : List Nat) : Option IntW :=
   if p.wg.isEmpty || p.lsize ≤ maxLocalSize () then
-    if p.runs gdims then
+    if p.runs gdims && Ins.devStoresOK k.sig.bufs ins then
       match p.width
           (k.atoms params (Ins.views k.sig.bufs ins) gdims (p.osizes ms) (Ins.emags k.sig.bufs ins)) with
       | some w => some w
@@ -261,7 +263,7 @@ def Env.intList : (Γ : List Ty) → Env KCL Γ → List Int
 
 /-- **The numbers of a launch**: everything that the decisions of a launch read from the parameters and the
 inputs: the grid, the numbers of scalars of the outputs, the sizes and the extents of the inputs, the `int`
-parameters, and the proved range of every buffer of integers. `Kernel.deviceWidth` and `Kernel.deviceAllIn` are
+parameters, the proved range and the kind of storage of every buffer of integers. `Kernel.deviceWidth` and `Kernel.deviceAllIn` are
 functions of the kernel and of these numbers (`Kernel.atoms`, `Kernel.launchAt`, `Kernel.condsHold` read nothing
 else), so their values are kept by them (`decisionOf`). The lists are separated by `-1`, which is no size. -/
 def launchNums (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs) (gdims ms : List Nat) :
@@ -271,8 +273,12 @@ def launchNums (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig
     (fun o acc => match o with
       | some i => 1 :: i.lo :: i.hi :: acc
       | none => 0 :: acc) []
+  -- the width and signedness of the storage of every buffer of integers (`Ins.devStoresOK` reads them)
+  let ks : List Int := (Ins.istore k.sig.bufs ins).foldr
+    (fun (b, sg) acc => (b : Int) :: (if sg then 1 else 0) :: acc) []
   nat gdims (nat ms (nat (Ins.sizes k.sig.bufs ins)
-    ((Ins.dimss k.sig.bufs ins).foldr (fun d acc => nat d acc) (-1 :: (Env.intList k.sig.params params ++ (-1 :: er))))))
+    ((Ins.dimss k.sig.bufs ins).foldr (fun d acc => nat d acc)
+      (-1 :: (Env.intList k.sig.params params ++ (-1 :: er ++ (-1 :: ks)))))))
 
 /-- **The decisions of a launch**: the machine integers (`deviceWidthOf`) and the flag `all_in`
 (`deviceAllInOf`), computed once per kernel object and numbers of the launch (`launchNums`) while the entry stays
@@ -427,9 +433,10 @@ unsafe def Kernel.runInPlaceDriver (k : Kernel) (params : Env KCL k.sig.params) 
 @[inherit_doc Kernel.runInPlaceDriver]
 unsafe def Kernel.runInPlaceUnchecked (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
     (gdims : List Nat) (j : Var k.sig.bufs .real) : Tensor KCL (Fin (ins.get j).size) :=
-  let m := (ins.get j).size
+  -- the number of scalars of the output is read from the buffer after the launch, not from `ins`: nothing of
+  -- `ins` is used after `kfast` takes it, so that it holds the input buffer alone and stores into it in place
   let r := CLBuffer.kfast k (precTag (CLReal.prec K)) params ins gdims 1 j.idx (unsafeCast ())
-  if r.isHit then unsafeCast (tensorOf (K := K) m r.out)
+  if r.isHit then unsafeCast (tensorOf (K := K) (CLBuffer.ofObj K r.out).size r.out)
   else unsafeCast (k.runInPlaceDriver (K := K) params (@CLBuffer.KFast.ins _ ⟨unsafeCast ()⟩ r) gdims j)
 
 /-- The buffers of the declared outputs that have a tensor of their own, in order. -/
@@ -530,9 +537,9 @@ the launch by the runtime (`CLBuffer.kfast`), and else `Kernel.runInPlaceArrDriv
 unsafe def Kernel.runInPlaceArrFlatUnchecked (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
     (gdims : List Nat) {r : Rank} {s : Shape r} (j : Var k.sig.bufs (.arr s)) :
     Tensor KCL (Fin ((ins.get j).size * s.numel)) :=
-  let m := (ins.get j).size * s.numel
+  -- as `runInPlaceUnchecked`: the size from the buffer after the launch, nothing of `ins` after `kfast`
   let r := CLBuffer.kfast k (precTag (CLReal.prec K)) params ins gdims 1 j.idx (unsafeCast ())
-  if r.isHit then unsafeCast (tensorOf (K := K) m r.out)
+  if r.isHit then unsafeCast (tensorOf (K := K) (CLBuffer.ofObj K r.out).size r.out)
   else unsafeCast (k.runInPlaceArrDriver (K := K) params (@CLBuffer.KFast.ins _ ⟨unsafeCast ()⟩ r) gdims j)
 
 /-- **Run-time body of `launchCL`**: one launch that stores every output as declared. A single output takes the

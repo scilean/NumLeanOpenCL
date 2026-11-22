@@ -422,13 +422,21 @@ variable {R Rs : Type} [ROps R] {Rt : {r : Rank} → Shape r → Type} [SmallTen
 documentation). -/
 def DevPlan.runs (p : DevPlan) (gdims : List Nat) : Bool := p.issues.isEmpty && p.gridOK gdims
 
+/-- **Every buffer of integers is stored in machine integers that a device reads** (4 or 8 bytes): not
+`HostInts.elems`, which no compiled code reads. A launch that has such a buffer runs the semantics. -/
+def Ins.devStoresOK : (Γ : List Ty) → Ins R Γ → Bool
+  | [], _ => true
+  | _ :: Γ, ins => (match ins.1.store? with
+      | some st => st.kind.1 == 4 || st.kind.1 == 8
+      | none => true) && Ins.devStoresOK Γ ins.2
+
 /-- **The decision of a launch on the device**: `some w` when the launch of a grid of `gdims` groups with outputs
 of `ms` scalars runs the generated code with the machine integers `w`; `none` when it runs the semantics (see
 the module documentation). The width is that of the polynomial of the kernel (`Kernel.launchWidth`), or else
 that of the analysis of this launch (`Kernel.launchWidthAt`). -/
 def Kernel.deviceWidth (k : Kernel) (params : Env R k.sig.params) (ins : Ins R k.sig.bufs) (gdims ms : List Nat) :
     Option IntW :=
-  if k.devPlan.runs gdims then
+  if k.devPlan.runs gdims && Ins.devStoresOK k.sig.bufs ins then
     (k.launchWidth params ins gdims (k.devPlan.osizes ms)).or
       (k.launchWidthAt params ins gdims (k.devPlan.osizes ms))
   else none
@@ -518,7 +526,7 @@ def slowMessage (p : DevPlan) (gdims : List Nat) : String :=
     if !p.issues.isEmpty then s!"the generated code cannot compute this kernel ({"; ".intercalate p.issues})"
     else if !p.gridOK gdims then
       s!"the launch has {gdims.length} axes and the kernel reads its position on {p.rank}"
-    else "an integer of this launch has no bound that fits 64 bits"
+    else "an integer of this launch has no bound that fits 64 bits, or a buffer of integers is not in machine integers"
   s!"NumLeanOpenCL: {why}: running the semantics on the device tensors, which is slow"
 
 end NumLean.KernelLang

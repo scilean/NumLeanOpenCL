@@ -118,7 +118,7 @@ def precision : IO Unit := do
   IO.println s!"Scalar64: (1 + 2⁻⁴⁰) - 1 on the device = 2^{Float.log2 v} (double precision)"
 
 def binop (xs : CLBuffer Float64) (name : String) (tol : Nat) (dev : CLFloat64 → CLFloat64 → CLFloat64)
-    (host : Float64 → Float64 → Float64) : IO Unit := do
+    (host : Float64 → Float64 → Float64) (onDevice : Bool := false) : IO Unit := do
   let mut st : Stats := {}
   for i in [0:values.size] do
     for j in [0:values.size] do
@@ -131,7 +131,7 @@ def binop (xs : CLBuffer Float64) (name : String) (tol : Nat) (dev : CLFloat64 �
         let (r, d) ← OpenCL.withCounters (inside (fun p : CLFloat64 × CLFloat64 => dev p.1 p.2) (a, b))
         let v ← inside CLFloat64.toHost r
         let tag := s!"{name} {x} {y} pending=({pa},{pb})"
-        if !pa && !pb then
+        if !pa && !pb && !onDevice then
           check (d == {}) s!"{tag}: host-host counters {repr d}"
           check (v.toBits == want.toBits || (v.isNaN && want.isNaN)) s!"{tag}: host-host {v} != {want}"
         else
@@ -141,14 +141,19 @@ def binop (xs : CLBuffer Float64) (name : String) (tol : Nat) (dev : CLFloat64 �
   st.report name
 
 def unop (xs : CLBuffer Float64) (name : String) (tol : Nat) (dev : CLFloat64 → CLFloat64)
-    (host : Float64 → Float64) : IO Unit := do
+    (host : Float64 → Float64) (onDevice : Bool := false) : IO Unit := do
   let mut st : Stats := {}
   for i in [0:values.size] do
     let x := values[i]!
     let want := host x
     let (r, d) ← OpenCL.withCounters (inside dev (CLFloat64.toDevice x))
     let v ← inside CLFloat64.toHost r
-    check (d == {} && (v.toBits == want.toBits || (v.isNaN && want.isNaN))) s!"{name} {x} host: {v} {repr d}"
+    if onDevice then
+      -- the device's function: on the device for a host operand too
+      check (pendingOk d) s!"{name} {x} host counters {repr d}"
+      check (acceptable tol want v) s!"{name} {x} host: device {v}, host {want} (tolerance {tol} ulp)"
+    else
+      check (d == {} && (v.toBits == want.toBits || (v.isNaN && want.isNaN))) s!"{name} {x} host: {v} {repr d}"
     let p ← inside (fun xs => pendingAt xs i) xs
     let (r, d) ← OpenCL.withCounters (inside dev p)
     let v ← inside CLFloat64.toHost r
@@ -165,8 +170,8 @@ def realOps : IO Unit := do
   binop xs "div" 0 (· / ·) (· / ·)
   binop xs "max" 0 CLFloat64.max (fun x y => ROps.max x y)
   binop xs "min" 0 CLFloat64.min (fun x y => ROps.min x y)
-  binop xs "pow" 16 CLFloat64.pow Float.pow
-  binop xs "atan2" 16 CLFloat64.atan2 Float.atan2
+  binop xs "pow" 16 CLFloat64.pow Float.pow (onDevice := true)
+  binop xs "atan2" 16 CLFloat64.atan2 Float.atan2 (onDevice := true)
   unop xs "neg" 0 (- ·) (- ·)
   unop xs "abs" 0 CLFloat64.abs Float.abs
   unop xs "sqrt" 0 CLFloat64.sqrt Float.sqrt
@@ -175,24 +180,24 @@ def realOps : IO Unit := do
   unop xs "ceil" 0 CLFloat64.ceil NumLean.Float64.exactCeil
   unop xs "round" 0 CLFloat64.round NumLean.Float64.exactRound
   unop xs "carg" 0 CLFloat64.carg (fun x => RCOps.carg (R := Float64) x)
-  unop xs "exp" 16 CLFloat64.exp Float.exp
-  unop xs "log" 16 CLFloat64.log Float.log
-  unop xs "sin" 16 CLFloat64.sin Float.sin
-  unop xs "cos" 16 CLFloat64.cos Float.cos
-  unop xs "tan" 16 CLFloat64.tan Float.tan
-  unop xs "sinh" 16 CLFloat64.sinh Float.sinh
-  unop xs "cosh" 16 CLFloat64.cosh Float.cosh
-  unop xs "tanh" 16 CLFloat64.tanh Float.tanh
-  unop xs "asin" 16 CLFloat64.asin Float.asin
-  unop xs "acos" 16 CLFloat64.acos Float.acos
-  unop xs "atan" 16 CLFloat64.atan Float.atan
-  unop xs "asinh" 16 CLFloat64.asinh Float.asinh
-  unop xs "acosh" 16 CLFloat64.acosh Float.acosh
-  unop xs "atanh" 16 CLFloat64.atanh Float.atanh
-  unop xs "exp2" 16 CLFloat64.exp2 Float.exp2
-  unop xs "log2" 16 CLFloat64.log2 Float.log2
-  unop xs "log10" 16 CLFloat64.log10 Float.log10
-  unop xs "cbrt" 16 CLFloat64.cbrt Float.cbrt
+  unop xs "exp" 16 CLFloat64.exp Float.exp (onDevice := true)
+  unop xs "log" 16 CLFloat64.log Float.log (onDevice := true)
+  unop xs "sin" 16 CLFloat64.sin Float.sin (onDevice := true)
+  unop xs "cos" 16 CLFloat64.cos Float.cos (onDevice := true)
+  unop xs "tan" 16 CLFloat64.tan Float.tan (onDevice := true)
+  unop xs "sinh" 16 CLFloat64.sinh Float.sinh (onDevice := true)
+  unop xs "cosh" 16 CLFloat64.cosh Float.cosh (onDevice := true)
+  unop xs "tanh" 16 CLFloat64.tanh Float.tanh (onDevice := true)
+  unop xs "asin" 16 CLFloat64.asin Float.asin (onDevice := true)
+  unop xs "acos" 16 CLFloat64.acos Float.acos (onDevice := true)
+  unop xs "atan" 16 CLFloat64.atan Float.atan (onDevice := true)
+  unop xs "asinh" 16 CLFloat64.asinh Float.asinh (onDevice := true)
+  unop xs "acosh" 16 CLFloat64.acosh Float.acosh (onDevice := true)
+  unop xs "atanh" 16 CLFloat64.atanh Float.atanh (onDevice := true)
+  unop xs "exp2" 16 CLFloat64.exp2 Float.exp2 (onDevice := true)
+  unop xs "log2" 16 CLFloat64.log2 Float.log2 (onDevice := true)
+  unop xs "log10" 16 CLFloat64.log10 Float.log10 (onDevice := true)
+  unop xs "cbrt" 16 CLFloat64.cbrt Float.cbrt (onDevice := true)
 
 def complexes : Array Complex64 :=
   #[⟨0, 0⟩, ⟨1, 0⟩, ⟨0, 1⟩, ⟨-1.5, 2.25⟩, ⟨0.1, -0.7⟩, ⟨3, 4⟩, ⟨-2, -0.5⟩, ⟨1e-200, 1e-200⟩,
@@ -210,7 +215,7 @@ def accC (tol : Nat) (want got : Complex64) : Bool :=
   else acceptable tol want.re got.re && acceptable tol want.im got.im
 
 def cunop (zs : CLBuffer Complex64) (name : String) (tol : Nat) (dev : CLComplex64 → CLComplex64)
-    (host : Complex64 → Complex64) : IO Unit := do
+    (host : Complex64 → Complex64) (onDevice : Bool := false) : IO Unit := do
   let mut st : Stats := {}
   for i in [0:complexes.size] do
     let z := complexes[i]!
@@ -221,9 +226,12 @@ def cunop (zs : CLBuffer Complex64) (name : String) (tol : Nat) (dev : CLComplex
     check (pendingOk d) s!"{name} pending counters {repr d}"
     check (accC tol want v) s!"{name} ⟨{z.re}, {z.im}⟩: device ⟨{v.re}, {v.im}⟩, host ⟨{want.re}, {want.im}⟩"
     st := (st.add s!"{name} re" want.re v.re).add s!"{name} im" want.im v.im
-    -- host operand: the host function itself
+    -- host operand: the host function itself, or the device's function on the device
     let hv ← inside CLComplex64.toHost (← inside dev (CLComplex64.toDevice z))
-    check (hv.re.toBits == want.re.toBits || (hv.re.isNaN && want.re.isNaN)) s!"{name} host path"
+    if onDevice then
+      check (accC tol want hv) s!"{name} host operand on the device: ⟨{hv.re}, {hv.im}⟩, host ⟨{want.re}, {want.im}⟩"
+    else
+      check (hv.re.toBits == want.re.toBits || (hv.re.isNaN && want.re.isNaN)) s!"{name} host path"
   st.report s!"complex {name}"
 
 def cbinop (zs : CLBuffer Complex64) (name : String) (tol : Nat) (dev : CLComplex64 → CLComplex64 → CLComplex64)
@@ -253,15 +261,15 @@ def complexOps : IO Unit := do
   cunop zs "star" 0 Star.star Star.star
   cunop zs "npow 13" 0 (CLComplex64.npow 13) (· ^ (13 : Nat))
   cunop zs "zpow -3" 0 (CLComplex64.zpow (-3)) (· ^ (-3 : Int))
-  cunop zs "exp" 16 CLComplex64.exp Complex64.exp
-  cunop zs "log" 16 CLComplex64.log Complex64.log
+  cunop zs "exp" 16 CLComplex64.exp Complex64.exp (onDevice := true)
+  cunop zs "log" 16 CLComplex64.log Complex64.log (onDevice := true)
   cunop zs "sqrt" 16 CLComplex64.sqrt Complex64.sqrt
-  cunop zs "sin" 16 CLComplex64.sin Complex64.sin
-  cunop zs "cos" 16 CLComplex64.cos Complex64.cos
-  cunop zs "tan" 16 CLComplex64.tan Complex64.tan
-  cunop zs "sinh" 16 CLComplex64.sinh Complex64.sinh
-  cunop zs "cosh" 16 CLComplex64.cosh Complex64.cosh
-  cunop zs "tanh" 16 CLComplex64.tanh Complex64.tanh
+  cunop zs "sin" 16 CLComplex64.sin Complex64.sin (onDevice := true)
+  cunop zs "cos" 16 CLComplex64.cos Complex64.cos (onDevice := true)
+  cunop zs "tan" 16 CLComplex64.tan Complex64.tan (onDevice := true)
+  cunop zs "sinh" 16 CLComplex64.sinh Complex64.sinh (onDevice := true)
+  cunop zs "cosh" 16 CLComplex64.cosh Complex64.cosh (onDevice := true)
+  cunop zs "tanh" 16 CLComplex64.tanh Complex64.tanh (onDevice := true)
   -- complex to real and back
   for i in [0:complexes.size] do
     let z := complexes[i]!

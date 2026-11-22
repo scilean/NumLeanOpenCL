@@ -13,9 +13,11 @@ carry with default proofs (`by intros; rfl`); where a proof needs an op's body, 
 does not see, it is `ext; simp` with the `toHost_*` lemmas.
 
 * Casts and literals are host scalars: `toDevice` of the host cast, no counter.
-* `nsmul`, `zsmul`, `npow`, `zpow`, `nnqsmul`, `qsmul` and the mixed `•` have the logical body
-  `toDevice (op … (toHost x))` and run as `mul` / `pow` with the host scalar passed by value: a
+* `nsmul`, `zsmul`, `nnqsmul`, `qsmul` and the mixed `•` have the logical body
+  `toDevice (op … (toHost x))` and run as `mul` with the host scalar passed by value: a
   pending `x` costs one launch and no upload, a host `x` no launch.
+* `npow`, `zpow` are the device's `pow` with the exponent as a float (`pow x (toDevice n)`): the power is the
+  device's elementary function (`devFn₂ .pow`), one launch also for a host `x`.
 * `floorInt`, `cellIndex`, `isNaN`, `isFinite`, `isInf` are host data through `toHost`: they sync
   only for a pending scalar.
 -/
@@ -76,17 +78,12 @@ def qsmulImpl (q : ℚ) (x : CLFloat32) : CLFloat32 := mul (toDevice (Rat.cast q
 @[implemented_by qsmulImpl] def qsmul (q : ℚ) (x : CLFloat32) : CLFloat32 :=
   toDevice ((Rat.cast q : Float32) * toHost x)
 
-def npowImpl (n : Nat) (x : CLFloat32) : CLFloat32 := pow x (toDevice n.toFloat32)
+/-- `x ^ n`: the device's `pow` with the exponent `n.toFloat32`, as NumLean's `NatPow Float32` with the host's `pow`:
+the power is the device's (`devFn₂ .pow`, `Data/Scalar/Float32.lean`). -/
+def npow (n : Nat) (x : CLFloat32) : CLFloat32 := pow x (toDevice n.toFloat32)
 
-/-- `x ^ n`: `pow` with the host exponent `n.toFloat32`, as NumLean's `NatPow Float32`. -/
-@[implemented_by npowImpl] def npow (n : Nat) (x : CLFloat32) : CLFloat32 :=
-  toDevice (toHost x ^ n)
-
-def zpowImpl (n : Int) (x : CLFloat32) : CLFloat32 := pow x (toDevice n.toFloat32)
-
-/-- `x ^ n` for an integer `n`. -/
-@[implemented_by zpowImpl] def zpow (n : Int) (x : CLFloat32) : CLFloat32 :=
-  toDevice (toHost x ^ n)
+/-- `x ^ n` for an integer `n`: the device's `pow`. -/
+def zpow (n : Int) (x : CLFloat32) : CLFloat32 := pow x (toDevice n.toFloat32)
 
 /-- The real action of a host `Float32` on a device scalar: `toDevice (a * toHost x)`, run as `mul`
 with the host scalar `a` first. -/
@@ -105,9 +102,11 @@ def hsmulImpl (a : Float32) (x : CLFloat32) : CLFloat32 := mul (toDevice a) x
 @[simp] theorem toHost_qsmul (q : ℚ) (x : CLFloat32) :
     (qsmul q x).toHost = (Rat.cast q : Float32) * x.toHost := by
   simp [qsmul]
-@[simp] theorem toHost_npow (n : Nat) (x : CLFloat32) : (npow n x).toHost = x.toHost ^ n := by
+@[simp] theorem toHost_npow (n : Nat) (x : CLFloat32) :
+    (npow n x).toHost = devFn₂ .pow x.toHost n.toFloat32 := by
   simp [npow]
-@[simp] theorem toHost_zpow (n : Int) (x : CLFloat32) : (zpow n x).toHost = x.toHost ^ n := by
+@[simp] theorem toHost_zpow (n : Int) (x : CLFloat32) :
+    (zpow n x).toHost = devFn₂ .pow x.toHost n.toFloat32 := by
   simp [zpow]
 @[simp] theorem toHost_hsmul (a : Float32) (x : CLFloat32) :
     (hsmul a x).toHost = a * x.toHost := by

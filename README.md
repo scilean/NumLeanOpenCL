@@ -36,7 +36,7 @@ Contents: [Setup](#setup) · [Design rules](#design-rules-in-short) · [API](#ap
   are correctly rounded, whether the device has double precision (`fp64`), the compute units, the maximal work-group size,
   local memory, maximal allocation, base address alignment, whether queue profiling is on and its timer resolution.
 - **Double precision.** `Float64`/`Complex64` arithmetic and tensor kernels need a device with `cl_khr_fp64` (NVIDIA and AMD
-  GPUs, PoCL; not Intel's integrated GPUs). On a device without it the first such kernel panics with a message naming the
+  GPUs, PoCL; not Intel's integrated GPUs). On a device without it the first such kernel stops the program with a message naming the
   device; data movement of 64-bit elements works everywhere. Consumer GPUs run `double` at a small fraction of the `float`
   rate: bandwidth-bound operations take about twice the `Float32` time, GEMM is bounded by the fp64 throughput.
 
@@ -67,7 +67,9 @@ The full text with the owner decisions is in `ai/notes/opencl_backend_plan.md`.
    `(CL Float32)^[n]` is a `Tensor` over a `CLBuffer Float32`, and `x[i]` is a device-side copy (a pending scalar).
 4. **One in-order queue, pure functions, lazy init.** Externs enqueue work and return; data dependencies need no events.
    An operation writes into its argument's buffer when that is exclusive (`lean_is_exclusive`) and allocates otherwise.
-   Pure-API errors (out of device memory, a failed kernel build) panic with the OpenCL error name.
+   Pure-API errors (out of device memory, a failed kernel build, a runtime that cannot start) stop the program with the
+   OpenCL error name (`lean_internal_panic`, exit code 1): a pure function has no value that its logical body describes to
+   return instead.
 5. **Determinism.** Kernels have no floating-point atomics, no dependence on work-group size or scheduling, are compiled with
    `FP_CONTRACT OFF`, and use no fast-math options. Every order of operations is a function of the tensor shapes only
    (never of the device or the work-group size), so repeated runs give identical bits. The elementwise operations and

@@ -7,7 +7,8 @@ The device half of NumLean's `Tests/Kernel/Lib/Functions.lean` (the primitives, 
 and the theorem are copied from there): functions that the kernel language does not have, defined in user code and
 called from a kernel.
 
-* `floorP`, a primitive (its meaning is `ROps.floor`, the generated code calls `floor`), and `traceF`, a library
+* `floorP`, a primitive made by a user (its meaning is `ROps.floor`; it is not one of NumLean's library, `LibOp`,
+  so no code is generated for it and a launch that calls it runs the semantics), and `traceF`, a library
   function with a static parameter: `traceFloorT` on device tensors = on host tensors = `SmallTensor.trace` +
   `floor` computed by NumLean on the host;
 * `rayleigh` (a `kernel_fn` with a `let`, calling `matvec` and `dot`): device = its specification computed by
@@ -15,8 +16,8 @@ called from a kernel.
 * `traceRayleigh` (a kernel function that calls kernel functions): the device result is exactly zero;
 * `horner` (a `kernel_fn` with a mutable local and a loop): device = its specification;
 * `imaxP` (an integer primitive with a range rule): device = host = `x[max(i - 5, 3)]`. The old test also
-  states that the launch has 32-bit integers; it has no machine width now and the semantics runs
-  (`runKnownFailures`).
+  states that the launch has 32-bit integers; `imaxP` is a user primitive, no code is generated for it, and the
+  semantics runs (`runKnownFailures`).
 
 Everything is **bit for bit**, through `checkLaunch` and through the instance (`ElemKernel.run`). The old test
 runs at `Float64` only; here `Float32` runs too.
@@ -28,10 +29,9 @@ open OpenCLTests.KernelExamples (exact exactArr both TestFloat)
 
 namespace OpenCLTests.KernelFunctions
 
-/-- `floor`, as a primitive of the backend. -/
+/-- `floor`, as a primitive made by a user (no backend prints it). -/
 def floorP : Prim [.real] .real where
   name := "floor"
-  tag := "floor"
   spec xs := ROps.floor xs.1
 
 /-- The trace of an `n x n` matrix, for every `n`: the specification is NumLean's, the implementation is written
@@ -96,7 +96,6 @@ between the maxima of the lower and of the upper bounds. The rule is what lets t
 that uses the result on machine integers; `range_sound` is its proof. -/
 def imaxP : Prim [.int, .int] .int where
   name := "imax"
-  tag := "max"
   spec xs := if xs.1 < xs.2.1 then xs.2.1 else xs.1
   range rs :=
     match rs ⟨0, by decide⟩, rs ⟨1, by decide⟩ with
@@ -179,8 +178,10 @@ def launches (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCL
   let dT ← inside (fun (p : Tensor (SmallTensor KCL h(4, 4)) (Fin N) × Tensor KCL (Fin N)) => traceFloorT p.1 p.2)
     (Tensor.ofHost A, Tensor.ofHost x)
   let cnt := (← OpenCL.counters) - c0
-  check (cnt.kernelLaunches == 1 && cnt.hostSyncs == 0)
-    s!"traceFloorT {TestReal.name K}: {cnt.kernelLaunches} launches and {cnt.hostSyncs} syncs, expected 1 and 0"
+  -- `floorP` is a primitive made by a user: no code is generated for it, and the launch runs the semantics on the
+  -- device tensors (one device operation per scalar operation)
+  check (!(traceFloor 4).toKernel.devPlan.issues.isEmpty && cnt.kernelLaunches > 1)
+    s!"traceFloorT {TestReal.name K}: {cnt.kernelLaunches} launches: the generated code ran a user primitive"
   let d := (Tensor.toHost dT : Tensor K (Fin N)).data.toArray
   let h := (traceFloorT A x).data.toArray
   check (mism h d == 0) s!"traceFloorT {TestReal.name K}: host and device differ ({firstDiff h d})"
@@ -188,8 +189,8 @@ def launches (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCL
   let r : Array K := Array.ofFn fun (i : Fin N) => SmallTensor.trace A[i] + ROps.floor (x[i] * c 2.5)
   check (mism r d == 0) s!"traceFloorT {TestReal.name K} on the device differs from trace + floor ({firstDiff r d})"
   IO.println s!"Kernel: a kernel calling a user-defined primitive (floor) and a user-defined library function \
-    (trace, for every size), {TestReal.name K}: device = host = SmallTensor.trace + floor, bit for bit (1 launch, \
-    0 syncs)"
+    (trace, for every size), {TestReal.name K}: device = host = SmallTensor.trace + floor, bit for bit (the \
+    semantics: a user primitive is not printed)"
   -- a function with two arguments and a `let`, against NumLean on the host
   exact (K := K) "rayleighK 4" (rayleighK 4) () (↑A, ↑V, ()) N
   let (_, dq) ← both (K := K) (rayleighK 4) () (↑A, ↑V, ()) N
@@ -223,17 +224,17 @@ def launches (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCL
   IO.println s!"Kernel: an integer primitive (max) with a proved range rule, {TestReal.name K}: device = host = \
     x[max(i - 5, 3)]"
 
-/-- **Not what the old test states**: `shiftMax` reads at `imaxP(gid - 5, 3)`, the result of an integer primitive
-with a proved range rule, and the old driver launched it with 32-bit integers. `Kernel.bound` asks the rule for a
-range without the ranges of the arguments, gets none, and so `Kernel.deviceWidth` gives no width. -/
+/-- `shiftMax` reads at `imaxP(gid - 5, 3)`, the result of an integer primitive with a proved range rule, and the
+old driver launched it with 32-bit integers. `imaxP` is a primitive made by a user, which no backend prints
+(NumLean's `LibOp` is closed): the launch runs the semantics. -/
 def knownFailures (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLType K KCL] [CLScalar K (CL K)]
     [CLReal K] [ROps K] [ROps KCL] {Kt KCLt : {r : Rank} → Shape r → Type} [SmallTensorOps K Kt]
     [SmallTensorOps KCL KCLt] [HasDefaultFlatRepr K (Buffer K)] [HasDefaultFlatRepr KCL (CLBuffer K)]
     [TestReal K] [KernelOps KCL] : IO Unit := do
   let x : Tensor K (Fin 30) := vec 30 fun i => TestReal.ofFloat (40.0 * g1 77 i)
-  exact (K := K) "shiftMax (32-bit integers)" shiftMax () (↑x, ()) 30 (.code .i32)
+  exact (K := K) "shiftMax (the semantics: a user primitive)" shiftMax () (↑x, ()) 30 .semantics
 
-/-- The checks that fail (see `knownFailures`); not part of `run`. -/
+/-- The launch of `shiftMax` runs the semantics (see `knownFailures`). -/
 def runKnownFailures : IO Unit := do
   knownFailures Float32
   if ← hasFp64 then knownFailures Float64

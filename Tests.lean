@@ -64,6 +64,7 @@ import OpenCLTests.KernelFresh
 import OpenCLTests.KernelCx
 import OpenCLTests.RingGenerated
 import OpenCLTests.Audit
+import OpenCLTests.Forged
 
 open NumLean
 
@@ -171,4 +172,6 @@ def main (args : List String) : IO UInt32 := do
   for (name, act) in kernelGroups do
     okK := (← runGroup name act) && okK
   let ok₂₈ ← runGroup "Audit" OpenCLTests.Audit.run
-  return if okK && ok₁ && ok₂ && ok₃ && ok₄ && ok₅ && ok₆ && ok₇ && ok₈ && ok₉ && ok₁₀ && ok₁₁ && ok₁₂ && ok₁₃ && ok₁₄ && ok₁₅ && ok₁₆ && ok₁₇ && ok₁₈ && ok₁₉ && ok₂₀ && ok₂₁ && ok₂₂ && ok₂₃ && ok₂₄ && ok₂₅ && ok₂₆ && ok₂₇ && ok₂₈ && ok₂₉ && ok₃₀ && ok₃₁ && ok₃₂ && ok₃₃ && ok₃₄ && ok₃₅ && ok₃₆ && ok₃₇ && ok₃₈ then 0 else 1
+  let ok₃₉ ← runGroup "ForgedChild" OpenCLTests.Forged.child
+  let ok₄₀ ← runGroup "Forged" OpenCLTests.Forged.run
+  return if okK && ok₁ && ok₂ && ok₃ && ok₄ && ok₅ && ok₆ && ok₇ && ok₈ && ok₉ && ok₁₀ && ok₁₁ && ok₁₂ && ok₁₃ && ok₁₄ && ok₁₅ && ok₁₆ && ok₁₇ && ok₁₈ && ok₁₉ && ok₂₀ && ok₂₁ && ok₂₂ && ok₂₃ && ok₂₄ && ok₂₅ && ok₂₆ && ok₂₇ && ok₂₈ && ok₂₉ && ok₃₀ && ok₃₁ && ok₃₂ && ok₃₃ && ok₃₄ && ok₃₅ && ok₃₆ && ok₃₇ && ok₃₈ && ok₃₉ && ok₄₀ then 0 else 1

@@ -156,14 +156,14 @@ def unopTests (ops : Operands) (name : String) (tol : Complex32 → Complex32 �
 
 /-- `re`, `im`: complex to real. -/
 def toRealTests (ops : Operands) (name : String) (tol : Float32 → Float32 → Bool)
-    (dev : CLComplex32 → CLFloat32) (host : Complex32 → Float32) : IO Unit := do
+    (dev : CLComplex32 → CLFloat32) (host : Complex32 → Float32) (onDevice : Bool := false) : IO Unit := do
   let mut stats : Stats := {}
   for i in [0:ops.vals.size] do
     for pa in [false, true] do
       let a := if pa then ops.pends[i]! else ops.hosts[i]!
       let tag := s!"{name} {i} pending={pa}"
       let (r, d) ← OpenCL.withCounters (inside dev a)
-      stats ← realResult tag pa tol stats d r (host ops.vals[i]!)
+      stats ← realResult tag (pa || onDevice) tol stats d r (host ops.vals[i]!)
   stats.report s!"complex {name}"
 
 /-- `make`: real × real to complex. -/
@@ -287,9 +287,10 @@ def branchChecks : IO Unit := do
   check ((Complex32.arg ⟨-1, 0⟩).toBits == (Complex32.arg ⟨-1, negZero⟩).toBits ^^^ 0x80000000)
     "Complex32.arg: the two sides of the branch cut are not ±π"
 
-/-- A unary function in both states over `fvals`. -/
+/-- A unary function in both states over `fvals`; `onDevice`: the device's function, which runs on the device
+for a host operand too. -/
 def fnTests (ops : Operands) (name : String) (tol : Complex32 → Complex32 → Bool)
-    (dev : CLComplex32 → CLComplex32) (host : Complex32 → Complex32) : IO Unit := do
+    (dev : CLComplex32 → CLComplex32) (host : Complex32 → Complex32) (onDevice : Bool := true) : IO Unit := do
   let mut stats : Stats := {}
   let mut rel : Float32 := 0
   for i in [0:ops.vals.size] do
@@ -298,14 +299,14 @@ def fnTests (ops : Operands) (name : String) (tol : Complex32 → Complex32 → 
       let tag := s!"{name} {i} ({ops.vals[i]!.re}, {ops.vals[i]!.im}) pending={pa}"
       let (r, d) ← OpenCL.withCounters (inside dev a)
       let expected := host ops.vals[i]!
-      stats ← complexResult tag pa tol stats d r expected
-      if pa then rel := max rel (relErr expected r.toHost)
+      stats ← complexResult tag (pa || onDevice) tol stats d r expected
+      if pa || onDevice then rel := max rel (relErr expected r.toHost)
   stats.report s!"complex {name} (max error relative to the result's size {rel} ε)"
 
 /-- A complex-to-real function (`abs`, `arg`) in both states over `fvals`. -/
 def fnRealTests (ops : Operands) (name : String) (ulp : Nat) (dev : CLComplex32 → CLFloat32)
-    (host : Complex32 → Float32) : IO Unit :=
-  toRealTests ops name (accPart ulp minNormal) dev host
+    (host : Complex32 → Float32) (onDevice : Bool := false) : IO Unit :=
+  toRealTests ops name (accPart ulp minNormal) dev host onDevice
 
 /-- `pow` in all four host/pending combinations over `powBases × powExps`. -/
 def powFnTests (zs ws : Operands) (tol : Complex32 → Complex32 → Bool) : IO Unit := do
@@ -320,18 +321,19 @@ def powFnTests (zs ws : Operands) (tol : Complex32 → Complex32 → Bool) : IO 
         let (r, d) ← OpenCL.withCounters
           (inside (fun p : CLComplex32 × CLComplex32 => CLComplex32.pow p.1 p.2) (a, b))
         let expected := Complex32.pow zs.vals[i]! ws.vals[j]!
-        stats ← complexResult tag (pa || pb) tol stats d r expected
-        if pa || pb then rel := max rel (relErr expected r.toHost)
+        -- the device's power: on the device for host operands too
+        stats ← complexResult tag true tol stats d r expected
+        rel := max rel (relErr expected r.toHost)
   stats.report s!"complex pow (max error relative to the result's size {rel} ε)"
 
 def fnRun : IO Unit := do
   branchChecks
   let fs ← mkOperands fvals
   fnRealTests fs "abs" 6 CLComplex32.abs Complex32.abs
-  fnRealTests fs "arg" 8 CLComplex32.arg Complex32.arg
+  fnRealTests fs "arg" 8 CLComplex32.arg Complex32.arg (onDevice := true)
   fnTests fs "log" (accFn 16 1e-6) CLComplex32.log Complex32.log
   fnTests fs "exp" (accFn 16 1e-6) CLComplex32.exp Complex32.exp
-  fnTests fs "sqrt" (accFn 16 1e-6) CLComplex32.sqrt Complex32.sqrt
+  fnTests fs "sqrt" (accFn 16 1e-6) CLComplex32.sqrt Complex32.sqrt (onDevice := false)
   fnTests fs "sin" (accFn 16 1e-6) CLComplex32.sin Complex32.sin
   fnTests fs "cos" (accFn 16 1e-6) CLComplex32.cos Complex32.cos
   fnTests fs "tan" (accFn 32 1e-6) CLComplex32.tan Complex32.tan

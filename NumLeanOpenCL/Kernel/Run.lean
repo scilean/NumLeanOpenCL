@@ -59,7 +59,16 @@ arguments bound as `DevPlan.launch` binds them and the integers that `Kernel.dev
   back;
 * the memo of the decisions of a launch (`decisionOf`, `Internal/Launch.lean`): `Kernel.deviceWidth` and
   `Kernel.deviceAllIn` are kept per kernel and numbers of the launch (`launchNums`: the grid, the sizes, the
-  extents, the `int` parameters, the ranges of the buffers of integers), which is everything they read;
+  extents, the `int` parameters, the ranges and the kinds of storage of the buffers of integers), which is
+  everything they read;
+* the handles of device buffers of integers (`CLBuffer.devInts32`, …, `Kernel/Buffers.lean`): that a `CLBuffer`
+  `b` holds `b.toBuffer`. A buffer of integers is its storage (NumLean's `IntStore`): its elements and length are
+  those of the storage, and a device handle has the type `DevInts c` of the integers `c` it holds, so no input
+  says it has other elements or another length than what the device reads; a storage that no compiled code reads
+  (`HostInts.elems`) runs the semantics (`Ins.devStoresOK`);
+* the device's elementary functions (`exp`, `log`, …: OpenCL built-ins) being one function: in a generated kernel
+  and in the scalar kernel they are the same built-in, the logical model of the device scalars (`devFn`,
+  `Data/Scalar/Float32.lean`), not the host's;
 * the binding of the arguments and the device grid (`DevPlan.launch`), the runtime (`CLBuffer.launchArgs`,
   `c/numleanopencl_launch.c`) and the memo of the plan and of the text by kernel object (`memoFor`);
 * the packed text (`packText`, `Kernel/Plan.lean`): a rewrite of the header of the text that NumLean prints, in

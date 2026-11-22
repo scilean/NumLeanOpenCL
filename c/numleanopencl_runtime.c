@@ -91,8 +91,13 @@ const char* numleanopencl_error_name(cl_int err) {
 #undef E
 }
 
+// A pure entry point that fails stops the program: it has no value to return that its logical body describes
+// (a default value would compute on with other values than the semantics: NumLeanNativeFalse
+// `device/runtime-cannot-start`). `lean_internal_panic` prints the message and exits with code 1, whatever
+// `LEAN_ABORT_ON_PANIC` says. The IO entry points report errors as IO errors instead.
 lean_object* numleanopencl_panic_msg(lean_object* dflt, const char* msg) {
-    return lean_panic_fn(dflt, lean_mk_string(msg));
+    lean_dec(dflt);
+    lean_internal_panic(msg);
 }
 
 lean_object* numleanopencl_panic_cl(lean_object* dflt, const char* what, cl_int err) {

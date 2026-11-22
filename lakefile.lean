@@ -9,8 +9,8 @@ package NumLeanOpenCL where
   -- NumLean's generic code specialised here calls `fma` (`NumLean/Interfaces/README.md`)
   moreLeancArgs := #["-mfma", "-ffp-contract=off"]
 
--- NumLean's `master` at c4273047.
-require NumLean from git "git@github.com:scilean/NumLean.git" @ "c427304797efd63a029b1798cdac975f32d7c7cf"
+-- NumLean's `kernel-port` at 689934b8 (`master` c4273047 and the kernel hardening).
+require NumLean from git "git@github.com:scilean/NumLean.git" @ "689934b83303f55e7a5f4ff91b07a5513914c21e"
 
 def hexByte (b : UInt8) : String :=
   let h := Nat.toDigits 16 b.toNat

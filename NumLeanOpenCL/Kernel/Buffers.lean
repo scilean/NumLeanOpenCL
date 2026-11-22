@@ -25,12 +25,15 @@ keeps the range), or for a buffer that is already on the device `AnyBuf.ofCLInt3
 and find the least and the greatest element; a range known by proof is attached with `AnyBuf.withRange` (nothing
 is read).
 
-**Logically** a device buffer of integers is its contents: `IntStore.toDevice` is the identity and
-`AnyBuf.ofCLInt32 b` has the storage `IntStore.i32 b.toBuffer`. At run time the storage is the device buffer
-(`IntStore.dev`; the bodies are in `Internal/Buffers.lean`), with the same width and signedness, so
-`Ins.istore` and the integer analysis of a launch see the same buffer either way.
+**A device buffer of integers is its contents and a handle typed by them** (`IntStore.dev`, NumLean's
+`Run/Buffers.lean`): the contents are computed only when the semantics reads them (a `Thunk`: one download), the
+width, signedness and number of the integers are known at once, and the handle has the type `DevInts c` of the
+integers `c` it holds. The only functions that make such a handle are `CLBuffer.devInts32`, `devInts64`,
+`devIntsU32`, `devIntsU64` (opaque, `@[implemented_by]` the buffer object): **the trusted assumption** is that a
+`CLBuffer` `b` holds `b.toBuffer`. So a buffer of integers on the device holds what the semantics reads, and has
+the length the semantics reads, by construction: no value says otherwise.
 
-There are no theorems.
+Proof obligations kept here: `IntStore.Lemmas.get_toDevice`, `kind_toDevice`.
 -/
 
 @[expose] public section
@@ -39,10 +42,62 @@ namespace NumLean.KernelLang
 
 open NumLean NumLean.Tensor
 
-/-- The storage of a buffer of integers on the device: a host buffer is uploaded once (one allocation, the bytes
-up, no sync) and the launches that take it upload nothing. Logically the same storage. -/
-@[implemented_by IntStore.toDeviceImpl]
-def IntStore.toDevice (st : IntStore) : IntStore := st
+/-- **The handle of a device buffer of 32-bit integers** for the integers it holds. Logically unspecified (the
+type has no other value); at run time the buffer object. Trusted: `b` holds `b.toBuffer`. -/
+@[implemented_by _root_.NumLean.CLBuffer.devInts32Impl]
+opaque _root_.NumLean.CLBuffer.devInts32 (b : CLBuffer Int32) : DevInts (.i32 b.toBuffer)
+
+/-- The handle of a device buffer of 64-bit integers (see `CLBuffer.devInts32`). -/
+@[implemented_by _root_.NumLean.CLBuffer.devInts64Impl]
+opaque _root_.NumLean.CLBuffer.devInts64 (b : CLBuffer Int64) : DevInts (.i64 b.toBuffer)
+
+/-- The handle of a device buffer of unsigned 32-bit integers (see `CLBuffer.devInts32`). -/
+@[implemented_by _root_.NumLean.CLBuffer.devIntsU32Impl]
+opaque _root_.NumLean.CLBuffer.devIntsU32 (b : CLBuffer UInt32) : DevInts (.u32 b.toBuffer)
+
+/-- The handle of a device buffer of unsigned 64-bit integers (see `CLBuffer.devInts32`). -/
+@[implemented_by _root_.NumLean.CLBuffer.devIntsU64Impl]
+opaque _root_.NumLean.CLBuffer.devIntsU64 (b : CLBuffer UInt64) : DevInts (.u64 b.toBuffer)
+
+/-- The storage of the integers of a device buffer of 32-bit integers (no download). -/
+def IntStore.ofCL32 (b : CLBuffer Int32) : IntStore :=
+  .dev (Thunk.mk fun _ => .i32 b.toBuffer) (4, true) b.size rfl (CLBuffer.size_toBuffer b) b.devInts32
+
+/-- The storage of the integers of a device buffer of 64-bit integers (no download). -/
+def IntStore.ofCL64 (b : CLBuffer Int64) : IntStore :=
+  .dev (Thunk.mk fun _ => .i64 b.toBuffer) (8, true) b.size rfl (CLBuffer.size_toBuffer b) b.devInts64
+
+/-- The storage of the integers of a device buffer of unsigned 32-bit integers (no download). -/
+def IntStore.ofCLU32 (b : CLBuffer UInt32) : IntStore :=
+  .dev (Thunk.mk fun _ => .u32 b.toBuffer) (4, false) b.size rfl (CLBuffer.size_toBuffer b) b.devIntsU32
+
+/-- The storage of the integers of a device buffer of unsigned 64-bit integers (no download). -/
+def IntStore.ofCLU64 (b : CLBuffer UInt64) : IntStore :=
+  .dev (Thunk.mk fun _ => .u64 b.toBuffer) (8, false) b.size rfl (CLBuffer.size_toBuffer b) b.devIntsU64
+
+/-- **The storage of a buffer of integers on the device**: a host buffer is uploaded once (one allocation, the
+bytes up, no sync) and the launches that take it upload nothing; integers that no compiled code reads
+(`HostInts.elems`) and a device buffer stay. The integers are the same (`IntStore.Lemmas.get_toDevice`). -/
+def IntStore.toDevice : IntStore → IntStore
+  | .host (.i32 b) => .dev (Thunk.mk fun _ => .i32 b) (4, true) b.size rfl rfl
+      ((CLBuffer.toBuffer_ofBuffer b) ▸ (CLBuffer.ofBuffer b).devInts32)
+  | .host (.i64 b) => .dev (Thunk.mk fun _ => .i64 b) (8, true) b.size rfl rfl
+      ((CLBuffer.toBuffer_ofBuffer b) ▸ (CLBuffer.ofBuffer b).devInts64)
+  | .host (.u32 b) => .dev (Thunk.mk fun _ => .u32 b) (4, false) b.size rfl rfl
+      ((CLBuffer.toBuffer_ofBuffer b) ▸ (CLBuffer.ofBuffer b).devIntsU32)
+  | .host (.u64 b) => .dev (Thunk.mk fun _ => .u64 b) (8, false) b.size rfl rfl
+      ((CLBuffer.toBuffer_ofBuffer b) ▸ (CLBuffer.ofBuffer b).devIntsU64)
+  | st => st
+
+/-- Moving a storage to the device keeps its integers. (Proof obligation of `AnyBuf.toDevice`.) -/
+theorem IntStore.Lemmas.get_toDevice (st : IntStore) (j : Nat) : st.toDevice.get j = st.get j := by
+  rcases st with c | _ <;> try rfl
+  rcases c <;> rfl
+
+/-- Moving a storage to the device keeps its kind. (Proof obligation of `AnyBuf.toDevice`.) -/
+theorem IntStore.Lemmas.kind_toDevice (st : IntStore) : st.toDevice.kind = st.kind := by
+  rcases st with c | _ <;> try rfl
+  rcases c <;> rfl
 
 section
 
@@ -51,70 +106,35 @@ variable {R Rs : Type} {Rt : {r : Rank} → Shape r → Type} [SmallTensorOps R 
 
 /-- A device buffer of 32-bit integers as a buffer of integers: it stays on the device (no upload per launch).
 `dims` are the extents of its axes. -/
-@[implemented_by AnyBuf.ofCLInt32Impl]
 def AnyBuf.ofCLInt32 (b : CLBuffer Int32) (dims : List Nat) : AnyBuf R .int :=
-  .ints b.size dims (fun j => (b.toBuffer.toArray.getD j 0).toInt) (.i32 b.toBuffer) ⟨-2147483648, 2147483647⟩
-    (fun j => by
-      have h1 := Int32.le_toInt (b.toBuffer.toArray.getD j 0)
-      have h2 := Int32.toInt_lt (b.toBuffer.toArray.getD j 0)
-      constructor <;> dsimp only <;> omega)
+  .ints (IntStore.ofCL32 b) dims ⟨-2147483648, 2147483647⟩ (IntStore.Lemmas.get_i32_mem b.toBuffer)
     (by constructor <;> decide)
 
 /-- A device buffer of 64-bit integers as a buffer of integers: it stays on the device. -/
-@[implemented_by AnyBuf.ofCLInt64Impl]
 def AnyBuf.ofCLInt64 (b : CLBuffer Int64) (dims : List Nat) : AnyBuf R .int :=
-  .ints b.size dims (fun j => (b.toBuffer.toArray.getD j 0).toInt) (.i64 b.toBuffer)
-    ⟨-9223372036854775808, 9223372036854775807⟩
-    (fun j => by
-      have h1 := Int64.le_toInt (b.toBuffer.toArray.getD j 0)
-      have h2 := Int64.toInt_lt (b.toBuffer.toArray.getD j 0)
-      constructor <;> dsimp only <;> omega)
-    (by constructor <;> decide)
+  .ints (IntStore.ofCL64 b) dims ⟨-9223372036854775808, 9223372036854775807⟩
+    (IntStore.Lemmas.get_i64_mem b.toBuffer) (by constructor <;> decide)
 
 /-- **A device buffer of 32-bit integers as a buffer of integers with the exact range of its elements** (and
 zero): it stays on the device, and the range is found by one pass over its contents, downloaded once when the
 buffer is made (one sync; no upload and no sync at a launch). A launch that reads indices from it computes with
 32-bit integers when the indices and the sizes allow it. -/
-@[implemented_by AnyBuf.ofCLInt32RangedImpl]
 def AnyBuf.ofCLInt32Ranged (b : CLBuffer Int32) (dims : List Nat) : AnyBuf R .int :=
-  let a := b.toBuffer.toArray
-  let r := Bound.rangeOf a.size fun j _ => (a.getD j 0).toInt
-  .ints b.size dims (fun j => (a.getD j 0).toInt) (.i32 b.toBuffer) r.1
-    (fun j => by
-      by_cases h : j < a.size
-      · exact r.2.2.2 j h
-      · have h0 : a.getD j 0 = 0 := by simp [Array.getD, h]
-        have h1 : (0 : Int32).toInt = 0 := by decide
-        rw [h0, h1]
-        exact ⟨r.2.1, r.2.2.1⟩)
-    ⟨r.2.1, r.2.2.1⟩
+  AnyBuf.ofRanged (IntStore.ofCL32 b) dims
 
 /-- **A device buffer of 64-bit integers as a buffer of integers with the exact range of its elements** (and
 zero), as `AnyBuf.ofCLInt32Ranged`: with elements below `2 ^ 31` in magnitude, a launch that reads them may
 compute with 32-bit integers. -/
-@[implemented_by AnyBuf.ofCLInt64RangedImpl]
 def AnyBuf.ofCLInt64Ranged (b : CLBuffer Int64) (dims : List Nat) : AnyBuf R .int :=
-  let a := b.toBuffer.toArray
-  let r := Bound.rangeOf a.size fun j _ => (a.getD j 0).toInt
-  .ints b.size dims (fun j => (a.getD j 0).toInt) (.i64 b.toBuffer) r.1
-    (fun j => by
-      by_cases h : j < a.size
-      · exact r.2.2.2 j h
-      · have h0 : a.getD j 0 = 0 := by simp [Array.getD, h]
-        have h1 : (0 : Int64).toInt = 0 := by decide
-        rw [h0, h1]
-        exact ⟨r.2.1, r.2.2.1⟩)
-    ⟨r.2.1, r.2.2.1⟩
+  AnyBuf.ofRanged (IntStore.ofCL64 b) dims
 
 /-- A device buffer of unsigned 32-bit integers as a buffer of `u32`: it stays on the device. -/
-@[implemented_by AnyBuf.ofCLUInt32Impl]
 def AnyBuf.ofCLUInt32 (b : CLBuffer UInt32) (dims : List Nat) : AnyBuf R (.uint false) :=
-  .u32s b.size dims (fun j => b.toBuffer.toArray.getD j 0) (.u32 b.toBuffer)
+  .u32s (IntStore.ofCLU32 b) dims rfl
 
 /-- A device buffer of unsigned 64-bit integers as a buffer of `u64`: it stays on the device. -/
-@[implemented_by AnyBuf.ofCLUInt64Impl]
 def AnyBuf.ofCLUInt64 (b : CLBuffer UInt64) (dims : List Nat) : AnyBuf R (.uint true) :=
-  .u64s b.size dims (fun j => b.toBuffer.toArray.getD j 0) (.u64 b.toBuffer)
+  .u64s (IntStore.ofCLU64 b) dims rfl
 
 end
 
@@ -130,9 +150,9 @@ then stays on the device. The elements, the extents and the proved range of a bu
 def AnyBuf.toDevice : {τ : Ty} → AnyBuf K τ → AnyBuf KCL τ
   | _, .scalar d x => .scalar d (Tensor.ofHost x)
   | _, .array d x => .array d (Tensor.ofHost x)
-  | _, .ints m d g st r h z => .ints m d g st.toDevice r h z
-  | _, .u32s m d g st => .u32s m d g st.toDevice
-  | _, .u64s m d g st => .u64s m d g st.toDevice
+  | _, .ints st d r h z => .ints st.toDevice d r (fun j => IntStore.Lemmas.get_toDevice st j ▸ h j) z
+  | _, .u32s st d h => .u32s st.toDevice d ((IntStore.Lemmas.kind_toDevice st).trans h)
+  | _, .u64s st d h => .u64s st.toDevice d ((IntStore.Lemmas.kind_toDevice st).trans h)
 
 /-- **Host inputs on the device**, buffer by buffer (`AnyBuf.toDevice`). -/
 def Ins.toDevice : (Γ : List Ty) → Ins K Γ → Ins KCL Γ

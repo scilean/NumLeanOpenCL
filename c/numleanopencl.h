@@ -77,7 +77,8 @@ cl_command_queue numleanopencl_queue(void);
 // "CL_OUT_OF_RESOURCES"; "CL_UNKNOWN_ERROR" for an unknown code.
 const char* numleanopencl_error_name(cl_int err);
 
-// Pure entry points panic and return `dflt` (a valid value of the result type, consumed here).
+// Pure entry points that fail stop the program (`lean_internal_panic`: the message, exit code 1); `dflt` is
+// consumed and never returned.
 // The message is "NumLeanOpenCL: <what> failed: <error name> (<code>)".
 lean_object* numleanopencl_panic_cl(lean_object* dflt, const char* what, cl_int err);
 lean_object* numleanopencl_panic_msg(lean_object* dflt, const char* msg);

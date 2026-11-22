@@ -77,13 +77,19 @@ def int64In? {R Rs : Type} [ROps R] {Rt : {r : Rank} → Shape r → Type} [Smal
   if h : Nat.all n (fun j hj => decide (lo ≤ ((flatT x)[(⟨j, hj⟩ : Fin n)]).toInt
       ∧ ((flatT x)[(⟨j, hj⟩ : Fin n)]).toInt ≤ hi)) = true then
     some ((AnyBuf.ofInt64 (R := R) x).withRange (min lo 0) (max hi 0) (fun j => by
-      show min lo 0 ≤ (if hj : j < n then ((flatT x)[(⟨j, hj⟩ : Fin n)]).toInt else 0)
-        ∧ (if hj : j < n then ((flatT x)[(⟨j, hj⟩ : Fin n)]).toInt else 0) ≤ max hi 0
-      split
-      · rename_i hj
+      have hs : x.data.size = n * 1 := x.size_data
+      show min lo 0 ≤ (if h : j < x.data.size then (x.data.get j h).toInt else 0)
+        ∧ (if h : j < x.data.size then (x.data.get j h).toInt else 0) ≤ max hi 0
+      by_cases hj : j < n
+      · have hj' : j < x.data.size := by omega
+        have e : (flatT x)[(⟨j, hj⟩ : Fin n)] = x.data.get j hj' :=
+          Tensor.Lemmas.getElem_eq_get_data (flatT x) ⟨j, hj⟩ hj'
         have := of_decide_eq_true (Lemmas.natAll_apply h j hj)
+        simp only [hj', ↓reduceDIte]
+        rw [← e]
         omega
-      · omega))
+      · simp only [show ¬ j < x.data.size by omega, ↓reduceDIte]
+        omega))
   else none
 
 /-- `f a` computed when the action runs, with the counters of the computation; `a` is held by the call alone. -/
