@@ -2,192 +2,174 @@ module
 
 public import NumLeanOpenCL.Data.Ring
 public import NumLeanOpenCL.Kernel.Run
+public import NumLeanOpenCL.Kernel.RingInstance
 public import NumLean.Kernel.Ops.Map
+public import NumLean.Kernel.Ops.MapLemmas
+public import NumLean.Kernel.Ops.MapReduce
+public import NumLean.Kernel.Ops.MapReduceLemmas
 public import NumLean.Interface.TensorKernel
-public import NumLean.Interface.Host.Internal.TensorKernel
-public import NumLean.Interface.MapExpr.C
-public import NumLean.Scalar.Float32
-public import NumLean.Scalar.Float64
+public import NumLeanOpenCL.Spec.MaxFloat32
+public import NumLeanOpenCL.Spec.MaxFloat64
 
 /-!
-# Kernel maps: NumLean's `TensorKernelOps` on device tensors (plan Phase 10, s4)
+# Kernel maps: NumLean's `TensorKernelOps` on device tensors
 
 `Tensor.map`, `zipWith`, `mapMax`, `mapSum` (and through them NumLean's `maxEntry`, `minEntry`, `sumExpSub`,
 `logSumExp`, `softmax`) on `(CL K)^[n]` for `K = Float32, Float64` (`instTensorKernelOpsCLFloat32`,
-`instTensorKernelOpsCLFloat64`):
+`instTensorKernelOpsCLFloat64`). **Every method is NumLean's kernel language**, launched by the instance
+`KernelOps (CL K)` of this library (`Kernel/Run.lean`); no trusted code of this library beyond that launch.
 
-* **`tensorMap`, `tensorZip` are NumLean's kernel language**: one launch in place of the kernel of the tree through
-  the layouts of any rank (`KernelLang.Ops.map`, `Ops.zip`: `MapExpr.mapN` over the normalised axes), by the
-  instance `KernelOps (CL K)` of this library (`Kernel/Run.lean`). Logically each is the kernel's semantics, which
-  is `Vector.tensorMap f` exactly (`KernelLang.Ops.Lemmas.toVector_map`, `toVector_zip`: the tree computes `f` in
-  the model of the device scalars); no trusted code of this library beyond the launch of `KernelOps`. The kernel
-  object of a call site is built once (`MapExpr.mapFamCached`), so its text is printed once per process. The
-  hand-written kernels `kmap`, `kzip` are kept as a reference (`HandWritten/Map.lean`).
-* **The reductions** run the hand-written trees of `opencl/kmap.cl` (`c/numleanopencl_kmap.c`) with the tree printed
-  into them: `prelude k` is the text compiled before `opencl/kmap.cl`: `KF1(v0)` is `k.toCExpr` with this backend's
-  names (`clKernelNames`: OpenCL's overloaded `fabs`, `sqrt`, `exp`, `log`, `sin`, `cos`, and `k_min`/`k_max`,
-  NumLean's NaN-propagating `ROps.min`/`ROps.max`), literals as exact hexadecimal constants of the host value;
-  `KPARAMS`/`KLOAD` declare and read the parameters (plan rule 2: a pending parameter is read on the device, no
-  sync). `mapMax` is logically NumLean's left fold (`ArrayType.tensorMapMax`); its order-preserving tree
-  (`kmax_stage1/2`, the tree of `maxEntry`, Phase 9 (a)) is that left fold for every group count, which is trusted
-  (an equality of `ROps.max` trees that the logic cannot prove over the opaque floats). `mapSum` is an **admissible
-  value** in the sense of Phase 8 (`tensorMapSum_admissible`). A kernel of the language for these two would need
-  that tree as a theorem (the max) or a reduction whose order meets the admissibility of this backend (the sum).
-* There is **no `LawfulTensorKernelOps` instance**: the reductions are not NumLean's left folds bit for bit.
+* `tensorMap`, `tensorZip`: one launch in place of the kernel of the tree through the layouts of any rank
+  (`KernelLang.Ops.map`, `Ops.zip`); exactly `Vector.tensorMap f` (`CLKernel.Lemmas.toVector_tensorMap32`, …): the
+  tree computes `f` in the model of the device scalars;
+* `tensorMapMax`: **the left fold of `ROps.max` by segments, on two levels** (`KernelLang.Ops.mapMaxSeg2`): the maxima
+  of the segments of `⌈∛n⌉` consecutive entries in parallel (`MapExpr.maxSegN`), the maxima of the segments of
+  `⌈∛n⌉` of these, then their left fold by one work item. The
+  law of `LawfulTensorKernelOps` fixes the order of the fold; folding the segments separately and then their maxima
+  is that fold because `ROps.max` is associative on the device scalars (`Spec.CLFloat32.rmax_assoc`, proved from
+  Lean's model of the floats, `Spec/MaxFloat32.lean`): exactly the fold of the law
+  (`CLKernel.Lemmas.tensorMapMax_eq_foldl32`, …);
+* `tensorMapSum`: the tree at the entries of the layout gathered into a fresh tensor in parallel (`Ops.gmap`), then
+  **the device's sum** (`TensorRingOps.tensorSum` of `Kernel/RingInstance.lean`, a parallel reduction with the
+  rounding law of `LawfulRoundingTensorRingOps`): `CLKernel.Lemmas.tensorMapSum_eq32` (its value) and NumLean's
+  `Ops.Lemmas.getElem_gmap_eq` (the entries are `f` of the entries). It is not NumLean's left fold, so the instance
+  is not lawful.
+
+`MapCode₁`, `MapCode₂` (`instMapCode₁CLFloat32`, …): **the code of a tree at a call site** of `Tensor.map`, `zipWith`:
+the same launch, inlined at the call site, so that where the tree is a closed term its kernels are built once (the
+table `MapExpr.mapFamTable` of a closed tree is a closed term) and the launch hands the backend the same kernel
+object at every call. Through the instance of `TensorKernelOps`, which receives the tree as a value, only the
+kernel of the rank of the call is built at a call (`LazyCached`).
+
+The hand-written kernels of `opencl/kmap.cl` are kept as a reference (`HandWritten/Map.lean`).
 -/
 
 public section
 
 namespace NumLean
 
-namespace CLKernel
+open Tensor KernelLang
 
-open Tensor
-open CLScalar (layoutExtents layoutOffset layoutStrides)
+/-- The smallest `c` with `n ≤ c³`, searched from `c`. -/
+def CLKernel.cbrtUp (n : Nat) (c : Nat) : Nat → Nat
+  | 0 => c
+  | fuel + 1 => if n ≤ c * c * c then c else CLKernel.cbrtUp n (c + 1) fuel
 
-/-- A real device scalar type whose kernel maps this backend prints: the C spelling of a host literal. -/
-class CLKernelScalar (K : Type) where
-  /-- The literal `x` as an exact C/OpenCL constant of the device type. -/
-  cLit : K → String
+/-- The length of the segments of the fold of the maximum of `n` entries on two levels: `⌈∛n⌉`, at least `32`. -/
+def CLKernel.segLen (n : Nat) : Nat := max 32 (CLKernel.cbrtUp n 1 4096)
 
-instance : CLKernelScalar Float32 := ⟨Float32.toCHexLiteral⟩
-instance : CLKernelScalar Float64 := ⟨Float64.toCHexLiteral⟩
-
-/-- This backend's names for `MapExpr.toCExpr`: OpenCL's overloaded built-ins and the `k_min`/`k_max` of
-`opencl/kmap.cl`; a literal is printed from its host value (`toHost` of a literal is a host scalar: no sync). -/
-def clKernelNames {K KCL : Type} [OpenCLType K KCL] [CLKernelScalar K] : MapCNames KCL where
-  lit c := CLKernelScalar.cLit (OpenCLType.toHost c : K)
-  abs := "fabs"
-  sqrt := "sqrt"
-  exp := "exp"
-  log := "log"
-  sin := "sin"
-  cos := "cos"
-  min := "k_min"
-  max := "k_max"
-
-/-- The generated prelude of `opencl/kmap.cl` for the tree `k` of `nvar` inputs (1 or 2) and `nparam`
-parameters: `KPARAMS`, `KLOAD` and `KF1`/`KF2`. -/
-def prelude {K KCL : Type} [OpenCLType K KCL] [CLKernelScalar K] {nvar nparam : Nat}
-    (k : MapExpr KCL nvar nparam) : String :=
-  let ps := List.range nparam
-  let decls := String.join (ps.map fun i => s!", T p{i}_val, __global const T* p{i}_buf, int p{i}_dev")
-  let loads := String.join (ps.map fun i => s!"T p{i} = p{i}_dev ? p{i}_buf[0] : p{i}_val; ")
-  let args := String.intercalate ", " ((List.range nvar).map fun i => s!"v{i}")
-  s!"#define KPARAMS {decls}\n#define KLOAD {loads}\n#define KF{nvar}({args}) " ++
-    k.toCExpr (clKernelNames (K := K)) ++ "\n"
-
-section Raw
-
--- The `…Raw` externs keep `KCL`: an `OpenCLType` binder would become an extern argument.
-variable {K : Type} {KCL : Type}
-
-/-- The order-preserving max tree of `KF1` over the layout (kernels `kmax_stage1/2`), a pending scalar. `dflt` only
-gives this unsafe body a value. -/
-@[extern "numleanopencl_kmap_max"]
-unsafe def mapMaxRaw {e : @& Nat} [_inst : @& ByteRepr K e] [NeZero e] (dflt : @& KCL) (_prelude : @& String)
-    (_params : @& Array KCL) (_xs : @& CLBuffer K) (_extents : @& Array USize) (_off : USize)
-    (_strides : @& Array USize) : KCL :=
-  dflt
-
-/-- The sum tree of `KF1` over the layout (kernels `ksum_stage1/2`), a pending scalar. -/
-@[extern "numleanopencl_kmap_sum"]
-unsafe def mapSumRaw {e : @& Nat} [_inst : @& ByteRepr K e] [NeZero e] (dflt : @& KCL) (_prelude : @& String)
-    (_params : @& Array KCL) (_xs : @& CLBuffer K) (_extents : @& Array USize) (_off : USize)
-    (_strides : @& Array USize) : KCL :=
-  dflt
-
-end Raw
-
--- Every declaration below takes the same binders explicitly (`implemented_by` compares the types).
-
-/-! ### `tensorMapMax` -/
-
-/-- Run-time body of `tensorMapMax`: the order-preserving max tree. -/
-@[inline] unsafe def tensorMapMaxImpl {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
-    [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)] [CLKernelScalar K]
-    [Inhabited K] [RingOps K] [Star K] [HasDefaultFlatRepr K (Buffer K)] [CLRoundingSpec K]
-    {nparam : Nat} (f : CL K → CL K) (k : MapExpr (CL K) 1 nparam)
-    (params : Fin nparam → CL K) (_hk : IsMap₁ k params f) {m n : Nat} (xs : (CL K)^[n])
-    (xmap : Layout h(m + 1) h(n)) : CL K :=
-  mapMaxRaw (e := e) (OpenCLType.toDevice (default : K)) (prelude (K := K) k) (Array.ofFn params) xs.data
-    (layoutExtents h(m + 1)) (layoutOffset xmap) (layoutStrides xmap)
-
-/-- The maximum of `f` over the `m + 1` entries of the layout: logically NumLean's `ArrayType.tensorMapMax` (the
-left fold of `ROps.max` from the first entry); at run time the order-preserving tree of `maxEntry`, which is that
-fold for every group count (`ROps.max` is associative with identity `-∞`, Phase 9 (a)). -/
-@[expose, implemented_by tensorMapMaxImpl]
-def tensorMapMax {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
-    [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)] [CLKernelScalar K]
-    [Inhabited K] [RingOps K] [Star K] [HasDefaultFlatRepr K (Buffer K)] [CLRoundingSpec K]
-    {nparam : Nat} (f : CL K → CL K) (k : MapExpr (CL K) 1 nparam)
-    (params : Fin nparam → CL K) (hk : IsMap₁ k params f) {m n : Nat} (xs : (CL K)^[n])
-    (xmap : Layout h(m + 1) h(n)) : CL K :=
-  ArrayType.tensorMapMax f xs xmap
-
-/-! ### `tensorMapSum`: an admissible value -/
-
-/-- The logical value of `tensorMapSum`: what some lawful host kernel returns for the sum over `xmap` of the
-mapped entries (`CLRoundingSpec.SumOK`), moved to the device. -/
-noncomputable def tensorMapSumSpec {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
-    [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)] [CLKernelScalar K]
-    [Inhabited K] [RingOps K] [Star K] [HasDefaultFlatRepr K (Buffer K)] [CLRoundingSpec K]
-    (f : CL K → CL K) {r : Rank} {n : Nat} {shape : Shape r} (xs : (CL K)^[n]) (xmap : Layout shape h(n)) :
-    CL K :=
-  OpenCLType.toDevice (Classical.choose (CLRoundingSpec.sumOK_exists
-    (Tensor.toHost (X := K) (Tensor.ofVector (xs.toVector.map f) : (CL K)^[n])) xmap))
-
-/-- Run-time body of `tensorMapSum`: the sum tree. -/
-@[inline] unsafe def tensorMapSumImpl {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
-    [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)] [CLKernelScalar K]
-    [Inhabited K] [RingOps K] [Star K] [HasDefaultFlatRepr K (Buffer K)] [CLRoundingSpec K]
-    {nparam : Nat} (f : CL K → CL K) (k : MapExpr (CL K) 1 nparam)
-    (params : Fin nparam → CL K) (_hk : IsMap₁ k params f) {r : Rank} {n : Nat} {shape : Shape r}
-    (xs : (CL K)^[n]) (xmap : Layout shape h(n)) : CL K :=
-  mapSumRaw (e := e) (OpenCLType.toDevice (default : K)) (prelude (K := K) k) (Array.ofFn params) xs.data
-    (layoutExtents shape) (layoutOffset xmap) (layoutStrides xmap)
-
-/-- The sum of `f` over the entries of the layout on a device tensor, in an unspecified order: logically an
-admissible value (`tensorMapSum_admissible`); at run time the sum tree of `tensorSum` (two launches, no sync). -/
-@[expose, implemented_by tensorMapSumImpl]
-def tensorMapSum {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
-    [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)] [CLKernelScalar K]
-    [Inhabited K] [RingOps K] [Star K] [HasDefaultFlatRepr K (Buffer K)] [CLRoundingSpec K]
-    {nparam : Nat} (f : CL K → CL K) (k : MapExpr (CL K) 1 nparam)
-    (params : Fin nparam → CL K) (hk : IsMap₁ k params f) {r : Rank} {n : Nat} {shape : Shape r}
-    (xs : (CL K)^[n]) (xmap : Layout shape h(n)) : CL K :=
-  tensorMapSumSpec f xs xmap
-
-/-- `tensorMapSum` brought to the host is what some lawful host kernel returns for the sum of the mapped
-entries. -/
-theorem tensorMapSum_admissible {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
-    [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)] [CLKernelScalar K]
-    [Inhabited K] [RingOps K] [Star K] [HasDefaultFlatRepr K (Buffer K)] [CLRoundingSpec K]
-    {nparam : Nat} (f : CL K → CL K) (k : MapExpr (CL K) 1 nparam)
-    (params : Fin nparam → CL K) (hk : IsMap₁ k params f) {r : Rank} {n : Nat} {shape : Shape r}
-    (xs : (CL K)^[n]) (xmap : Layout shape h(n)) :
-    CLRoundingSpec.SumOK (Tensor.toHost (X := K) (Tensor.ofVector (xs.toVector.map f) : (CL K)^[n])) xmap
-      (OpenCLType.toHost (tensorMapSum (e := e) f k params hk xs xmap)) := by
-  rw [tensorMapSum, tensorMapSumSpec, OpenCLType.toHost_toDevice]
-  exact Classical.choose_spec (CLRoundingSpec.sumOK_exists _ _)
-
-end CLKernel
-
-/-- **The element-wise maps of `CL Float32`**: `tensorMap` and `tensorZip` are **NumLean's kernel language**, one
-launch in place of the kernel of the tree through the layouts (`KernelLang.Ops.map`, `Ops.zip`, by the instance
-`KernelOps CLFloat32`); the reductions run the hand-written trees of `opencl/kmap.cl` (`CLKernel.tensorMapMax`,
-`tensorMapSum`). -/
+/-- **The element-wise maps and map-reductions of `CL Float32`**: launches of NumLean's kernels (see the module
+documentation). -/
 instance (priority := high) instTensorKernelOpsCLFloat32 : TensorKernelOps (CLBuffer Float32) CLFloat32 where
-  tensorMap _ k params _ _ _ _ xs xmap hx := KernelLang.Ops.map k params xs xmap hx
-  tensorZip _ k params _ _ _ _ _ xs xmap hx ys ymap := KernelLang.Ops.zip k params xs xmap hx ys ymap
-  tensorMapMax := CLKernel.tensorMapMax (e := 4)
-  tensorMapSum := CLKernel.tensorMapSum (e := 4)
+  tensorMap _ k params _ _ _ _ xs xmap hx := Ops.map k params xs xmap hx
+  tensorZip _ k params _ _ _ _ _ xs xmap hx ys ymap := Ops.zip k params xs xmap hx ys ymap
+  tensorMapMax _ k params _ m _ xs xmap :=
+    Ops.mapMaxSeg2 (CLKernel.segLen (m + 1)) (CLKernel.segLen (m + 1)) k params xs xmap
+  tensorMapSum _ k params _ _ _ _ xs xmap := TensorRingOps.tensorSum (Ops.gmap k params xs xmap) (Layout.id _)
 
-/-- **The element-wise maps of `CL Float64`**: as for `CL Float32` (`instTensorKernelOpsCLFloat32`). -/
+/-- **The element-wise maps and map-reductions of `CL Float64`**: as for `CL Float32`. -/
 instance (priority := high) instTensorKernelOpsCLFloat64 : TensorKernelOps (CLBuffer Float64) CLFloat64 where
-  tensorMap _ k params _ _ _ _ xs xmap hx := KernelLang.Ops.map k params xs xmap hx
-  tensorZip _ k params _ _ _ _ _ xs xmap hx ys ymap := KernelLang.Ops.zip k params xs xmap hx ys ymap
-  tensorMapMax := CLKernel.tensorMapMax (e := 8)
-  tensorMapSum := CLKernel.tensorMapSum (e := 8)
+  tensorMap _ k params _ _ _ _ xs xmap hx := Ops.map k params xs xmap hx
+  tensorZip _ k params _ _ _ _ _ xs xmap hx ys ymap := Ops.zip k params xs xmap hx ys ymap
+  tensorMapMax _ k params _ m _ xs xmap :=
+    Ops.mapMaxSeg2 (CLKernel.segLen (m + 1)) (CLKernel.segLen (m + 1)) k params xs xmap
+  tensorMapSum _ k params _ _ _ _ xs xmap := TensorRingOps.tensorSum (Ops.gmap k params xs xmap) (Layout.id _)
+
+/-- **The code of the map of a tree at a call site, `CL Float32`**: the launch of the instance, inlined. -/
+@[inline] instance instMapCode₁CLFloat32 {nparam : Nat} (k : MapExpr CLFloat32 1 nparam) :
+    MapCode₁ (CLBuffer Float32) k :=
+  ⟨some ⟨fun _ params _ _ _ _ xs xmap hx => Ops.map k params xs xmap hx,
+    fun f params hk _ _ _ xs xmap hx => Ops.Lemmas.toVector_map k params f hk xs xmap hx⟩⟩
+
+/-- **The code of the zip of a tree at a call site, `CL Float32`**. -/
+@[inline] instance instMapCode₂CLFloat32 {nparam : Nat} (k : MapExpr CLFloat32 2 nparam) :
+    MapCode₂ (CLBuffer Float32) k :=
+  ⟨some ⟨fun _ params _ _ _ _ _ xs xmap hx ys ymap => Ops.zip k params xs xmap hx ys ymap,
+    fun f params hk _ _ _ _ xs xmap hx ys ymap => Ops.Lemmas.toVector_zip k params f hk xs xmap hx ys ymap⟩⟩
+
+/-- **The code of the map of a tree at a call site, `CL Float64`**. -/
+@[inline] instance instMapCode₁CLFloat64 {nparam : Nat} (k : MapExpr CLFloat64 1 nparam) :
+    MapCode₁ (CLBuffer Float64) k :=
+  ⟨some ⟨fun _ params _ _ _ _ xs xmap hx => Ops.map k params xs xmap hx,
+    fun f params hk _ _ _ xs xmap hx => Ops.Lemmas.toVector_map k params f hk xs xmap hx⟩⟩
+
+/-- **The code of the zip of a tree at a call site, `CL Float64`**. -/
+@[inline] instance instMapCode₂CLFloat64 {nparam : Nat} (k : MapExpr CLFloat64 2 nparam) :
+    MapCode₂ (CLBuffer Float64) k :=
+  ⟨some ⟨fun _ params _ _ _ _ _ xs xmap hx ys ymap => Ops.zip k params xs xmap hx ys ymap,
+    fun f params hk _ _ _ _ xs xmap hx ys ymap => Ops.Lemmas.toVector_zip k params f hk xs xmap hx ys ymap⟩⟩
+
+namespace CLKernel.Lemmas
+
+/-- **The map of `CL Float32` is `Vector.tensorMap f`**, in the model of the device scalars. -/
+theorem toVector_tensorMap32 {nparam : Nat} (f : CLFloat32 → CLFloat32) (k : MapExpr CLFloat32 1 nparam)
+    (params : Fin nparam → CLFloat32) (hk : IsMap₁ k params f) {r : Rank} {n : Nat} {shape : Shape r}
+    (xs : CLFloat32^[n]) (xmap : Layout shape h(n)) (hx : xmap.Injective) :
+    (TensorKernelOps.tensorMap (Ks := CLBuffer Float32) f k params hk xs xmap hx).toVector
+      = Vector.tensorMap f xs.toVector xmap hx :=
+  Ops.Lemmas.toVector_map k params f hk xs xmap hx
+
+/-- **The zip of `CL Float32` is `Vector.tensorZip f`**. -/
+theorem toVector_tensorZip32 {nparam : Nat} (f : CLFloat32 → CLFloat32 → CLFloat32) (k : MapExpr CLFloat32 2 nparam)
+    (params : Fin nparam → CLFloat32) (hk : IsMap₂ k params f) {r : Rank} {m n : Nat} {shape : Shape r}
+    (xs : CLFloat32^[n]) (xmap : Layout shape h(n)) (hx : xmap.Injective) (ys : CLFloat32^[m])
+    (ymap : Layout shape h(m)) :
+    (TensorKernelOps.tensorZip (Ks := CLBuffer Float32) f k params hk xs xmap hx ys ymap).toVector
+      = Vector.tensorZip f xs.toVector xmap hx ys.toVector ymap :=
+  Ops.Lemmas.toVector_zip k params f hk xs xmap hx ys ymap
+
+/-- **The maximum of `CL Float32` is the left fold of the law of `tensorMapMax`**, exactly. -/
+theorem tensorMapMax_eq_foldl32 {nparam : Nat} (f : CLFloat32 → CLFloat32) (k : MapExpr CLFloat32 1 nparam)
+    (params : Fin nparam → CLFloat32) (hk : IsMap₁ k params f) {m n : Nat} (xs : CLFloat32^[n])
+    (xmap : Layout h(m + 1) h(n)) :
+    TensorKernelOps.tensorMapMax (Ks := CLBuffer Float32) f k params hk xs xmap
+      = Fin.foldl m (fun acc i => ROps.max acc (f (xs.atLayout xmap (FinHTuple.ofFin i.succ))))
+          (f (xs.atLayout xmap (FinHTuple.ofFin 0))) :=
+  Ops.Lemmas.mapMaxSeg2_eq_foldl OpenCL.Spec.CLFloat32.rmax_assoc _ _ k params f hk xs xmap
+
+/-- **The sum of `CL Float32` is the device's sum of the gathered entries**, whose entry `t` is `f` of the entry of
+the layout at `fromFin t` (`KernelLang.Ops.Lemmas.getElem_gmap_eq`). -/
+theorem tensorMapSum_eq32 {nparam : Nat} (f : CLFloat32 → CLFloat32) (k : MapExpr CLFloat32 1 nparam)
+    (params : Fin nparam → CLFloat32) (hk : IsMap₁ k params f) {r : Rank} {n : Nat} {shape : Shape r}
+    (xs : CLFloat32^[n]) (xmap : Layout shape h(n)) :
+    TensorKernelOps.tensorMapSum (Ks := CLBuffer Float32) f k params hk xs xmap
+      = TensorRingOps.tensorSum (Ks := CLBuffer Float32) (Ops.gmap k params xs xmap) (Layout.id _) :=
+  rfl
+
+/-- **The map of `CL Float64` is `Vector.tensorMap f`**. -/
+theorem toVector_tensorMap64 {nparam : Nat} (f : CLFloat64 → CLFloat64) (k : MapExpr CLFloat64 1 nparam)
+    (params : Fin nparam → CLFloat64) (hk : IsMap₁ k params f) {r : Rank} {n : Nat} {shape : Shape r}
+    (xs : CLFloat64^[n]) (xmap : Layout shape h(n)) (hx : xmap.Injective) :
+    (TensorKernelOps.tensorMap (Ks := CLBuffer Float64) f k params hk xs xmap hx).toVector
+      = Vector.tensorMap f xs.toVector xmap hx :=
+  Ops.Lemmas.toVector_map k params f hk xs xmap hx
+
+/-- **The zip of `CL Float64` is `Vector.tensorZip f`**. -/
+theorem toVector_tensorZip64 {nparam : Nat} (f : CLFloat64 → CLFloat64 → CLFloat64) (k : MapExpr CLFloat64 2 nparam)
+    (params : Fin nparam → CLFloat64) (hk : IsMap₂ k params f) {r : Rank} {m n : Nat} {shape : Shape r}
+    (xs : CLFloat64^[n]) (xmap : Layout shape h(n)) (hx : xmap.Injective) (ys : CLFloat64^[m])
+    (ymap : Layout shape h(m)) :
+    (TensorKernelOps.tensorZip (Ks := CLBuffer Float64) f k params hk xs xmap hx ys ymap).toVector
+      = Vector.tensorZip f xs.toVector xmap hx ys.toVector ymap :=
+  Ops.Lemmas.toVector_zip k params f hk xs xmap hx ys ymap
+
+/-- **The maximum of `CL Float64` is the left fold of the law of `tensorMapMax`**, exactly. -/
+theorem tensorMapMax_eq_foldl64 {nparam : Nat} (f : CLFloat64 → CLFloat64) (k : MapExpr CLFloat64 1 nparam)
+    (params : Fin nparam → CLFloat64) (hk : IsMap₁ k params f) {m n : Nat} (xs : CLFloat64^[n])
+    (xmap : Layout h(m + 1) h(n)) :
+    TensorKernelOps.tensorMapMax (Ks := CLBuffer Float64) f k params hk xs xmap
+      = Fin.foldl m (fun acc i => ROps.max acc (f (xs.atLayout xmap (FinHTuple.ofFin i.succ))))
+          (f (xs.atLayout xmap (FinHTuple.ofFin 0))) :=
+  Ops.Lemmas.mapMaxSeg2_eq_foldl OpenCL.Spec.CLFloat64.rmax_assoc _ _ k params f hk xs xmap
+
+/-- **The sum of `CL Float64` is the device's sum of the gathered entries.** -/
+theorem tensorMapSum_eq64 {nparam : Nat} (f : CLFloat64 → CLFloat64) (k : MapExpr CLFloat64 1 nparam)
+    (params : Fin nparam → CLFloat64) (hk : IsMap₁ k params f) {r : Rank} {n : Nat} {shape : Shape r}
+    (xs : CLFloat64^[n]) (xmap : Layout shape h(n)) :
+    TensorKernelOps.tensorMapSum (Ks := CLBuffer Float64) f k params hk xs xmap
+      = TensorRingOps.tensorSum (Ks := CLBuffer Float64) (Ops.gmap k params xs xmap) (Layout.id _) :=
+  rfl
+
+end CLKernel.Lemmas
 
 end NumLean

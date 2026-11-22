@@ -7,7 +7,7 @@ import OpenCLTests.CLBuffer
 
 Every case goes through NumLean's own API on `(CL Float32)^[n]` / `(CL Float64)^[n]` (the instances
 `instTensorKernelOpsCLFloat32`, `instTensorKernelOpsCLFloat64`, checked by `#synth`: the maps and zips are launches
-of NumLean's kernel language, `KernelLang.Ops.map`, `Ops.zip`; the reductions the trees of `kmap.cl`) and compares
+of NumLean's kernel language, `KernelLang.Ops.map`, `Ops.zip`; the reductions the fold of the maximum by segments, `Ops.mapMaxSeg2`, and the gather and the device's sum) and compares
 with the same NumLean call on the host tensor:
 
 * **maps of `+ - * /`, literals and parameters**: bit for bit (the device rounds these operations as the host,
@@ -15,7 +15,8 @@ with the same NumLean call on the host tensor:
 * **maps with `exp`, `sin`, `log`, `sqrt`, `cos`**: within `8·2^-23` (`Float32`) / `8·2^-52` (`Float64`) of the
   sum of the magnitudes of the terms: the device's built-ins differ from the host's libm by a few ulps (plan rule 5,
   the tolerance of `ScalarOps`), and a sum of terms may cancel, so the error is relative to the terms;
-* **`mapMax`**: bit for bit (the order-preserving tree is the left fold of `ROps.max`), with NaN, `±∞`, `-0`;
+* **`mapMax`**: bit for bit (the fold by segments is the left fold of `ROps.max`, `ROps.max` being associative), with
+  NaN, `±∞`, `-0`;
 * **`mapSum`**: within `γ(n)·Σ|terms|` of the host's sequential sum (the tree's order is not the host's);
 * **complex** (`Tensor.cmap`, `czipWith`, `cmapMax`, `cmapSum` on `Complex32`, `Complex64`): maps with `*`, `+`, `star`,
   `make`, `re`, `im`, a complex and a real parameter, and zips bit for bit (the kernels use NumLean's complex
@@ -24,7 +25,8 @@ with the same NumLean call on the host tensor:
 
 Parameters: a host scalar captured by the lambda, and a pending one (the result of a device `mapSum`): 0 syncs
 either way. Exact counters for an exclusive input: `map`/`zipWith` 1 launch, 0 allocations (in place);
-`mapMax`/`mapSum` 2 launches, 2 allocations (the partials, the result); 0 syncs, 0 bytes up. The program of a
+`mapMax`/`mapSum` launches on the device only (the fold by segments, the gather and the device's sum): 0 syncs,
+0 bytes up or down. The program of a
 printed kernel is built once: running the same map again builds nothing (`OpenCL.programBuilds`). Determinism:
 identical bits over 5 runs and under the local-size caps 64, 7, 1.
 -/
@@ -45,10 +47,10 @@ def check (cond : Bool) (msg : String) : IO Unit :=
 /-- info: instTensorKernelOpsCLFloat64 -/
 #guard_msgs in #synth TensorKernelOps (CLBuffer Float64) (CL Float64)
 
-/-- info: instComplexTensorKernelOpsCLBuffer -/
+/-- info: instComplexTensorKernelOpsCL32 -/
 #guard_msgs in #synth ComplexTensorKernelOps (CLBuffer Complex32) (CL Complex32)
 
-/-- info: instComplexTensorKernelOpsCLBuffer -/
+/-- info: instComplexTensorKernelOpsCL64 -/
 #guard_msgs in #synth ComplexTensorKernelOps (CLBuffer Complex64) (CL Complex64)
 
 /-- A deterministic `Float32` in `[-4, 4)`. -/
@@ -84,7 +86,10 @@ def back64 {n : Nat} (d : (CL Float64)^[n]) : IO (Array Float64) := do
   return h.data.toArray
 
 def one : OpenCL.Counters := { kernelLaunches := 1 }
-def two : OpenCL.Counters := { kernelLaunches := 2, allocations := 2 }
+/-- A reduction: launches on the device only (no sync, nothing up or down). The number of launches depends on the
+size (the fold of the maximum by segments: three launches into fresh outputs; the sum: a gather and the device's sum). -/
+def two (d : OpenCL.Counters) : Bool :=
+  d.hostSyncs == 0 && d.bytesUp == 0 && d.bytesDown == 0 && d.scalarTransfers == 0 && d.kernelLaunches ≥ 2
 
 /-- `Float32`, size `n`. -/
 def caseF32 (n : Nat) : IO Unit := do
@@ -112,7 +117,7 @@ def caseF32 (n : Nat) : IO Unit := do
   IO.println s!"KernelMap: Float32 zipWith a*b+a n={n}: 1 launch, bit for bit"
   -- transcendental, a pending parameter (a device `mapSum`)
   let (s, d) ← runCounted (toDev32 xH) fun x => x.mapSum fun v => v * v
-  check (d == two) s!"F32 mapSum n={n}: counters {repr d}"
+  check (two d) s!"F32 mapSum n={n}: counters {repr d}"
   let sH := xH.mapSum fun v => v * v
   let sD : Float32 ← inside OpenCLType.toHost s
   let absSum := (xH.data.toArray.foldl (fun a v => a + (v * v).toFloat) 0)
@@ -143,7 +148,7 @@ def caseF32 (n : Nat) : IO Unit := do
     -- without NaN: a value of the data, the first of equal ones
     let xH' : Float32^[n - 1 + 1] := hn ▸ xH
     let (mx, d) ← runCounted (toDev32 xH') fun x => x.mapMax fun v => v * v - v
-    check (d == two) s!"F32 mapMax v*v-v n={n}: counters {repr d}"
+    check (two d) s!"F32 mapMax v*v-v n={n}: counters {repr d}"
     let mxH : Float32 ← inside OpenCLType.toHost mx
     let wantM := xH'.mapMax fun v => v * v - v
     check (bits32 mxH == bits32 wantM) s!"F32 mapMax v*v-v n={n}: {mxH} against {wantM}"
@@ -151,7 +156,7 @@ def caseF32 (n : Nat) : IO Unit := do
     for (lab, wantM) in [("abs (v - 0.5)", zH'.mapMax fun v => ROps.abs (v - 0.5)), ("-v", zH'.mapMax fun v => -v)] do
       let (mx, d) ← runCounted (toDev32 zH') fun x =>
         if lab == "-v" then x.mapMax fun v => -v else x.mapMax fun v => ROps.abs (v - 0.5)
-      check (d == two) s!"F32 mapMax {lab} n={n}: counters {repr d}"
+      check (two d) s!"F32 mapMax {lab} n={n}: counters {repr d}"
       let mxH : Float32 ← inside OpenCLType.toHost mx
       check (bits32 mxH == bits32 wantM) s!"F32 mapMax {lab} n={n}: {mxH} against {wantM}"
       IO.println s!"KernelMap: Float32 mapMax {lab} n={n} (NaN, ±∞, -0 in the data): 2 launches, bit for bit ({mxH})"
@@ -192,7 +197,7 @@ def caseF64 (n : Nat) : IO Unit := do
     have hn : n - 1 + 1 = n := by omega
     let x' : Float64^[n - 1 + 1] := hn ▸ xH
     let (mx, d) ← runCounted (toDev64 x') fun x => x.mapMax fun v => ROps.abs v
-    check (d == two) s!"F64 mapMax n={n}: counters {repr d}"
+    check (two d) s!"F64 mapMax n={n}: counters {repr d}"
     let mxH : Float64 ← inside OpenCLType.toHost mx
     check (bits64 mxH == bits64 (x'.mapMax fun v => ROps.abs v)) s!"F64 mapMax n={n}"
   IO.println s!"KernelMap: Float64 n={n}: map bit for bit, log/sqrt/cos within 8 ulp, mapMax bit for bit"
@@ -221,7 +226,7 @@ def caseC32 (n : Nat) : IO Unit := do
     s!"C32 czipWith n={n}: differs from the host"
   let (q, d) ← runCounted (inside Tensor.ofHost xH) fun (x : (CL Complex32)^[n]) =>
     x.cmapSum fun z => RCOps.re z * RCOps.re z + RCOps.im z * RCOps.im z
-  check (d == two) s!"C32 cmapSum n={n}: counters {repr d}"
+  check (two d) s!"C32 cmapSum n={n}: counters {repr d}"
   let qH := xH.cmapSum fun z => RCOps.re z * RCOps.re z + RCOps.im z * RCOps.im z
   let qD : Float32 ← inside OpenCLType.toHost q
   let u := (2 : Float) ^ (-24 : Int)
@@ -232,7 +237,7 @@ def caseC32 (n : Nat) : IO Unit := do
     let x' : Complex32^[n - 1 + 1] := hn ▸ xH
     let (m, d) ← runCounted (inside Tensor.ofHost x') fun (x : (CL Complex32)^[n - 1 + 1]) =>
       x.cmapMax fun z => RCOps.cabs z
-    check (d == two) s!"C32 cmapMax n={n}: counters {repr d}"
+    check (two d) s!"C32 cmapMax n={n}: counters {repr d}"
     let mD : Float32 ← inside OpenCLType.toHost m
     let mH := x'.cmapMax fun z => RCOps.cabs z
     check (mD.toBits == mH.toBits) s!"C32 cmapMax cabs n={n}: {mD} vs {mH}"

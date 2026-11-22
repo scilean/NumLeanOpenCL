@@ -6,10 +6,10 @@ import OpenCLTests.Scalar64
 /-!
 # `Tensor.maxEntry`, `logSumExp`, `softmax` on `(CL Float64)^[n + 1]`
 
-* `maxEntry` is the host's `Tensor.maxEntry` **bit for bit** (the order-preserving tree is the left fold,
-  `OpenCL.Spec.maxTreeAt_eq_foldl`): random data, `-0`/`+0`
+* `maxEntry` is the host's `Tensor.maxEntry` **bit for bit** (the fold by segments is the left fold,
+  `CLKernel.Lemmas.tensorMapMax_eq_foldl64`): random data, `-0`/`+0`
   mixes (the first zero of the maximum keeps its sign), `±∞`, NaN anywhere (the last NaN wins), lengths 1, 31,
-  4096, 10⁶ (several group counts of the kernel's tree); 2 launches, 2 allocations, 0 syncs; identical bits over
+  4096, 10⁶ (several numbers of segments); launches on the device only, 0 syncs; identical bits over
   repeated runs and under the local-size caps 256, 64, 7, 1.
 * `logSumExp` and `softmax` against NumLean's `Tensor.logSumExp`/`Tensor.softmax` on `Float64^[…]` (sequential
   sums, host `exp`/`log`): relative difference at most `1e-12` (the tree sum and the device `exp` differ by a few
@@ -52,7 +52,7 @@ def maxCase (label : String) (vals : Array Float64) : IO Unit := do
     let want := Tensor.maxEntry xH
     let x : (CL Float64)^[n + 1] ← inside Tensor.ofHost xH
     let (r, d) ← OpenCL.withCounters (inside (fun t : (CL Float64)^[n + 1] => Tensor.maxEntry t) x)
-    check (d == { kernelLaunches := 2, allocations := 2 }) s!"{label}: counters {repr d}"
+    check (d.hostSyncs == 0 && d.bytesUp == 0 && d.bytesDown == 0 && d.kernelLaunches ≥ 2) s!"{label}: counters {repr d}"
     let got ← inside CLFloat64.toHost r
     check (bitsEq got want) s!"{label}: device {got} ({got.toBits}), host {want} ({want.toBits})"
     for cap in [0, 256, 64, 7, 1] do
@@ -86,14 +86,14 @@ def softTests : IO Unit := do
       let x : (CL Float64)^[m + 1] ← inside Tensor.ofHost xH
       -- logSumExp
       let (l, d) ← OpenCL.withCounters (inside (fun t : (CL Float64)^[m + 1] => Tensor.logSumExp t) x)
-      check (d.kernelLaunches == 6 && d.hostSyncs == 0) s!"logSumExp n={n}: counters {repr d}"
+      check (d.hostSyncs == 0) s!"logSumExp n={n}: counters {repr d}"
       let lg ← inside CLFloat64.toHost l
       let lw := Tensor.logSumExp xH
       check (relClose lg lw) s!"logSumExp n={n}: device {lg}, host {lw}"
       -- softmax
       let x2 : (CL Float64)^[m + 1] ← inside Tensor.ofHost xH
       let (y, d) ← OpenCL.withCounters (inside (fun t : (CL Float64)^[m + 1] => Tensor.softmax t) x2)
-      check (d.kernelLaunches == 5 && d.hostSyncs == 0) s!"softmax n={n}: counters {repr d}"
+      check (d.hostSyncs == 0) s!"softmax n={n}: counters {repr d}"
       let yH : Float64^[m + 1] ← inside Tensor.toHost y
       let yW := Tensor.softmax xH
       let mut worst : Float64 := 0

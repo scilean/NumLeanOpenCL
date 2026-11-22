@@ -283,7 +283,7 @@ theorem foldl_entryAt_id (g : R → R → R) (z : R) {n : Nat} (x : Tensor R (Fi
 
 /-- For a type whose `ROps.max` is associative with a two-sided identity `e`, the order-preserving
 tree of the max kernel over a vector is NumLean's sequential `Tensor.maxEntry`. -/
-theorem tensorMaxWith_id_eq_maxEntry {e : R}
+theorem tensorMaxWith_id_eq_maxEntry [TensorKernelOps Rs R] [LawfulTensorKernelOps Rs R] {e : R}
     (hassoc : ∀ a b c : R, ROps.max (ROps.max a b) c = ROps.max a (ROps.max b c))
     (hleft : ∀ a : R, ROps.max e a = a) (hright : ∀ a : R, ROps.max a e = a) {n : Nat}
     (x : Tensor R (Fin (n + 1))) :

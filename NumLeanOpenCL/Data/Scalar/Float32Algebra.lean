@@ -243,6 +243,11 @@ theorem isNaN_toHost (x : CLFloat32) : ROps.isNaN x = ROps.isNaN x.toHost := by
   unfold CLFloat32.isNaN
   rfl
 
+theorem isInf_toHost (x : CLFloat32) : ROps.isInf x = ROps.isInf x.toHost := by
+  show CLFloat32.isInf x = _
+  unfold CLFloat32.isInf
+  rfl
+
 /-- The order is the host values'. -/
 theorem le_iff_toHost (a b : CLFloat32) : a ≤ b ↔ a.toHost ≤ b.toHost := Iff.rfl
 
