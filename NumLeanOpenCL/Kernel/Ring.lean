@@ -38,8 +38,10 @@ open NumLean
 /-- **The tensor algebra of `CL Float32` by generated kernels** (`tensorRingOpsOfKernels`). Not an instance. -/
 @[reducible] def deviceRingOps32 : TensorRingOps (CLBuffer Float32) CLFloat32 := tensorRingOpsOfKernels
 
-/-- **The tensor algebra of `CL Float64` by generated kernels** (`tensorRingOpsOfKernels`). Not an instance. -/
-@[reducible] def deviceRingOps64 : TensorRingOps (CLBuffer Float64) CLFloat64 := tensorRingOpsOfKernels
+/-- **The tensor algebra of `CL Float64` by generated kernels** (`tensorRingOpsOfKernelsW true`: the tiles of the
+matrix products for a scalar of 8 bytes, which the device multiplies at a small fraction of the rate of 4-byte
+ones: many small tiles keep its compute units busy). Not an instance. -/
+@[reducible] def deviceRingOps64 : TensorRingOps (CLBuffer Float64) CLFloat64 := tensorRingOpsOfKernelsW true
 
 /-- Adding a zero is exact on `CL Float32`: it is on `Float32`. -/
 theorem addZeroExact32 : AddZeroExact CLFloat32 := fun a b h => by
@@ -62,6 +64,6 @@ theorem lawfulRounding_deviceRingOps32 :
 /-- **The rounding laws of the tensor algebra by generated kernels on `CL Float64`.** -/
 theorem lawfulRounding_deviceRingOps64 :
     @LawfulRoundingTensorRingOps (CLBuffer Float64) CLFloat64 _ _ _ _ deviceRingOps64 :=
-  Lemmas.lawfulRoundingTensorRingOps addZeroExact64
+  Lemmas.lawfulRoundingTensorRingOpsW true addZeroExact64
 
 end NumLean.KernelLang

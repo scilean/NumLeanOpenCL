@@ -73,7 +73,8 @@ theorem toDevice_injective : Function.Injective toDevice :=
   fun a b h => by rw [← toHost_toDevice a, h, toHost_toDevice]
 
 /-- Element `i` of a device buffer, as a pending scalar: one allocation of one element and one
-`clEnqueueCopyBuffer`, no launch, no sync. On a host view of the buffer
+`clEnqueueCopyBuffer`, no launch, no sync; of a device buffer of one element, that buffer object itself (shared,
+no OpenCL call). On a host view of the buffer
 (rule 1) it is a host scalar with that element's bytes and no OpenCL call. -/
 @[extern "numleanopencl_float64_of_elem"]
 def ofElem (xs : @& CLBuffer Float64) (i : @& Nat) (h : i < xs.size) : CLFloat64 :=
@@ -117,7 +118,8 @@ theorem toDevice_injective : Function.Injective toDevice :=
   fun a b h => by rw [← toHost_toDevice a, h, toHost_toDevice]
 
 /-- Element `i` of a device buffer, as a pending scalar: one allocation of one element and one
-`clEnqueueCopyBuffer`, no launch, no sync. On a host view of the buffer (rule 1) it is a host
+`clEnqueueCopyBuffer`, no launch, no sync; of a device buffer of one element, that buffer object itself (shared,
+no OpenCL call). On a host view of the buffer (rule 1) it is a host
 scalar with that element's bytes and no OpenCL call. -/
 @[extern "numleanopencl_complex64_of_elem"]
 def ofElem (xs : @& CLBuffer Complex64) (i : @& Nat) (h : i < xs.size) : CLComplex64 :=

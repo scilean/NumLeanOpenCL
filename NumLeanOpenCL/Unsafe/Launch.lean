@@ -136,8 +136,9 @@ the launch (no sync). Otherwise `KFast.miss ins init`: nothing was done, and the
 in Lean. `params` are the nested pairs of the values of the parameters (`Env`), `ins` the nested pairs of the
 inputs (`Ins`), read as the compiled code represents them (`c/numleanopencl_launch.c` states the representation
 and checks it at every node). `mode` `0`: the launch stores into the buffer `init`, of `jm` scalars; `1`: it reads
-and stores into the buffer of the input number `jm`; `2`: into a fresh buffer of `jm` scalars, when the plan says
-that the launch stores every scalar of it. `ins` and `init` are owned: the buffer that is stored into is written
+and stores into the buffer of the input number `jm`; `2`: into a fresh buffer of `jm` scalars, uninitialised when
+the plan says that the launch stores every scalar of it and filled with zeros first otherwise (one launch of the
+fill kernel, as the driver in Lean does). `ins` and `init` are owned: the buffer that is stored into is written
 in place when the call holds its only reference (through `ins`: when nothing else holds `ins` and the input),
 and is copied on the device first otherwise. -/
 @[extern "numleanopencl_kfast"]

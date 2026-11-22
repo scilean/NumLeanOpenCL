@@ -784,7 +784,8 @@ static lean_obj_res kf_miss(lean_obj_arg ins, lean_obj_arg init) {
 // decision of this launch are known (see above): `KFast.hit out` with the buffer of the output after the launch,
 // else `KFast.miss ins init` (nothing was done). `mode` 0: the launch stores into the buffer `init` (`jm` is its
 // number of scalars); 1: it reads and stores into the buffer of the input `jm`; 2: into a fresh buffer of `jm`
-// scalars that the launch stores entirely (else a miss). `ins` and `init` are owned: a buffer that is stored
+// scalars, uninitialised when the plan says that the launch stores every scalar of it, else filled with zeros
+// first (one launch of the fill kernel, as the driver in Lean does). `ins` and `init` are owned: a buffer that is stored
 // into is written in place when this call holds its only reference (through `ins`: when `ins` and the `AnyBuf`
 // are held by nothing else), and is copied on the device first otherwise.
 LEAN_EXPORT lean_obj_res numleanopencl_kfast(b_lean_obj_arg k, uint8_t prec, b_lean_obj_arg params, lean_obj_arg ins,
@@ -800,7 +801,9 @@ LEAN_EXPORT lean_obj_res numleanopencl_kfast(b_lean_obj_arg k, uint8_t prec, b_l
     kf_args a;
     if (!kf_read(p, eb, params, ins, gdims, mode, jm, &a)) return kf_miss(ins, init);
     if (a.ng == 0 || a.m == 0 || p->lsize == 0) return kf_miss(ins, init);
-    if (mode == 2 && !(p->covers && a.m == a.ng * p->outw)) return kf_miss(ins, init);
+    // a fresh output that the plan does not show stored entirely starts from zeros (`freshObj m false` of the driver
+    // in Lean: the fill kernel of `CLBuffer.replicate`)
+    int zero_fill = mode == 2 && !(p->covers && a.m == a.ng * p->outw);
     if (mode == 0) {
         // the initial contents are the buffer of a tensor of `m` scalars
         if (lean_is_scalar(init) || !lean_is_external(init)) return kf_miss(ins, init);
@@ -844,6 +847,16 @@ LEAN_EXPORT lean_obj_res numleanopencl_kfast(b_lean_obj_arg k, uint8_t prec, b_l
     if (mode == 2) {
         size_t bytes = a.m * eb;
         cl_mem mem = numleanopencl_alloc(bytes, CL_MEM_READ_WRITE, NULL, &e);
+        if (mem && zero_fill) {
+            static const uint8_t zeros[8] = {0};
+            char ferr[256];
+            e = numleanopencl_fill(mem, eb, a.m, zeros, NULL, ferr, sizeof ferr);
+            if (e != CL_SUCCESS) {
+                numleanopencl_release_mem(mem);
+                mem = NULL;
+                what = "the fill kernel";
+            }
+        }
         if (mem) out = numleanopencl_buffer_box(mem, eb, a.m, bytes);
     } else {
         lean_object* x = mode == 1 ? objs[wj] : init;

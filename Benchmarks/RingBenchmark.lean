@@ -206,6 +206,28 @@ def bench (S : Scalar K) (side : String) (T : TensorRingOps (CLBuffer K) KCL) (q
 
 end
 
+/-- `--gemm-tiles`: the product of row-major `m x m` matrices by one launch of each tile of `Ops.gemmNewD`
+(`Ops.gemmRunD`, the aligned loads when `m` is a multiple of `4`), to choose the tile by the size
+(`Ops.gemmTileD`; rows `RESULT <scalar> gemm<tile> <m> gen …`). -/
+def gemmTiles {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL] [CLScalar K (CL K)]
+    [HasDefaultFlatRepr K (Buffer K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)]
+    {Rt : {r : Rank} → Shape r → Type} [SmallTensorOps (CL K) Rt] [KernelOps (CL K)] (S : Scalar K) (one : CL K) (quick : Bool) (sizes : List Nat) : IO Unit := do
+  for m in sizes do
+    let A : (CL K)^[m * m] := Tensor.ofHost (Tensor.ofFn fun i => S.make (value i.val * 0.01) 0 : K^[m * m])
+    let B : (CL K)^[m * m] := Tensor.ofHost (Tensor.ofFn fun i => S.make (value (i.val + 11) * 0.01) 0 : K^[m * m])
+    for t in [Ops.GemmTileD.t128, .t64, .t32, .t16] do
+      let Cr ← IO.mkRef (A : (CL K)^[m * m])
+      let run (A B : (CL K)^[m * m]) : (CL K)^[m * m] :=
+        if h : m % 4 = 0 then Ops.gemmRunD t true m m m 1 (fun _ => ⟨h, h⟩) one (AnyBuf.ofTensor A) (AnyBuf.ofTensor B) _
+        else Ops.gemmRunD t false m m m 1 (fun h => absurd h Bool.false_ne_true) one (AnyBuf.ofTensor A)
+          (AnyBuf.ofTensor B) _
+      if ← wanted "gemm" m then
+        let tm ← timeIt quick (do Cr.set (← inside (fun B => run A B) B))
+          (do
+            let c ← Cr.get
+            return if h : m * m / 2 < m * m then S.toFloat (OpenCLType.toHost c[(⟨m * m / 2, h⟩ : Fin (m * m))]) else 0)
+        IO.println s!"RESULT {S.name} gemm{t.size} {m} gen {tm.wall} {tm.device} {tm.check}"
+
 def f32 : Scalar Float32 := ⟨"Float32", fun x _ => x.toFloat32, fun x => x.toFloat⟩
 def f64 : Scalar Float64 := ⟨"Float64", fun x _ => x, fun x => x⟩
 def c32 : Scalar Complex32 := ⟨"Complex32", fun x y => ⟨x.toFloat32, y.toFloat32⟩, fun z => z.re.toFloat + 0.5 * z.im.toFloat⟩
@@ -312,6 +334,11 @@ def main (args : List String) : IO UInt32 := do
   let want (scalar : String) : Bool := only.all (· == scalar)
   let side (name : String) : Bool := sides.all fun s => (s.splitOn ",").contains name
   if !args.contains "--no-profile" then OpenCL.enableProfiling
+  if args.contains "--gemm-tiles" then
+    let z := sizes quick 4096
+    if want "Float32" then gemmTiles f32 (OpenCLType.toDevice (1 : Float32) : CLFloat32) quick z.gemm
+    if want "Float64" then gemmTiles f64 (OpenCLType.toDevice (1 : Float64) : CLFloat64) quick z.gemm
+    return 0
   if args.contains "--micro" then
     micro
     return 0

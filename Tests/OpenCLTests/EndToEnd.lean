@@ -200,11 +200,13 @@ def elementwise (n : Nat) (h : HOps n) : IO Unit := do
   tc "((x + y) - z) + w" (fun o => ((o.x + o.y) - o.z) + o.w) (((h.x + h.y) - h.z) + h.w) (wantN n (cnt 3 0))
   if hn : 0 < n then
     let aP := h.v[(⟨0, hn⟩ : Fin n)]
-    -- the pending scalar itself: one allocation (the device-side copy), no sync until it is read
-    let vP ← scalarCase (n := n) "v[0]" h (pend hn) (cnt 0 1)
+    -- the pending scalar itself: one allocation (the device-side copy), no sync until it is read; of a tensor of
+    -- one element its buffer object, shared: no allocation (`ofElem`)
+    let vP ← scalarCase (n := n) "v[0]" h (pend hn) (cnt 0 (if n == 1 then 0 else 1))
     check (vP.toBits == aP.toBits) s!"n={n} v[0]: read {vP}, expected {aP}"
-    tc "v[0] • x" (fun o => pend hn o • o.x) (aP • h.x) (cnt 1 1)
-    tc "Axpy.axpy v[0] x y" (fun o => Axpy.axpy (pend hn o) o.x o.y) (letI : TensorRingOps (Buffer Float32) Float32 := instTensorRingOpsOfArrayType; Axpy.axpy aP h.x h.y) (cnt 1 1)
+    tc "v[0] • x" (fun o => pend hn o • o.x) (aP • h.x) (cnt 1 (if n == 1 then 0 else 1))
+    tc "Axpy.axpy v[0] x y" (fun o => Axpy.axpy (pend hn o) o.x o.y) (letI : TensorRingOps (Buffer Float32) Float32 := instTensorRingOpsOfArrayType; Axpy.axpy aP h.x h.y)
+      (cnt 1 (if n == 1 then 0 else 1))
 
 /-- `inner` and `rnorm` and the compound expressions. Returns the worst `|gpu − seq| / bound` of `inner`. -/
 def reductions (n : Nat) (h : HOps n) : IO Float := do

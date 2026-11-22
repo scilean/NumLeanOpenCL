@@ -105,9 +105,10 @@ def smoke {K KCL : Type} {n : Nat} [ByteRepr K n] [NeZero n] [OpenCLType K KCL] 
   for i in [0, m / 2, m - 1] do
     if hi : i < m then
       let fi : Fin m := ⟨i, hi⟩
-      -- `x[i]` is a pending scalar: one device copy, no sync
+      -- `x[i]` is a pending scalar: one device copy, no sync; of a tensor of one element its buffer object,
+      -- shared: no allocation, no copy (`ofElem`)
       let (e, d) ← OpenCL.withCounters (inside (fun (x : (CL K)^[m]) => x[fi]) x)
-      check (d == { allocations := 1 }) s!"{tag}: x[{i}] counters {repr d}"
+      check (d == { allocations := if m == 1 then 0 else 1 }) s!"{tag}: x[{i}] counters {repr d}"
       let (eh, d) ← OpenCL.withCounters (inside OpenCLType.toHost e)
       check (d.hostSyncs == 1) s!"{tag}: x[{i}] is not pending {repr d}"
       check (sameElems (Buffer.ofArray #[eh]) (Buffer.ofArray #[hx[fi]])) s!"{tag}: x[{i}] differs"
@@ -186,7 +187,8 @@ def getTest (label : String) (host : Nat → K) : IO Unit := do
           if useU then guget (Ks := CLBuffer K) (E := CL K) xs i dflt else gget xs i dflt
         let xs ← inside CLBuffer.ofBuffer b
         let (e, d) ← OpenCL.withCounters (inside get xs)
-        check (d == { allocations := 1 }) s!"{tag}: counters {repr d}"
+        -- one device copy; of a buffer of one element its buffer object, shared: nothing (`ofElem`)
+        check (d == { allocations := if s == 1 then 0 else 1 }) s!"{tag}: counters {repr d}"
         let (eh, d) ← OpenCL.withCounters (inside OpenCLType.toHost e)
         check (d == readCost n) s!"{tag}: reading the result {repr d}"
         check (sameK eh want) s!"{tag}: differs from Buffer"

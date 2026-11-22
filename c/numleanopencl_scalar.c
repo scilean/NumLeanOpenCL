@@ -54,6 +54,14 @@ lean_obj_res numleanopencl_scalar_of_elem(b_lean_obj_arg xs, b_lean_obj_arg i, s
     if (!lean_is_scalar(i) || lean_unbox(i) >= v.count) lean_internal_panic("NumLeanOpenCL: ofElem: index out of range");
     size_t idx = lean_unbox(i);
     if (v.is_host) return numleanopencl_scalar_host(v.host + idx * eb, eb);
+    // The element of a device buffer of one element is that buffer: a pending scalar is a buffer object of one
+    // element (`numleanopencl_buffer_box(mem, eb, 1, eb)`), and a buffer object has no offset. The two values share
+    // the object; a write in place needs an exclusive object (`numleanopencl_buffer_exclusive`), so a later write to
+    // either copies first. No allocation and no device copy (the result of a reduction, `tensorSum`, `tensorDot`).
+    if (v.count == 1) {
+        lean_inc(xs);
+        return xs;
+    }
     cl_int e;
     cl_mem mem = numleanopencl_alloc(eb, CL_MEM_READ_WRITE, NULL, &e);
     if (!mem) return numleanopencl_panic_cl(zero_scalar(eb), "clCreateBuffer", e);

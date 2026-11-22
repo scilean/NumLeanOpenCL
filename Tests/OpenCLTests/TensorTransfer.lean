@@ -85,7 +85,9 @@ def indexing {K KCL : Type} {n : Nat} [ByteRepr K n] [NeZero n] [OpenCLType K KC
     if hi : i < m then
       let fi : Fin m := ⟨i, hi⟩
       let (e, d) ← OpenCL.withCounters (inside (fun (x : (CL K)^[m]) => x[fi]) dx)
-      check (d == { allocations := 1 }) s!"{label} n={m}: x[{i}] counters {repr d}"
+      -- one device copy; of a tensor of one element the pending scalar is its buffer object, shared: nothing
+      -- (`ofElem`, since the reductions of the generated kernels return their one-element output that way)
+      check (d == { allocations := if m == 1 then 0 else 1 }) s!"{label} n={m}: x[{i}] counters {repr d}"
       let (eh, d) ← OpenCL.withCounters (inside OpenCLType.toHost e)
       check (d.hostSyncs == 1) s!"{label} n={m}: x[{i}] is not pending {repr d}"
       check (sameElems (Buffer.ofArray #[eh]) (Buffer.ofArray #[hx[fi]])) s!"{label} n={m}: x[{i}] differs"

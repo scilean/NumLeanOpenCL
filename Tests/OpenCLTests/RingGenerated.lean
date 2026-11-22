@@ -145,9 +145,9 @@ def launchCounts : IO Unit := do
     ← one "tensorMul" (fun (y : CLFloat32^[n]) => T.tensorMul x id y id hid) (up (vec n (g Float32 45))) 1 0 0,
     -- sum and dot of `n < 2 ^ 15` entries: one group, so one launch into a fresh output (`Ops.sumD`, `dotD`,
     -- NumLean `6d6642f5`; before, two launches and a fill of the partial sums), and the pending scalar of the
-    -- result
-    ← one "tensorSum" (fun (y : CLFloat32^[n]) => T.tensorSum y id) (up (vec n (g Float32 45))) 1 0 2,
-    ← one "tensorDot" (fun (y : CLFloat32^[n]) => T.tensorDot x id y id) (up (vec n (g Float32 45))) 1 0 2,
+    -- result, which is that output itself (`ofElem` of a buffer of one element shares it)
+    ← one "tensorSum" (fun (y : CLFloat32^[n]) => T.tensorSum y id) (up (vec n (g Float32 45))) 1 0 1,
+    ← one "tensorDot" (fun (y : CLFloat32^[n]) => T.tensorDot x id y id) (up (vec n (g Float32 45))) 1 0 1,
     -- `Ops.gemvNewD`: one launch into a fresh output that it stores entirely, `A` and `x` through their layouts,
     -- `alpha` in the kernel (NumLean `f208e43f`; before, a gather of `x`, the rows into a filled tensor of zeros
     -- and a scaling)
@@ -155,8 +155,11 @@ def launchCounts : IO Unit := do
     -- `Ops.gerD`: one launch in place, the vectors read through their layouts (NumLean `4df66ebd`; before, two
     -- gathers and the update)
     ← one "tensorGer" (fun (y : CLFloat32^[an]) => T.tensorGer a v idm v idm y amap hamap) (up (vec an (g Float32 47))) 1 0 0,
+    -- `Ops.gemmNewD`: one launch of `gemmRegB` for the batch, the plain operands read as they are, `alpha` in the
+    -- kernel (NumLean `kp-device`; before, two gathers, the product and a scaling); its fresh output starts from
+    -- zeros (the fill: the driver does not see that the kernel stores every entry)
     ← one "tensorGemmNew" (fun (y : CLFloat32^[bn]) => T.tensorGemmNew false false a B bmap y bmap)
-      (up (vec bn (g Float32 48))) 4 1 3]
+      (up (vec bn (g Float32 48))) 1 1 1]
   IO.println s!"RingGenerated: one call of a method of deviceRingOps32 (launches of generated code + fills): \
     {"; ".intercalate (lines.map (·.2))}"
   check (lines.all (·.1)) "RingGenerated: the launches of a method are not the expected ones (see above)"

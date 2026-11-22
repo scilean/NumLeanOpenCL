@@ -30,7 +30,7 @@ runs is `@[extern]` (the C is `c/numleanopencl_scalar.c`) or a plain definition 
   1 host sync, the bytes down and 1 scalar transfer; never memoized, so observing a pending scalar
   twice syncs twice.
 * `ofElem`: element `i` of a device buffer as a pending scalar: one allocation and one device
-  copy, no launch, no sync. On a host view of a buffer (rule 1) it is a host scalar.
+  copy, no launch, no sync (a buffer of one element: the buffer object itself, shared). On a host view of a buffer (rule 1) it is a host scalar.
 -/
 
 public section
@@ -100,7 +100,8 @@ theorem toDevice_injective : Function.Injective toDevice :=
   fun a b h => by rw [← toHost_toDevice a, h, toHost_toDevice]
 
 /-- Element `i` of a device buffer, as a pending scalar: one allocation of one element and one
-`clEnqueueCopyBuffer`, no launch, no sync. On a host view of the buffer
+`clEnqueueCopyBuffer`, no launch, no sync; of a device buffer of one element, that buffer object itself (shared,
+no OpenCL call). On a host view of the buffer
 (rule 1) it is a host scalar with that element's bytes and no OpenCL call. -/
 @[extern "numleanopencl_float32_of_elem"]
 def ofElem (xs : @& CLBuffer Float32) (i : @& Nat) (h : i < xs.size) : CLFloat32 :=
@@ -144,7 +145,8 @@ theorem toDevice_injective : Function.Injective toDevice :=
   fun a b h => by rw [← toHost_toDevice a, h, toHost_toDevice]
 
 /-- Element `i` of a device buffer, as a pending scalar: one allocation of one element and one
-`clEnqueueCopyBuffer`, no launch, no sync. On a host view of the buffer (rule 1) it is a host
+`clEnqueueCopyBuffer`, no launch, no sync; of a device buffer of one element, that buffer object itself (shared,
+no OpenCL call). On a host view of the buffer (rule 1) it is a host
 scalar with that element's bytes and no OpenCL call. -/
 @[extern "numleanopencl_complex32_of_elem"]
 def ofElem (xs : @& CLBuffer Complex32) (i : @& Nat) (h : i < xs.size) : CLComplex32 :=
