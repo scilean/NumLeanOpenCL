@@ -264,6 +264,15 @@ def scatters : IO Unit := do
       (FinHTupleMap.const h(n) h(5) h(2) (by simp)) (csr 1 n)
   rowSums 64 64
   rowSums 1000 1000
+  -- the fallback: a destination that does not move along two axes that the normalisation cannot merge (the
+  -- middle index `j` of `(i, j, k)`), where NumLean's plan does not apply (`ScatterAdd.ok` is false): the
+  -- hand-written kernel runs, the host-built CSR (3 allocations, `8·(2·ndest + 1 + N)` bytes up), exact
+  let (a, b, c) := (8, 16, 8)
+  scatterCase (n := a * b * c) (m := b) s!"scatterAdd middle axis {a}x{b}x{c} (fallback: the hand-written CSR)"
+    (rowMajorAt ((h(a).prod h(b)).prod h(c)) (a * b * c) 0 (by simp [HTuple.numel]))
+    ((Layout.contiguous1D (len := b) (n := b) 0 (by omega)).comp
+      ((FinHTupleMap.sndMap h(a) h(b)).comp (FinHTupleMap.fstMap (h(a).prod h(b)) h(c))))
+    (cnt 1 3 (8 * (2 * b + 1 + a * b * c)))
 
 def gathers : IO Unit := do
   for m in [0, 7, 1000] do gatherCase m

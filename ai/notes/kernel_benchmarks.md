@@ -14,6 +14,239 @@ Timings of axpy, scal, dot, sum, gemv, ger and gemm on device tensors of `CL Flo
 
 Device: NVIDIA GeForce RTX 5070 Ti, OpenCL 3.0 CUDA, driver 580.196.07; host AMD Ryzen 9 9950X3D.
 
+## Since the switch (2026-11-22, NumLeanOpenCL `48d9f09`, NumLean `a75bfca7`)
+
+Every instance of the library is now NumLean's kernel language, whatever the speed (the owner's rule:
+`ai/notes/generated_kernels_migration.md`); the hand-written kernels are the reference for optimisation
+(`NumLeanOpenCL/HandWritten/`, side `hand` of the benchmark). The column **generated** is the instance of the
+library: `deviceRingOps32/64` for the real scalars and, new, `deviceCxLanes32/64` (`Cx.tensorRingOpsLanes`) for the
+complex ones. What changed against the run below: the fresh product of `gemmNewD` is never filled
+(`Kernel.runNewCovered`), and the complex side is the lanes structure (before: `Cx.tensorRingOps`, serial
+reductions). Raw lines: `Benchmarks/results/2026-11-22b/` (`ring.txt`, the `Float32` rows re-run alone because a
+build on the host disturbed the first run; `ring_fma.txt`; `cublas.txt` is the cuBLAS run of the morning, unchanged).
+
+### Tables
+
+
+#### Float32
+
+| operation | size | hand-written | hand-written, FMA | generated | cuBLAS | gen / hand | gen / hand FMA | hand FMA / cuBLAS | gen / cuBLAS | hand-written device | generated device |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| axpy | 1000 | 7.53 | 7.22 | 7.54 | 2.05 | 1.00 | 1.04 | 3.52 | 3.68 | 3.62 | 3.40 |
+| axpy | 10000 | 7.50 | 7.28 | 7.55 | 2.05 | 1.01 | 1.04 | 3.55 | 3.68 | 2.40 | 2.52 |
+| axpy | 100000 | 7.46 | 7.50 | 7.73 | 2.05 | 1.04 | 1.03 | 3.66 | 3.77 | 3.19 | 3.36 |
+| axpy | 1000000 | 8.37 | 8.35 | 8.35 | 8.25 | 1.00 | 1.00 | 1.01 | 1.01 | 7.33 | 7.85 |
+| axpy | 10000000 | 153 | 151 | 153 | 151 | 1.00 | 1.01 | 1.00 | 1.01 | 151 | 152 |
+| scal | 1000 | 7.20 | 7.01 | 7.24 | 2.05 | 1.01 | 1.03 | 3.42 | 3.53 | 2.60 | 2.91 |
+| scal | 10000 | 7.31 | 7.29 | 7.39 | 2.05 | 1.01 | 1.01 | 3.56 | 3.61 | 3.43 | 3.48 |
+| scal | 100000 | 7.27 | 7.35 | 7.36 | 2.05 | 1.01 | 1.00 | 3.59 | 3.59 | 3.21 | 3.12 |
+| scal | 1000000 | 7.23 | 7.17 | 7.21 | 6.15 | 1.00 | 1.01 | 1.17 | 1.17 | 6.28 | 6.33 |
+| scal | 10000000 | 50.35 | 49.95 | 47.19 | 51.80 | 0.94 | 0.94 | 0.96 | 0.91 | 49.42 | 46.59 |
+| dot | 1000 | 15.06 | 14.19 | 8.04 | 4.10 | 0.53 | 0.57 | 3.46 | 1.96 | 7.20 | 4.01 |
+| dot | 10000 | 15.05 | 14.16 | 8.13 | 4.16 | 0.54 | 0.57 | 3.40 | 1.95 | 7.76 | 5.65 |
+| dot | 100000 | 15.03 | 15.02 | 15.60 | 6.14 | 1.04 | 1.04 | 2.45 | 2.54 | 9.41 | 7.93 |
+| dot | 1000000 | 14.93 | 13.98 | 15.61 | 7.54 | 1.05 | 1.12 | 1.85 | 2.07 | 11.95 | 9.92 |
+| dot | 10000000 | 106 | 106 | 104 | 100 | 0.98 | 0.98 | 1.06 | 1.03 | 104 | 103 |
+| sum | 1000 | 14.85 | 13.98 | 7.73 | 4.10 | 0.52 | 0.55 | 3.41 | 1.88 | 7.29 | 4.01 |
+| sum | 10000 | 14.67 | 14.00 | 7.80 | 4.10 | 0.53 | 0.56 | 3.41 | 1.90 | 7.46 | 5.87 |
+| sum | 100000 | 14.72 | 14.68 | 15.21 | 6.21 | 1.03 | 1.04 | 2.36 | 2.45 | 7.67 | 7.63 |
+| sum | 1000000 | 14.71 | 13.80 | 15.12 | 6.20 | 1.03 | 1.10 | 2.23 | 2.44 | 11.50 | 8.10 |
+| sum | 10000000 | 27.47 | 27.24 | 22.81 | 18.63 | 0.83 | 0.84 | 1.46 | 1.22 | 25.94 | 21.96 |
+| gemv | 64 | 9.05 | 9.08 | 8.42 | 2.63 | 0.93 | 0.93 | 3.46 | 3.20 | 5.47 | 3.46 |
+| gemv | 128 | 8.63 | 8.45 | 8.49 | 2.65 | 0.98 | 1.01 | 3.19 | 3.21 | 4.14 | 3.51 |
+| gemv | 256 | 8.71 | 8.47 | 8.50 | 2.71 | 0.98 | 1.00 | 3.13 | 3.14 | 4.67 | 4.16 |
+| gemv | 512 | 8.70 | 8.51 | 8.40 | 4.09 | 0.97 | 0.99 | 2.08 | 2.05 | 6.33 | 5.37 |
+| gemv | 1024 | 8.53 | 8.34 | 8.53 | 4.11 | 1.00 | 1.02 | 2.03 | 2.07 | 7.63 | 6.35 |
+| gemv | 2048 | 12.80 | 13.02 | 10.67 | 22.75 | 0.83 | 0.82 | 0.57 | 0.47 | 11.94 | 9.97 |
+| gemv | 4096 | 84.78 | 84.44 | 83.46 | 83.64 | 0.98 | 0.99 | 1.01 | 1.00 | 83.90 | 82.50 |
+| ger | 64 | 7.76 | 7.99 | 7.83 | 2.05 | 1.01 | 0.98 | 3.89 | 3.82 | 3.70 | 3.33 |
+| ger | 128 | 7.94 | 7.99 | 7.90 | 2.05 | 0.99 | 0.99 | 3.90 | 3.85 | 3.04 | 3.76 |
+| ger | 256 | 7.95 | 7.97 | 7.75 | 2.05 | 0.97 | 0.97 | 3.89 | 3.78 | 3.37 | 3.54 |
+| ger | 512 | 8.03 | 7.92 | 7.75 | 4.10 | 0.97 | 0.98 | 1.93 | 1.89 | 4.64 | 5.42 |
+| ger | 1024 | 10.47 | 10.43 | 9.70 | 6.16 | 0.93 | 0.93 | 1.69 | 1.57 | 9.57 | 8.99 |
+| ger | 2048 | 29.10 | 29.04 | 32.24 | 14.40 | 1.11 | 1.11 | 2.02 | 2.24 | 28.23 | 31.55 |
+| ger | 4096 | 192 | 191 | 193 | 178 | 1.00 | 1.01 | 1.07 | 1.09 | 192 | 192 |
+| gemm | 64 | 9.95 | 9.26 | 8.28 | 6.15 | 0.83 | 0.89 | 1.51 | 1.35 | 8.92 | 5.65 |
+| gemm | 128 | 14.49 | 11.73 | 8.24 | 6.21 | 0.57 | 0.70 | 1.89 | 1.33 | 13.49 | 6.29 |
+| gemm | 256 | 23.31 | 17.93 | 10.61 | 6.15 | 0.46 | 0.59 | 2.92 | 1.72 | 22.20 | 9.76 |
+| gemm | 512 | 41.64 | 31.09 | 24.94 | 20.71 | 0.60 | 0.80 | 1.50 | 1.20 | 40.46 | 24.10 |
+| gemm | 1024 | 135 | 79.11 | 95.33 | 84.42 | 0.71 | 1.21 | 0.94 | 1.13 | 134 | 94.39 |
+| gemm | 2048 | 990 | 600 | 639 | 561 | 0.65 | 1.06 | 1.07 | 1.14 | 989 | 638 |
+| gemm | 4096 | 7430 | 4649 | 4936 | 4129 | 0.66 | 1.06 | 1.13 | 1.20 | 7427 | 4922 |
+
+#### Float64
+
+| operation | size | hand-written | hand-written, FMA | generated | cuBLAS | gen / hand | gen / hand FMA | hand FMA / cuBLAS | gen / cuBLAS | hand-written device | generated device |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| axpy | 1000 | 30.28 | 7.67 | 7.59 | 2.05 | 0.25 | 0.99 | 3.74 | 3.70 | 9.43 | 3.26 |
+| axpy | 10000 | 31.61 | 7.27 | 7.94 | 2.05 | 0.25 | 1.09 | 3.55 | 3.87 | 10.51 | 3.83 |
+| axpy | 100000 | 9.78 | 7.46 | 7.60 | 2.05 | 0.78 | 1.02 | 3.64 | 3.70 | 4.89 | 3.94 |
+| axpy | 1000000 | 11.00 | 10.63 | 10.48 | 8.25 | 0.95 | 0.99 | 1.29 | 1.27 | 9.90 | 9.61 |
+| axpy | 10000000 | 309 | 308 | 307 | 311 | 0.99 | 1.00 | 0.99 | 0.99 | 307 | 305 |
+| scal | 1000 | 29.32 | 7.23 | 7.33 | 2.05 | 0.25 | 1.01 | 3.53 | 3.58 | 14.41 | 3.90 |
+| scal | 10000 | 28.39 | 7.37 | 7.76 | 2.05 | 0.27 | 1.05 | 3.59 | 3.78 | 13.39 | 3.88 |
+| scal | 100000 | 19.94 | 7.29 | 7.33 | 2.05 | 0.37 | 1.01 | 3.55 | 3.57 | 9.02 | 3.94 |
+| scal | 1000000 | 14.45 | 9.21 | 9.32 | 8.20 | 0.65 | 1.01 | 1.12 | 1.14 | 9.34 | 8.49 |
+| scal | 10000000 | 212 | 212 | 212 | 212 | 1.00 | 1.00 | 1.00 | 1.00 | 211 | 211 |
+| dot | 1000 | 58.21 | 14.94 | 7.99 | 4.22 | 0.14 | 0.53 | 3.54 | 1.89 | 38.74 | 5.46 |
+| dot | 10000 | 69.07 | 14.19 | 8.48 | 4.14 | 0.12 | 0.60 | 3.42 | 2.05 | 43.45 | 7.33 |
+| dot | 100000 | 39.29 | 14.91 | 15.29 | 8.26 | 0.39 | 1.03 | 1.81 | 1.85 | 16.94 | 10.05 |
+| dot | 1000000 | 18.68 | 14.66 | 16.11 | 12.44 | 0.86 | 1.10 | 1.18 | 1.30 | 14.77 | 12.90 |
+| dot | 10000000 | 204 | 201 | 201 | 199 | 0.98 | 1.00 | 1.01 | 1.01 | 201 | 200 |
+| sum | 1000 | 50.81 | 13.94 | 7.70 | 8.26 | 0.15 | 0.55 | 1.69 | 0.93 | 33.30 | 4.78 |
+| sum | 10000 | 68.13 | 13.90 | 7.75 | 8.26 | 0.11 | 0.56 | 1.68 | 0.94 | 40.29 | 6.70 |
+| sum | 100000 | 18.08 | 14.66 | 15.02 | 8.26 | 0.83 | 1.02 | 1.78 | 1.82 | 10.76 | 9.81 |
+| sum | 1000000 | 18.42 | 13.90 | 14.68 | 12.36 | 0.80 | 1.06 | 1.13 | 1.19 | 13.37 | 11.34 |
+| sum | 10000000 | 108 | 106 | 106 | 104 | 0.99 | 1.00 | 1.02 | 1.03 | 106 | 105 |
+| gemv | 64 | 23.05 | 9.04 | 8.99 | 16.53 | 0.39 | 0.99 | 0.55 | 0.54 | 14.18 | 4.28 |
+| gemv | 128 | 11.13 | 8.49 | 9.69 | 4.09 | 0.87 | 1.14 | 2.07 | 2.37 | 5.68 | 5.04 |
+| gemv | 256 | 11.42 | 8.46 | 9.21 | 4.10 | 0.81 | 1.09 | 2.06 | 2.25 | 5.69 | 5.87 |
+| gemv | 512 | 11.30 | 8.53 | 8.84 | 4.11 | 0.78 | 1.04 | 2.08 | 2.15 | 8.30 | 7.76 |
+| gemv | 1024 | 12.69 | 10.51 | 12.87 | 11.21 | 1.01 | 1.23 | 0.94 | 1.15 | 11.64 | 11.97 |
+| gemv | 2048 | 34.22 | 20.96 | 29.10 | 24.86 | 0.85 | 1.39 | 0.84 | 1.17 | 33.00 | 28.40 |
+| gemv | 4096 | 167 | 164 | 167 | 166 | 1.00 | 1.01 | 0.99 | 1.01 | 166 | 166 |
+| ger | 64 | 10.29 | 7.98 | 7.91 | 2.27 | 0.77 | 0.99 | 3.51 | 3.48 | 4.34 | 3.94 |
+| ger | 128 | 13.78 | 7.96 | 7.72 | 2.06 | 0.56 | 0.97 | 3.88 | 3.76 | 6.30 | 3.90 |
+| ger | 256 | 10.44 | 7.98 | 8.05 | 2.05 | 0.77 | 1.01 | 3.89 | 3.93 | 5.13 | 3.92 |
+| ger | 512 | 10.38 | 8.01 | 8.08 | 4.11 | 0.78 | 1.01 | 1.95 | 1.97 | 6.70 | 5.93 |
+| ger | 1024 | 20.70 | 13.09 | 10.61 | 8.26 | 0.51 | 0.81 | 1.58 | 1.28 | 14.01 | 9.89 |
+| ger | 2048 | 42.62 | 42.86 | 35.69 | 24.87 | 0.84 | 0.83 | 1.72 | 1.43 | 41.50 | 34.93 |
+| ger | 4096 | 357 | 356 | 356 | 357 | 1.00 | 1.00 | 1.00 | 1.00 | 355 | 355 |
+| gemm | 64 | 12.61 | 9.27 | 8.80 | 16.53 | 0.70 | 0.95 | 0.56 | 0.53 | 11.35 | 7.70 |
+| gemm | 128 | 22.30 | 12.53 | 12.31 | 28.97 | 0.55 | 0.98 | 0.43 | 0.42 | 19.64 | 11.49 |
+| gemm | 256 | 116 | 54.28 | 54.11 | 55.84 | 0.46 | 1.00 | 0.97 | 0.97 | 115 | 53.15 |
+| gemm | 512 | 835 | 364 | 365 | 425 | 0.44 | 1.00 | 0.86 | 0.86 | 831 | 364 |
+| gemm | 1024 | 6569 | 2803 | 2806 | 3384 | 0.43 | 1.00 | 0.83 | 0.83 | 6516 | 2803 |
+| gemm | 2048 | 51721 | 22291 | 22045 | 25322 | 0.43 | 0.99 | 0.88 | 0.87 | 51673 | 22033 |
+| gemm | 4096 | 418924 | 178081 | 175786 | 200292 | 0.42 | 0.99 | 0.89 | 0.88 | 418624 | 175756 |
+
+#### Complex32
+
+| operation | size | hand-written | hand-written, FMA | generated | cuBLAS | gen / hand | gen / hand FMA | hand FMA / cuBLAS | gen / cuBLAS | hand-written device | generated device |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| axpy | 1000 | 7.77 | 7.56 | 8.90 | 2.05 | 1.14 | 1.18 | 3.69 | 4.34 | 3.13 | 3.78 |
+| axpy | 10000 | 8.06 | 7.74 | 9.05 | 2.05 | 1.12 | 1.17 | 3.77 | 4.41 | 3.97 | 3.54 |
+| axpy | 100000 | 7.48 | 7.55 | 9.32 | 2.05 | 1.25 | 1.23 | 3.68 | 4.54 | 3.92 | 4.00 |
+| axpy | 1000000 | 10.64 | 10.56 | 10.58 | 8.25 | 0.99 | 1.00 | 1.28 | 1.28 | 9.45 | 9.94 |
+| axpy | 10000000 | 308 | 309 | 309 | 308 | 1.00 | 1.00 | 1.00 | 1.00 | 307 | 308 |
+| scal | 1000 | 7.63 | 7.28 | 8.93 | 2.04 | 1.17 | 1.23 | 3.57 | 4.37 | 3.90 | 3.75 |
+| scal | 10000 | 7.57 | 7.36 | 9.07 | 2.05 | 1.20 | 1.23 | 3.59 | 4.42 | 3.92 | 3.52 |
+| scal | 100000 | 7.23 | 7.31 | 9.22 | 2.05 | 1.28 | 1.26 | 3.57 | 4.50 | 3.76 | 3.89 |
+| scal | 1000000 | 11.44 | 9.90 | 9.82 | 8.25 | 0.86 | 0.99 | 1.20 | 1.19 | 9.53 | 8.92 |
+| scal | 10000000 | 212 | 212 | 212 | 212 | 1.00 | 1.00 | 1.00 | 1.00 | 211 | 211 |
+| dot | 1000 | 15.61 | 15.05 | 45.08 | 4.10 | 2.89 | 2.99 | 3.67 | 11.00 | 7.92 | 10.72 |
+| dot | 10000 | 15.75 | 15.07 | 45.81 | 4.10 | 2.91 | 3.04 | 3.67 | 11.17 | 8.21 | 14.16 |
+| dot | 100000 | 15.40 | 14.98 | 46.54 | 6.15 | 3.02 | 3.11 | 2.44 | 7.57 | 9.86 | 12.44 |
+| dot | 1000000 | 16.03 | 14.90 | 45.32 | 8.28 | 2.83 | 3.04 | 1.80 | 5.47 | 12.84 | 14.41 |
+| dot | 10000000 | 200 | 200 | 213 | 196 | 1.06 | 1.06 | 1.02 | 1.09 | 199 | 202 |
+| sum | 1000 | 15.30 | 14.76 | 44.52 | 6.15 | 2.91 | 3.02 | 2.40 | 7.24 | 8.19 | 12.00 |
+| sum | 10000 | 15.05 | 14.70 | 45.02 | 6.16 | 2.99 | 3.06 | 2.39 | 7.31 | 7.94 | 13.76 |
+| sum | 100000 | 15.11 | 14.71 | 45.16 | 8.19 | 2.99 | 3.07 | 1.79 | 5.51 | 9.68 | 12.28 |
+| sum | 1000000 | 14.81 | 14.57 | 45.05 | 10.34 | 3.04 | 3.09 | 1.41 | 4.36 | 11.79 | 14.84 |
+| sum | 10000000 | 105 | 105 | 127 | 103 | 1.21 | 1.21 | 1.02 | 1.23 | 104 | 114 |
+| gemv | 64 | 9.46 | 9.06 | 11.95 | 2.64 | 1.26 | 1.32 | 3.43 | 4.53 | 7.40 | 3.77 |
+| gemv | 128 | 9.31 | 8.43 | 12.09 | 2.62 | 1.30 | 1.43 | 3.22 | 4.62 | 4.67 | 4.35 |
+| gemv | 256 | 12.54 | 8.37 | 15.62 | 2.63 | 1.25 | 1.87 | 3.18 | 5.94 | 4.67 | 4.61 |
+| gemv | 512 | 9.54 | 8.50 | 15.15 | 5.06 | 1.59 | 1.78 | 1.68 | 2.99 | 6.09 | 5.16 |
+| gemv | 1024 | 12.15 | 8.44 | 12.50 | 6.15 | 1.03 | 1.48 | 1.37 | 2.03 | 8.22 | 7.82 |
+| gemv | 2048 | 16.68 | 16.62 | 18.28 | 43.33 | 1.10 | 1.10 | 0.38 | 0.42 | 15.85 | 17.53 |
+| gemv | 4096 | 165 | 164 | 172 | 168 | 1.04 | 1.05 | 0.98 | 1.02 | 164 | 171 |
+| ger | 64 | 8.41 | 7.91 | 37.77 | 2.05 | 4.49 | 4.78 | 3.86 | 18.42 | 3.40 | 15.77 |
+| ger | 128 | 8.09 | 7.92 | 36.50 | 2.05 | 4.51 | 4.61 | 3.86 | 17.81 | 3.97 | 15.47 |
+| ger | 256 | 8.12 | 7.94 | 35.70 | 2.06 | 4.40 | 4.50 | 3.86 | 17.36 | 4.04 | 15.93 |
+| ger | 512 | 8.87 | 7.99 | 35.29 | 4.10 | 3.98 | 4.42 | 1.95 | 8.62 | 5.93 | 17.74 |
+| ger | 1024 | 10.87 | 10.52 | 37.59 | 8.25 | 3.46 | 3.57 | 1.28 | 4.56 | 9.75 | 27.72 |
+| ger | 2048 | 32.57 | 32.83 | 152 | 24.35 | 4.67 | 4.64 | 1.35 | 6.25 | 31.64 | 150 |
+| ger | 4096 | 356 | 355 | 689 | 357 | 1.94 | 1.94 | 1.00 | 1.93 | 355 | 684 |
+| gemm | 64 | 10.39 | 9.22 | 37.76 | 8.57 | 3.63 | 4.10 | 1.08 | 4.41 | 6.17 | 17.75 |
+| gemm | 128 | 10.55 | 9.23 | 37.10 | 8.73 | 3.52 | 4.02 | 1.06 | 4.25 | 8.34 | 19.03 |
+| gemm | 256 | 22.27 | 21.14 | 38.17 | 14.89 | 1.71 | 1.81 | 1.42 | 2.56 | 21.15 | 34.68 |
+| gemm | 512 | 127 | 123 | 161 | 64.03 | 1.27 | 1.32 | 1.91 | 2.52 | 125 | 157 |
+| gemm | 1024 | 534 | 405 | 1098 | 452 | 2.05 | 2.71 | 0.90 | 2.43 | 532 | 1092 |
+| gemm | 2048 | 4176 | 3240 | 8647 | 3666 | 2.07 | 2.67 | 0.88 | 2.36 | 4168 | 8523 |
+| gemm | 4096 | 32488 | 27947 | 75081 | 29436 | 2.31 | 2.69 | 0.95 | 2.55 | 32459 | 74592 |
+
+#### Complex64
+
+| operation | size | hand-written | hand-written, FMA | generated | cuBLAS | gen / hand | gen / hand FMA | hand FMA / cuBLAS | gen / cuBLAS | hand-written device | generated device |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| axpy | 1000 | 7.94 | 7.64 | 8.07 | 2.05 | 1.02 | 1.06 | 3.72 | 3.93 | 4.17 | 3.59 |
+| axpy | 10000 | 7.95 | 7.67 | 9.20 | 2.05 | 1.16 | 1.20 | 3.73 | 4.48 | 3.83 | 3.84 |
+| axpy | 100000 | 7.57 | 7.54 | 8.53 | 4.10 | 1.13 | 1.13 | 1.84 | 2.08 | 6.12 | 6.20 |
+| axpy | 1000000 | 29.25 | 29.25 | 29.15 | 20.77 | 1.00 | 1.00 | 1.41 | 1.40 | 28.28 | 28.53 |
+| axpy | 10000000 | 616 | 619 | 615 | 617 | 1.00 | 0.99 | 1.00 | 1.00 | 614 | 613 |
+| scal | 1000 | 7.49 | 7.25 | 8.84 | 2.05 | 1.18 | 1.22 | 3.54 | 4.31 | 3.58 | 3.67 |
+| scal | 10000 | 7.62 | 7.19 | 9.16 | 2.05 | 1.20 | 1.27 | 3.50 | 4.47 | 3.87 | 3.44 |
+| scal | 100000 | 7.55 | 7.28 | 8.38 | 4.10 | 1.11 | 1.15 | 1.78 | 2.04 | 6.08 | 6.58 |
+| scal | 1000000 | 22.93 | 22.89 | 22.93 | 14.46 | 1.00 | 1.00 | 1.58 | 1.59 | 22.13 | 22.11 |
+| scal | 10000000 | 424 | 424 | 427 | 423 | 1.01 | 1.01 | 1.00 | 1.01 | 423 | 426 |
+| dot | 1000 | 16.17 | 14.91 | 43.69 | 6.35 | 2.70 | 2.93 | 2.35 | 6.88 | 8.99 | 14.97 |
+| dot | 10000 | 15.75 | 15.05 | 43.42 | 7.40 | 2.76 | 2.88 | 2.04 | 5.87 | 9.59 | 29.34 |
+| dot | 100000 | 15.30 | 14.90 | 43.84 | 10.31 | 2.87 | 2.94 | 1.45 | 4.25 | 11.37 | 14.16 |
+| dot | 1000000 | 35.54 | 20.80 | 50.03 | 18.74 | 1.41 | 2.40 | 1.11 | 2.67 | 33.88 | 39.97 |
+| dot | 10000000 | 412 | 394 | 415 | 397 | 1.01 | 1.05 | 0.99 | 1.05 | 410 | 405 |
+| sum | 1000 | 14.71 | 14.69 | 42.62 | 8.26 | 2.90 | 2.90 | 1.78 | 5.16 | 8.61 | 14.27 |
+| sum | 10000 | 14.78 | 14.72 | 42.78 | 8.26 | 2.89 | 2.91 | 1.78 | 5.18 | 8.65 | 16.92 |
+| sum | 100000 | 15.23 | 14.74 | 42.76 | 8.26 | 2.81 | 2.90 | 1.79 | 5.18 | 10.27 | 14.80 |
+| sum | 1000000 | 15.35 | 15.29 | 43.12 | 14.47 | 2.81 | 2.82 | 1.06 | 2.98 | 13.75 | 19.45 |
+| sum | 10000000 | 202 | 202 | 216 | 199 | 1.07 | 1.07 | 1.02 | 1.09 | 200 | 206 |
+| gemv | 64 | 19.01 | 12.67 | 12.11 | 4.10 | 0.64 | 0.96 | 3.09 | 2.95 | 18.05 | 5.68 |
+| gemv | 128 | 9.12 | 8.97 | 12.04 | 4.10 | 1.32 | 1.34 | 2.19 | 2.94 | 5.24 | 6.03 |
+| gemv | 256 | 9.14 | 8.48 | 12.04 | 6.14 | 1.32 | 1.42 | 1.38 | 1.96 | 7.62 | 9.88 |
+| gemv | 512 | 12.82 | 9.41 | 18.43 | 16.52 | 1.44 | 1.96 | 0.57 | 1.12 | 11.97 | 17.67 |
+| gemv | 1024 | 33.66 | 19.73 | 43.60 | 16.56 | 1.30 | 2.21 | 1.19 | 2.63 | 32.71 | 42.94 |
+| gemv | 2048 | 115 | 87.28 | 133 | 87.32 | 1.16 | 1.53 | 1.00 | 1.53 | 114 | 132 |
+| gemv | 4096 | 425 | 328 | 462 | 328 | 1.09 | 1.41 | 1.00 | 1.41 | 423 | 460 |
+| ger | 64 | 8.39 | 8.38 | 36.02 | 4.10 | 4.30 | 4.30 | 2.04 | 8.78 | 4.18 | 14.46 |
+| ger | 128 | 8.49 | 7.97 | 36.18 | 4.10 | 4.26 | 4.54 | 1.95 | 8.83 | 4.55 | 15.74 |
+| ger | 256 | 8.23 | 7.96 | 35.87 | 4.10 | 4.36 | 4.50 | 1.94 | 8.76 | 6.59 | 18.49 |
+| ger | 512 | 14.68 | 14.70 | 35.42 | 6.14 | 2.41 | 2.41 | 2.39 | 5.76 | 13.85 | 28.13 |
+| ger | 1024 | 47.83 | 48.06 | 70.96 | 16.49 | 1.48 | 1.48 | 2.91 | 4.30 | 46.92 | 68.08 |
+| ger | 2048 | 181 | 182 | 413 | 178 | 2.28 | 2.27 | 1.02 | 2.32 | 180 | 409 |
+| ger | 4096 | 711 | 713 | 2178 | 717 | 3.06 | 3.05 | 0.99 | 3.04 | 709 | 1620 |
+| gemm | 64 | 33.26 | 17.10 | 44.95 | 55.75 | 1.35 | 2.63 | 0.31 | 0.81 | 32.30 | 41.93 |
+| gemm | 128 | 62.30 | 31.10 | 73.62 | 108 | 1.18 | 2.37 | 0.29 | 0.68 | 60.97 | 70.66 |
+| gemm | 256 | 449 | 197 | 460 | 215 | 1.02 | 2.34 | 0.91 | 2.14 | 447 | 457 |
+| gemm | 512 | 3297 | 1413 | 3316 | 1448 | 1.01 | 2.35 | 0.98 | 2.29 | 3292 | 3311 |
+| gemm | 1024 | 25940 | 11106 | 25982 | 12629 | 1.00 | 2.34 | 0.88 | 2.06 | 25882 | 25969 |
+| gemm | 2048 | 207484 | 89448 | 207878 | 101868 | 1.00 | 2.32 | 0.88 | 2.04 | 207453 | 207860 |
+| gemm | 4096 | 1659251 | 716511 | 1662360 | 816467 | 1.00 | 2.32 | 0.88 | 2.04 | 1658325 | 1660767 |
+
+
+### The gaps: the optimisation backlog (generated against the fused hand-written kernel, `≤ 1.05x` is parity)
+
+Real scalars, from `10^3` entries and `128²` up, are at parity except:
+
+| operation | gap | diagnosis | the fix (NumLean, after the clean-up of `Kernel/`) |
+|---|---|---|---|
+| gemm `Float32` ≥ 1024 | 1.21x at 1024, 1.06x at 2048–4096 (27.9 against 29.6 TFLOP/s at 4096³) | at 1024 the tile `128 x 128` leaves 64 groups for 70 compute units, against 128 groups of `gemm_rc`'s `64 x 128` (8 x 8 per work item, 128 work items, double-buffered tiles in shared memory, the next tile prefetched in registers); at 2048–4096 the single-buffered tile loads and the condition of the aligned loads (`select(inside, vload, 0)`, kept in the copy without bounds tests) | a `64 x 128` tile (`gemmRegB 8 16 2 2 2 4 true`: the existing proofs are generic in the tile) chosen from 1024 to 2048; in the `all_in` text the plain vector load where the launch numbers prove every vector inside (`Kernel.launchInBounds` decides `row0 + r < I`, `k0 + 3 < K` when `I`, `J`, `K` are multiples of the block: a variant `gemmRegB … (exact := true)` taken then, as the old printer of NumLeanKernel did); double buffering is a further step |
+| ger `Float32` 2048 | 1.11x (device 31.6 against 28.2 µs) | `gerS` divides by `J` per entry (`gid / J`, `gid % J`): one integer division per work item, on a bandwidth-bound kernel | a two-axis grid (`gaxis 2 0`, `gaxis 2 1`: the device grid gives the row and the column, no division; `deviceGrid`) |
+| dot, sum `Float32` 10^5–10^6 | 1.04–1.12x of the fused kernel (15.6 against 14.0–15.0 µs) | two launches from `2^14` entries (lanes, then the tree), as the hand-written ones; the wall time is the host cost of the second launch | the second stage inside the first (the last group to finish adds the partials: needs an atomic counter, which the kernel language does not have) or one launch with more work per lane up to `10^6` |
+| gemv `Float64` 1024–2048 | 1.23–1.39x of the fused kernel (1.0x of the unfused one) | the fused hand-written gemv splits rows over work-groups for wide matrices; the generated one is a group of 256 lanes per row | the row split for wide matrices (`gemvLanesAN8` with several groups per row and a second stage) |
+| gemm `Float64` | parity (0.95–1.00x) from 64 | | |
+
+Complex scalars (`Cx.tensorRingOpsLanes`):
+
+| operation | gap | diagnosis | the fix |
+|---|---|---|---|
+| dot, sum | 2.8–3.1x up to 10^6 (43–46 against 15 µs) | three launches and five allocations per call (`csumL`, `cdotL`: lanes into partials, the tree, then the pair read as a complex scalar), where the real reductions are one launch below `2^14` entries | the one-launch form of `Ops.sumD`/`dotD` for pairs (`reduceGroups`, one group below `2^14`), the result the fresh pair itself (`ofElem` of the buffer of one element) |
+| ger | 4.0–4.8x up to 2048, 1.9–3.1x at 4096 | four launches: both vectors gathered, `gerK` with the division of the work item, an update | the complex `gerS` on a two-axis grid, the vectors through their layouts (as `Ops.gerDE` for reals) |
+| gemm `Complex32` | 3.6–4.1x at 64–128 (37 µs: four launches, two gathers and a fill), 2.3–2.7x from 1024 | `cgemmTiled16`: the operands gathered even when plain, the fresh output filled (`Kernel.runNew`), one entry per work item, unfused complex products | plain operands passed as they are (`operandD` for pairs); `Kernel.runNewCovered` with `Cx.Tile.Lemmas.store_mem`; a register-blocked complex tile (`gemmRegB` with `real[2]` accumulators) |
+| gemm `Complex64` | 2.3x of the fused hand-written kernel, 1.0x of the unfused one, 2.0–2.3x of cuBLAS | the complex products are not fused (`Cx.mul` then `Cx.add`: the order of NumLean's specification) and one entry per work item | fused complex multiply-adds need the rounding law of `LawfulRoundingComplexTensorRingOps` re-proved for `fma` (the law is in norm form; a fused real dot of `2K` terms has a larger depth than the stated bound); register blocking as above |
+| gemv | 1.3–2.2x (`Complex64` 1024: 43.6 against 19.7 µs) | lanes of complex scalars without fused multiply-adds, one group per row | as for the real gemv: rows split over groups for wide matrices; fused products with the law above |
+| axpy, scal | 1.1–1.3x below 10^6 (8.9 against 7.5 µs) | the host cost of `cupdK` (the pairs of the operands, the normalised axes per call) | the direct launch on the operands (`Host/Direct.lean` does it for the host) |
+
+**Against cuBLAS** (the instance): at `10^7` entries and `4096²` the vector operations, gemv and ger are at cuBLAS
+(0.90–1.09x; the complex ger 1.9–3.0x); gemm `Float32` 1.13–1.20x from 1024, `Float64` 0.83–0.89x from 512 (faster
+than cuBLAS's pedantic double), `Complex32` 2.4–2.6x, `Complex64` 2.0–2.3x. Small calls cost an OpenCL enqueue
+(7.2–8 µs for one launch against cuBLAS's 2 µs).
+
+The scatter-add: one launch of `scatterRedN` for every layout NumLean's plan serves (repeated destinations
+included: before, the hand-written host-built CSR, 3 allocations and `8 (2 ndest + 1 + N)` bytes up per call); the
+fallback (two summed axes that the normalisation cannot merge, overlapping destination strides) is the
+hand-written kernel, exact, tested (`EndToEndMatrix`, "middle axis … fallback"). NumLean's fix: a second loop in
+`scatterRedN` for a second summed axis.
+
 ## How to reproduce
 
 ```
@@ -38,7 +271,7 @@ the result stays on the device, `CUBLAS_POINTER_MODE_DEVICE`); gemv and gemm mak
 execution times of the kernels of a call (profiling queue). cuBLAS has no plain sum: the row is `asum`.
 Matrices are square; sizes are the length of a vector and the order of a matrix. All times in µs per call.
 
-## Tables (2026-11-22)
+## Archive: tables of 2026-11-22, before the switch (the instance was the hand-written kernels)
 
 ### Float32
 
@@ -225,7 +458,7 @@ Matrices are square; sizes are the length of a vector and the order of a matrix.
 | gemm | 4096 | 1688084 | 709221 | 1672027 | 816467 | 0.99 | 2.36 | 0.87 | 2.05 | 1685791 | 1670376 |
 
 
-## Verdict per operation (2026-11-22)
+## Archive: verdict per operation (2026-11-22, before the switch)
 
 Generated = NumLean `b8697d89` and later (`tensorRingOpsOfKernels`, now one launch per method; the NumLean side is
 `ai/notes/kernel_device_parity.md` there) through this driver with the launch in C (`kfast`). "Parity" is

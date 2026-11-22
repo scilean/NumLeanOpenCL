@@ -333,6 +333,11 @@ converges to the known eigenvalue and agrees with the same iteration on `Float32
 
 ## Benchmarks
 
+**The current measurements are in `ai/notes/kernel_benchmarks.md`** (`lake exe ringBenchmark`): the instances of
+the library (NumLean's kernel language) against the hand-written reference kernels and cuBLAS, four scalars, with
+the gaps that remain and their diagnoses. The history below is of the hand-written kernels, which were the
+instances until 2026-11-22.
+
 `lake exe openclBenchmark [--quick]` (`Benchmarks/OpenCLBenchmark.lean`) times `Axpy.axpy`, `inner`, `Tensor.matVecMul`,
 `Tensor.matMul`, `Tensor.maxEntry`, `Tensor.logSumExp` and `Tensor.softmax` on `(CL Float32)^[…]` against NumLean's `Float32^[…]`
 (single-threaded Lean code on the host); `--family` runs only the last three. GPU wall
