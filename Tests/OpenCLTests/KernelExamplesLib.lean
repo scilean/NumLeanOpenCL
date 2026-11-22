@@ -326,7 +326,7 @@ theorem Update.Lemmas.axpyS_destAt (a : R) (xo xs yo ys : Int) (y x : BufView R 
 theorem Update.Lemmas.axpyS_valAt (a : R) (xo xs yo ys : Int) (y x : BufView R .real) (n i s : Nat) :
     axpyS.valAt (R := R) (a, (xo, (xs, (yo, (ys, ()))))) (y, (x, ())) n i s
       = ROps.fma a (x.read (xo + (i : Int) * xs)) (y.read (yo + (i : Int) * ys)) := by
-  simp only [axpyS, StoreKernel.valAt, sctx, Body.eval, Expr.eval, Env.get, IBin.eval]
+  simp only [axpyS, StoreKernel.valAt, sctx, vctx, Env.pre, Body.eval, Expr.eval, Env.get, IBin.eval]
   rfl
 
 /-- **`axpyS` is independent** when different work items have different destinations (an injective layout of the
@@ -378,7 +378,7 @@ theorem Update.Lemmas.axpySelfS_destAt (a : R) (so ss dt ts : Int) (d : BufView 
 theorem Update.Lemmas.axpySelfS_valAt (a : R) (so ss dt ts : Int) (d : BufView R .real) (n i s : Nat) :
     axpySelfS.valAt (R := R) (a, (so, (ss, (dt, (ts, ()))))) (d, ()) n i s
       = ROps.fma a (d.read (so + (i : Int) * ss)) (d.read (dt + (i : Int) * ts)) := by
-  simp only [axpySelfS, StoreKernel.valAt, sctx, Body.eval, Expr.eval, Env.get, IBin.eval]
+  simp only [axpySelfS, StoreKernel.valAt, sctx, vctx, Env.pre, Body.eval, Expr.eval, Env.get, IBin.eval]
   rfl
 
 theorem Update.Lemmas.axpySelfS_independent (a : R) (so ss dt ts : Int) (hts : ts ≠ 0) (d : BufView R .real)
@@ -393,8 +393,8 @@ own destination, and its source, which nobody stores to. -/
 theorem Update.Lemmas.axpySelfS_inPlace (a : R) (so ss dt ts : Int) (d : BufView R .real) (n m : Nat)
     (hdisj : ∀ i i' : Nat, i < n → i' < n → so + (i : Int) * ss ≠ dt + (i' : Int) * ts) :
     axpySelfS.InPlace (R := R) (a, (so, (ss, (dt, (ts, ()))))) (d, ()) n m 0 := by
-  intro i hi
-  refine ⟨by simp [axpySelfS, Body.Loads, Expr.Loads], fun s _ => ⟨by simp [axpySelfS, Body.Loads, Expr.Loads], ?_⟩⟩
+  refine StoreKernel.Lemmas.inPlace_of_dests _ _ _ _ _ _ fun i hi => ?_
+  refine ⟨by simp [axpySelfS, Body.Loads, Expr.Loads], trivial, fun s _ => ⟨by simp [axpySelfS, Body.Loads, Expr.Loads], ?_⟩⟩
   -- the source is not a destination of the launch
   have hsrc : so + (i : Int) * ss ∉
       (axpySelfS.stores (R := R) (a, (so, (ss, (dt, (ts, ()))))) (d, ()) n).map Prod.fst := by
@@ -406,7 +406,7 @@ theorem Update.Lemmas.axpySelfS_inPlace (a : R) (so ss dt ts : Int) (d : BufView
   generalize (axpySelfS.stores (R := R) (a, (so, (ss, (dt, (ts, ()))))) (d, ()) n).map Prod.fst = D at hsrc ⊢
   simp only [axpySelfS]
   simp [Body.Loads, Expr.Loads, Prim.Lemmas.loads_call, EArgs.Loads, Expr.Lemmas.loads_loadN_one, Expr.eval,
-    Var.idx, Env.get, sctx, IBin.eval]
+    Var.idx, Env.get, vctx, Env.pre, IBin.eval]
   exact fun _ h => absurd h hsrc
 
 /-! ### `gemvS` -/
@@ -431,7 +431,7 @@ theorem Update.Lemmas.gemvS_valAt (alpha beta : R) (K : Nat) (ao ar ac xo xs yo 
         n i s
       = ROps.fma alpha (Update.fmaSum (fun k => A.read (ao + (i : Int) * ar + (k : Int) * ac))
           (fun k => x.read (xo + (k : Int) * xs)) K) (beta * y.read (yo + (i : Int) * ys)) := by
-  simp only [gemvS, StoreKernel.valAt, sctx, Body.eval, Stmt.eval, Expr.eval, Env.get, Env.set, IBin.eval, RBin.eval,
+  simp only [gemvS, StoreKernel.valAt, sctx, vctx, Env.pre, Body.eval, Stmt.eval, Expr.eval, Env.get, Env.set, IBin.eval, RBin.eval,
     ssig, Prim.Lemmas.eval_call, EArgs.eval, Expr.loadN, Bufs.get, Lib.fma]
   rw [NumLean.KernelLang.Lemmas.forLoop_fold_fst, Int.sub_zero, Int.toNat_natCast]
   exact congrArg (fun t => ROps.fma alpha t _) (NumLean.KernelLang.Update.Lemmas.forLoop_fmaSum _ _ K)

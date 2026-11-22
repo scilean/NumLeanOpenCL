@@ -258,12 +258,12 @@ variable {R Rs : Type} [ROps R] {Rt : {r : Rank} → Shape r → Type} [SmallTen
 /-- `Ops.axpy` with the kernel object built once (`updN.built .axpy`): the same launch by definition. -/
 def axpyRW {n m : Nat} (a : R) (xs : R^[n]) (xmap : Layout shape h(n)) (ys : R^[m]) (ymap : Layout shape h(m))
     (hymap : ymap.Injective) : R^[m] :=
-  (updN .axpy (axpyGrid xmap ymap).dims.length).runInPlaceWith
-    (updN.built .axpy (axpyGrid xmap ymap).dims.length) rfl
+  (updN .axpy (axpyGrid xmap ymap).dims.length).runInPlace
     (a, Env.ints (axpyInts xmap ymap) _)
     (AnyBuf.ofTensor ys, (AnyBuf.ofTensor xs, ())) (axpyGrid xmap ymap) .here
     (Update.Lemmas.updN_independent .axpy _ a _ _ _ _ m (Lemmas.axpy_posY_inj xmap ymap hymap))
     (Update.Lemmas.updN_inPlace .axpy _ a _ _ _ _ m)
+    (K := updN.built .axpy (axpyGrid xmap ymap).dims.length)
 
 /-- `tensorRingOpsOfKernels` with `tensorAxpy` launched by the kernel object built once. -/
 @[instance_reducible] def built : TensorRingOps Rs R :=

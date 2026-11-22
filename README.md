@@ -119,7 +119,7 @@ All names are in namespace `NumLean` (the runtime in `NumLean.OpenCL`).
 - **The kernel language on the device** (`NumLeanOpenCL/Kernel/`, part of `NumLeanOpenCL`): the instances
   `KernelOps (CL Float32)` and `KernelOps (CL Float64)` of NumLean's kernel language (`NumLean/Kernel/`, namespace
   `NumLean.KernelLang`). `Kernel.run`, `runInPlace`, `runAll`, `runAllInPlace`, `runNew`, `runAllNew`,
-  `runInPlaceArr`, and with them `ElemKernel.run`, `StoreKernel.run`, `StoreKernelT.run` and the operations of
+  `runInPlaceArr`, and with them `ElemKernel.run`, `StoreKernel.run` (of any output type) and the operations of
   `NumLean/Kernel/Ops/`, on tensors of `CL K` and of `SmallTensor (CL K) s`
   are **one launch of NumLean's generated OpenCL** (`Kernel.toOpenCL`): the text is generated once per kernel,
   precision, integer width and storage of the integer buffers, and built once by the program cache; the arguments
