@@ -68,7 +68,11 @@ arguments bound as `DevPlan.launch` binds them and the integers that `Kernel.dev
   (`HostInts.elems`) runs the semantics (`Ins.devStoresOK`);
 * the device's elementary functions (`exp`, `log`, …: OpenCL built-ins) being one function: in a generated kernel
   and in the scalar kernel they are the same built-in, the logical model of the device scalars (`devFn`,
-  `Data/Scalar/Float32.lean`), not the host's;
+  `Data/Scalar/Float32.lean`), not the host's. **The device compiler does not evaluate them when it builds a
+  kernel**: NVIDIA's compiler folded `exp(0.7f)` (and other calls on literals) with other bits than the device
+  computes at run time (NumLeanNativeFalse `device/device-fn/literals`), so the printer passes an argument that
+  reads no memory through `k_opq` (a `volatile` local, `C.Helper.opaque`); trusted: that no device compiler folds
+  through a `volatile` (tested: `Tests/OpenCLTests/Forged.lean`, 48 calls on literals at both precisions);
 * the binding of the arguments and the device grid (`DevPlan.launch`), the runtime (`CLBuffer.launchArgs`,
   `c/numleanopencl_launch.c`) and the memo of the plan and of the text by kernel object (`memoFor`);
 * the packed text (`packText`, `Kernel/Plan.lean`): a rewrite of the header of the text that NumLean prints, in

@@ -82,11 +82,11 @@ def gemvT {m k : Nat} (alpha beta : R) (n K : Nat) (yo ys : Int) (hys : ys ≠ 0
 
 /-- `A := alpha x yᵀ + A` for a row-major `I x J` matrix, in place. -/
 def gerT {I J : Nat} (alpha : R) (x : R^[I]) (y : R^[J]) (A : R^[I * J]) : R^[I * J] :=
-  gerS.runInPlace (alpha, ((J : Int), (0, (1, (0, (1, (0, ((J : Int), (1, ())))))))))
-    (AnyBuf.ofTensor A, (AnyBuf.ofTensor x, (AnyBuf.ofTensor y, ()))) ((I * J : Nat) : Grid) .here
-    (Update.Lemmas.gerS_independent alpha J 0 1 0 1 0 J 1 _ _ _ (I * J) (I * J)
+  gerS.runInPlace (alpha, (0, (1, (0, (1, (0, ((J : Int), (1, ()))))))))
+    (AnyBuf.ofTensor A, (AnyBuf.ofTensor x, (AnyBuf.ofTensor y, ()))) (Grid.ofDims [I, J]) .here
+    (Update.Lemmas.gerS_independent alpha 0 1 0 1 0 J 1 _ _ _ I J (I * J)
       fun g g' _ _ h => Update.Lemmas.gerDest_rowMajor_inj J g g' h)
-    (Update.Lemmas.gerS_inPlace alpha J 0 1 0 1 0 J 1 _ _ _ ((I * J : Nat) : Grid) (I * J))
+    (Update.Lemmas.gerS_inPlace alpha 0 1 0 1 0 J 1 _ _ _ (Grid.ofDims [I, J]) (I * J))
 
 end
 
@@ -181,13 +181,15 @@ def launches : IO Unit := do
     let p : Env K gemvS.toKernel.sig.params := (a, (b, (kk, (ao, (ar, (ac, (xo, (xs, (yo, (ys, ()))))))))))
     checkLaunch nm gemvS.toKernel p (↑y, ↑A, ↑x, ()) [n] (vec 40 (g K 8)) w32
     checkInPlace nm gemvS.toKernel p (↑y, ↑A, ↑x, ()) [n] .here w32
-  -- `gerS`: row-major 5 x 8; strided with an offset; `J = 0` (the division by zero of the destination)
-  for (nm, jj, xo, xs, yo, ys, ao, ar, ac, n) in
-      [("gerS", (8 : Int), (0 : Int), (1 : Int), (0 : Int), (1 : Int), (0 : Int), (8 : Int), (1 : Int), 40),
-       ("gerS_str", 4, 39, -3, 1, 2, 2, 9, 2, 20), ("gerS_out", 8, 0, 9, 0, 6, 0, 8, 1, 48), ("gerS_J0", 0, 0, 1, 0, 1, 0, 8, 1, 6)] do
-    let p : Env K gerS.toKernel.sig.params := (a, (jj, (xo, (xs, (yo, (ys, (ao, (ar, (ac, ())))))))))
-    checkLaunch nm gerS.toKernel p (↑y, ↑x, ↑(vec 40 (g K 9)), ()) [n] (vec 40 (g K 10)) w32
-    checkInPlace nm gerS.toKernel p (↑y, ↑x, ↑(vec 40 (g K 9)), ()) [n] .here w32
+  -- `gerS` over the two axes of the matrix: row-major 5 x 8; strided with an offset; out of the buffer; no
+  -- columns
+  for (nm, ii, jj, xo, xs, yo, ys, ao, ar, ac) in
+      [("gerS", 5, 8, (0 : Int), (1 : Int), (0 : Int), (1 : Int), (0 : Int), (8 : Int), (1 : Int)),
+       ("gerS_str", 5, 4, 39, -3, 1, 2, 2, 9, 2), ("gerS_out", 6, 8, 0, 9, 0, 6, 0, 8, 1),
+       ("gerS_J0", 6, 0, 0, 1, 0, 1, 0, 8, 1)] do
+    let p : Env K gerS.toKernel.sig.params := (a, (xo, (xs, (yo, (ys, (ao, (ar, (ac, ()))))))))
+    checkLaunch nm gerS.toKernel p (↑y, ↑x, ↑(vec 40 (g K 9)), ()) [ii, jj] (vec 40 (g K 10)) w32
+    checkInPlace nm gerS.toKernel p (↑y, ↑x, ↑(vec 40 (g K 9)), ()) [ii, jj] .here w32
 
 variable [KernelOps K] [KernelOps KCL]
 

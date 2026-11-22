@@ -292,10 +292,13 @@ def bench (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLTyp
   for n in (if quick then [4096] else [4096, 1000000, 10000000]) do
     let xH : K^[n] := Tensor.ofFn fun i => ofFloat (value i.val)
     let x : KCL^[n] := Tensor.ofHost xH
-    -- axpy, threaded on `y`
+    -- axpy, threaded on `y`; the two sides make different numbers of calls, so the checksum is one call from
+    -- the same `y` (before 2026-11-23 it was the threaded `y`, which differed with the number of calls)
     let run (f : KCL^[n] → KCL^[n]) : IO Timing := do
       let yr ← IO.mkRef (Tensor.ofHost xH : KCL^[n])
-      timeIt quick (yr.modify f) (do return peek K toFloat (← yr.get) (n / 2))
+      let t ← timeIt quick (yr.modify f) (do return peek K toFloat (← yr.get) (n / 2))
+      let once ← inside f (Tensor.ofHost xH : KCL^[n])
+      return { t with check := peek K toFloat once (n / 2) }
     row s!"axpy n={n}" (← run fun y => Axpy.axpy a x y) (← run fun y => genAxpy K a x y)
     -- dot and sum: a fresh result per call
     let y : KCL^[n] := Tensor.ofHost (Tensor.ofFn fun i => ofFloat (value (i.val + 7)) : K^[n])

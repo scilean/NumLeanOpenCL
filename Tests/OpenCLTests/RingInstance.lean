@@ -348,17 +348,19 @@ def wantReal : Want :=
     gemmNew := { kernelLaunches := 1, allocations := 1 } }
 
 /-- The counters of the complex structures (`deviceCxLanes32/64`, NumLean's `Cx.tensorRingOpsLanes`): the
-reductions are three launches (lanes, the tree, the pair read as a complex scalar), `gemv` is the product and its update, `ger` and the matrix products gather
-their operands, and the fresh product of `cgemmTiled16` is filled (`Complex/Lanes.lean`; the backlog of
-`ai/notes/kernel_benchmarks.md`). -/
+reductions are one launch below `2 ^ 14` entries into a fresh pair read as the complex scalar, `gemv` is the
+product and its update, `ger` is one launch over the entries of the matrix, the matrix products read plain
+operands as they are and store every entry of the fresh product (no fill), and `gemm` with `beta` is the fresh
+product and its update into `C` (2026-11-23; before: three launches and five allocations per reduction, four
+launches per `ger`, the operands of the products gathered and the fresh product filled). -/
 def wantComplex : Want :=
-  { sum := { kernelLaunches := 3, allocations := 5 }
+  { sum := { kernelLaunches := 1, allocations := 1 }
     axpySelf := { kernelLaunches := 2, allocations := 1 }
     gemv := { kernelLaunches := 2, allocations := 1 }
     gemvNew := { kernelLaunches := 1, allocations := 1 }
-    ger := { kernelLaunches := 4, allocations := 3 }
-    gemm := { kernelLaunches := 5, allocations := 3 }
-    gemmNew := { kernelLaunches := 4, allocations := 3 }
+    ger := { kernelLaunches := 1 }
+    gemm := { kernelLaunches := 2, allocations := 1 }
+    gemmNew := { kernelLaunches := 1, allocations := 1 }
     scatter := { kernelLaunches := 2 } }
 
 def run : IO Unit := do
