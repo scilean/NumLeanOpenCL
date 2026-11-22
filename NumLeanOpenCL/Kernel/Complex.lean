@@ -3,8 +3,8 @@ module
 public import NumLeanOpenCL.Kernel.Internal.Pairs
 public import NumLeanOpenCL.Kernel.Run
 public import NumLeanOpenCL.Data.Scalar.Rounding
-public import NumLean.Kernel.Complex.Instance
-public import NumLean.Kernel.Complex.LanesLemmas
+public import NumLean.Kernel.Complex.TensorRingOps
+public import NumLean.Kernel.Complex.TensorRingOpsLemmas
 public import NumLeanOpenCL.Kernel.Ring
 
 /-!
@@ -25,7 +25,7 @@ tensor algebra of the complex device scalars by generated kernels.
   compute on pairs, part by part, as the host scalars do (from the host instances, through `toHost`).
 * `deviceCxRingOps32`, `deviceCxRingOps64`: **`TensorRingOps (CLBuffer K) (CL K)` for the complex device scalars,
   every method launches of generated kernels** (`Cx.tensorRingOps`), with `lawful_deviceCxRingOps32`,
-  `lawful_deviceCxRingOps64`: every law of `LawfulTensorRingOps` (`Cx.lawfulTensorRingOps`): each method
+  `lawful_deviceCxRingOps64`: every law of `LawfulTensorRingOps` (`Cx.Lemmas.lawfulTensorRingOps`): each method
   computes NumLean's `Vector` specification, bit for bit the arithmetic of `Complex32`/`Complex64`.
 
 They are **definitions, not instances**: the instance of this library for complex device tensors is the one of
@@ -157,12 +157,12 @@ documentation). -/
 specification on the device scalars (which are logically the host scalars). -/
 theorem lawful_deviceCxRingOps32 :
     @LawfulTensorRingOps (CLBuffer Complex32) CLComplex32 _ _ _ _ deviceCxRingOps32 :=
-  Cx.lawfulTensorRingOps (R := CLFloat32)
+  Cx.Lemmas.lawfulTensorRingOps (R := CLFloat32)
 
 /-- **`deviceCxRingOps64` satisfies every law of `LawfulTensorRingOps`.** -/
 theorem lawful_deviceCxRingOps64 :
     @LawfulTensorRingOps (CLBuffer Complex64) CLComplex64 _ _ _ _ deviceCxRingOps64 :=
-  Cx.lawfulTensorRingOps (R := CLFloat64)
+  Cx.Lemmas.lawfulTensorRingOps (R := CLFloat64)
 
 /-- **The tensor algebra of `CL Complex32` by NumLean's complex kernels with lanes** (`Cx.tensorRingOpsLanes`):
 parallel reductions and matrix-vector products, tiled matrix products. The instance of the library

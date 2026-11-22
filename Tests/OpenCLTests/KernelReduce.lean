@@ -158,7 +158,7 @@ def testShape (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenC
       -- one launch of the lane kernels
       checkLaunch s!"sumLanesN8 {tag}" (sumLanesN8 (Layout.dims1 xmap).length)
         ((N : Int), (P, Env.ints (Layout.ints1 xmap) _)) (↑xr, ()) [G] (zeros K G) (.code .i32)
-      checkLaunch s!"dotLanesN8 {tag}" (dotLanesN8 (dotDims xmap ymap).length)
+      checkLaunch s!"dotLanesN8 {tag}" (dotLanesN8 (Layout.dims2 xmap ymap).length)
         ((N : Int), (P, Env.ints (dotInts xmap ymap) _)) (↑xr, ↑yr, ()) [G] (zeros K G) (.code .i32)
       -- the instance
       let tagK := s!"ReduceRank {TestReal.name K} {tag}"

@@ -42,7 +42,7 @@ variable {R Rs : Type} [ROps R] {Rt : {r : Rank} → Shape r → Type} [SmallTen
 /-- **The ordered scatter-add by NumLean's kernel where its plan applies**, else by `fb`. -/
 def scatterAddD (fb : {m n : Nat} → R^[n] → Layout shape h(n) → R^[m] → Layout shape h(m) → R^[m]) {m n : Nat}
     (src : R^[n]) (srcMap : Layout shape h(n)) (dst : R^[m]) (dstMap : Layout shape h(m)) : R^[m] :=
-  if hA : ScatterAdd.ok (Ops.scatterAxes srcMap dstMap) = true then Ops.scatterAddRed src srcMap dst dstMap hA
+  if hA : ScatterAdd.ok (Layout.axes2 srcMap dstMap) = true then Ops.scatterAddRed src srcMap dst dstMap hA
   else fb src srcMap dst dstMap
 
 /-- **`scatterAddD` is the ordered scatter-add** when `fb` is. -/

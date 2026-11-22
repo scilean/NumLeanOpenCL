@@ -1,5 +1,5 @@
 import OpenCLTests.KernelOpsUtil
-import NumLean.Kernel.Complex.Instance
+import NumLean.Kernel.Complex.TensorRingOps
 
 /-!
 # Complex scalars on the device by generated kernels: `deviceCxRingOps32`, `deviceCxRingOps64`
