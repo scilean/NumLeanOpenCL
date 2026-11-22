@@ -74,6 +74,12 @@ structure DevPlan where
   /-- For every output: the work item `0` of every group stores to it at the position of the group
   (`Kernel.coversOut`). -/
   covers : Array Bool
+  /-- For every argument of the generated code: it is an integer by value (`I` or `int`), which the device text
+  takes in the packs of `packText`. -/
+  packs : Array Bool
+  /-- The plan as bytes for the launch on the objects of the kernel language (`DevPlan.fastDesc`, read by
+  `numleanopencl_kfast_register`); empty when the kernel is not one for that launch. -/
+  fast : ByteArray
 
 /-! ### Which outputs a launch stores entirely
 
@@ -210,9 +216,148 @@ every scalar of an output of `G` elements (`DevPlan.fresh`). -/
 def Kernel.coversOut (k : Kernel) (j : Nat) : Bool :=
   (Cover.prog (k.shared.length + j) k.body (List.replicate k.laxes.length (.int 0))).2
 
+/-! ### The plan as bytes
+
+The common launches are made by the runtime from the Lean objects of the launch (`CLBuffer.kfast`,
+`c/numleanopencl_launch.c`), which needs the plan of the kernel in a form it reads: `DevPlan.fastDesc`. -/
+
+/-- The kind of a parameter for the launch on the objects: `0` an `int`, `1` a `real`, `2` a small array of
+reals; `none` for the others. -/
+def fastParamKind : Ty → Option UInt8
+  | .int => some 0
+  | .real => some 1
+  | .arr _ => some 2
+  | _ => none
+
+/-- The kind and the number of scalars of an element of an input buffer for the launch on the objects: `0` a
+buffer of reals, `1` a buffer of small arrays of reals; `none` for the others (and for elements of more than
+`255` scalars). -/
+def fastBufKind : Ty → Option (UInt8 × UInt8)
+  | .real => some (0, 1)
+  | .arr s => if 0 < s.numel ∧ s.numel < 256 then some (1, s.numel.toUInt8) else none
+  | _ => none
+
+/-- A role as three bytes (the first has the bit `128` when the argument is an integer by value, which goes into
+a pack of the packed text); `none` when a number does not fit a byte. -/
+def fastRole (r : ArgRole) (pack : Bool) : Option (List UInt8) :=
+  let b (kind : UInt8) (x y : Nat) : Option (List UInt8) :=
+    if x < 256 ∧ y < 256 then some [if pack then kind + 128 else kind, x.toUInt8, y.toUInt8] else none
+  match r with
+  | .input i => b 0 i 0
+  | .output j => b 1 j 0
+  | .inputSize i => b 2 i 0
+  | .outputSize j => b 3 j 0
+  | .inputDim i a => b 4 i a
+  | .groups => b 5 0 0
+  | .gridDim a => b 6 a 0
+  | .param i c => b 7 i c
+  | .inBounds => b 8 0 0
+
+/-- The four little-endian bytes of a number below `2 ^ 32`. -/
+def fastU32 (n : Nat) : List UInt8 :=
+  [n.toUInt8, (n / 256).toUInt8, (n / 65536).toUInt8, (n / 16777216).toUInt8]
+
+/-- **The plan of a kernel as bytes**, for the launch on the objects of the kernel language: the kinds of the
+parameters, the kinds and the element widths of the buffers, the roles of the arguments, the device rank, the
+flag of the device grid, the work-group, the number of work items of a group, the number of scalars of an
+element of the output and whether a launch stores it entirely (`covers`). Empty (the kernel is launched by the
+driver in Lean only) unless the code generator has no issue with the kernel, every parameter is an `int`, a
+`real` or a small array of reals, every buffer is a buffer of reals or of small arrays, there is one output, and
+the numbers fit their bytes. The format is read by `numleanopencl_kfast_register`. -/
+def fastDesc (k : Kernel) (issues : List String) (roles : List (ArgRole × Bool)) (rank : Nat) (grid : Bool)
+    (wg : List Nat) (covers : Bool) : ByteArray :=
+  let ps := k.sig.params.map fastParamKind
+  let bs := k.sig.bufs.map fastBufKind
+  let rs := roles.map fun r => fastRole r.1 r.2
+  let outw := (k.sig.outs.map Ty.outWidth).headD 0
+  if issues.isEmpty ∧ ps.all Option.isSome ∧ bs.all Option.isSome ∧ rs.all Option.isSome ∧ k.sig.outs.length = 1 ∧
+      ps.length ≤ 24 ∧ bs.length ≤ 6 ∧ rs.length ≤ 48 ∧ rank ≤ 3 ∧ wg.length ≤ 3 ∧ wg.all (· < 2 ^ 32) ∧
+      k.lsize < 2 ^ 32 ∧ 0 < outw ∧ outw < 256 then
+    ByteArray.mk <| List.toArray <|
+      [ps.length.toUInt8] ++ ps.filterMap id ++
+      [bs.length.toUInt8] ++ (bs.filterMap id).flatMap (fun x => [x.1, x.2]) ++
+      [rs.length.toUInt8] ++ (rs.filterMap id).flatten ++
+      [rank.toUInt8, if grid then 1 else 0, wg.length.toUInt8] ++ wg.flatMap fastU32 ++ fastU32 k.lsize ++
+      [outw.toUInt8, if covers then 1 else 0]
+  else ByteArray.empty
+
+/-! ### The packed text
+
+The device text that NumLean prints takes every number of a launch as an argument of its own: a per-element
+kernel over one axis has about ten integers after its buffers. The cost of an enqueue on the device grows with
+the number of arguments (measured on the NVIDIA OpenCL driver: about 12 ns per argument, on 2 µs), so the driver
+launches a text in which **the integers by value are the components of vectors of 16** (`int16`, or `long16`
+with 64-bit integers): `packText` rewrites the header of every kernel of the text and binds the names of the
+arguments it took out to the components, as the first declarations of the body. Nothing else of the text
+changes: the body computes with the same names and the same values.
+
+For a launch that stores into the buffer of an input (an update in place) the text has a second form, in which
+**the output is not an argument**: its name is bound to the pointer of that input (`onto`), so that the one
+buffer of the launch is one argument (a second argument on the same memory costs about 0.1 µs per enqueue). -/
+
+/-- The component number `k < 16` of a vector of 16, as OpenCL names it. -/
+def packComp (k : Nat) : String :=
+  ["s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "sa", "sb", "sc", "sd", "se", "sf"].getD k "s0"
+
+/-- The header of the kernel `name` of the text `src` with its integers by value (the arguments of the types
+`I` and `int`) packed in vectors of the type `vec`, and with `onto = some j` its output `w0` bound to the
+pointer of the input `j` instead of being an argument; `none` when the text has no kernel of that name with a
+header of the form `void name(type name, …) {` (and, for an onto, the arguments `w0` and `b<j>`). -/
+def packEntry (src name vec : String) (onto : Option Nat) : Option String :=
+  match src.splitOn ("void " ++ name ++ "(") with
+  | [pre, rest] =>
+    match rest.splitOn ") {" with
+    | args :: body@(_ :: _) =>
+      let as := (args.splitOn ", ").map fun a =>
+        let toks := a.splitOn " "
+        (" ".intercalate toks.dropLast, toks.getLastD "")
+      if as.any (fun a => a.1.isEmpty || a.2.isEmpty) then none
+      else
+        let isInt (a : String × String) : Bool := a.1 == "I" || a.1 == "int"
+        let out := Codegen.outName 0
+        let isOut (a : String × String) : Bool := onto.isSome && a.2 == out
+        let ints := as.filter isInt
+        let outs := as.filter isOut
+        let aliasOK := match onto with
+          | none => true
+          | some j => outs.length == 1 && as.any (fun a => a.2 == Codegen.bufName j)
+        if !aliasOK then none
+        else
+          let keep := (as.filter fun a => !isInt a && !isOut a).map fun a => a.1 ++ " " ++ a.2
+          let packs := (List.range ((ints.length + 15) / 16)).map fun j => s!"const {vec} pk{j}"
+          let bindOut := match onto, outs with
+            | some j, [a] => s!"    {a.1} {a.2} = ({a.1}){Codegen.bufName j};\n"
+            | _, _ => ""
+          let binds := ints.zipIdx.map fun (a, k) => s!"    const {a.1} {a.2} = ({a.1})pk{k / 16}.{packComp (k % 16)};\n"
+          some (pre ++ "void " ++ name ++ "(" ++ ", ".intercalate (keep ++ packs) ++ ") {\n" ++ bindOut ++
+            String.join binds ++ ") {".intercalate body)
+    | _ => none
+  | _ => none
+
+/-- **The device text with the integers by value packed** (see above): the kernel `kmain`, and `kmain_in` when
+the text has it; with `onto = some j`, the form for the launches that store into the buffer of the input `j`.
+`none` when a header is not of the expected form or does not have `nints` integers (the launch then uses the
+text as NumLean printed it). -/
+def packText (src : String) (w : IntW) (nints : Nat) (twoEntries : Bool) (onto : Option Nat := none) :
+    Option String :=
+  let vec := match w with
+    | .i32 => "int16"
+    | .i64 => "long16"
+  let count (t : String) : Nat := (t.splitOn ("const " ++ vec ++ " pk")).length - 1
+  let want := (nints + 15) / 16
+  match packEntry src Codegen.fnName vec onto with
+  | none => none
+  | some t =>
+    if !twoEntries then (if count t == want then some t else none)
+    else
+      match packEntry t Codegen.fnNameIn vec onto with
+      | none => none
+      | some t' => if count t' == 2 * want then some t' else none
+
 /-- The plan of a kernel. -/
 def Kernel.devPlan (k : Kernel) : DevPlan :=
   let sig := k.launchSig
+  let packs := sig.args.map fun a => a.ty == .int || a.ty == .cint
   { kernel := k
     issues := k.codegenIssues (device := true)
     bound := k.bound
@@ -224,7 +369,10 @@ def Kernel.devPlan (k : Kernel) : DevPlan :=
     outWidths := (k.sig.outs.map Ty.outWidth).toArray
     conds := k.boundsWhen (lz := true)
     entryIn := sig.deviceNameIn
-    covers := (List.range k.sig.outs.length).toArray.map k.coversOut }
+    covers := (List.range k.sig.outs.length).toArray.map k.coversOut
+    packs := packs.toArray
+    fast := fastDesc k (k.codegenIssues (device := true)) ((sig.args.map (·.role)).zip packs) sig.deviceRank
+      sig.deviceGrid sig.wgSize (k.coversOut 0) }
 
 /-- The kernel of the device text to launch (`LaunchSig.deviceEntry`). -/
 def DevPlan.entry (p : DevPlan) (allIn : Bool) : String :=

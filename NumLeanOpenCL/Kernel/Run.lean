@@ -55,6 +55,15 @@ That rests on
   extents, the `int` parameters, the ranges of the buffers of integers), which is everything they read;
 * the binding of the arguments and the device grid (`DevPlan.launch`), the runtime (`CLBuffer.launchArgs`,
   `c/numleanopencl_launch.c`) and the memo of the plan and of the text by kernel object (`memoFor`);
+* the packed text (`packText`, `Kernel/Plan.lean`): a rewrite of the header of the text that NumLean prints, in
+  which the integers by value are the components of vectors of 16 bound to their names as the first declarations
+  of the body, and, for a launch that stores into the buffer of an input, the output is that input's pointer (not
+  proved; a header of another form is launched as printed);
+* the launch on the objects (`CLBuffer.kfast`, `kfastRegister`, `kfastDecide`; `numleanopencl_kfast*` in
+  `c/numleanopencl_launch.c`): a second implementation, in C, of the binding of `DevPlan.launch` for the launches
+  whose plan (`DevPlan.fast`, `fastDesc`) and decision (made by the driver in Lean for the same numbers of the
+  launch) the runtime has, reading the parameters and the inputs as the compiled code represents them (checked at
+  every node; anything else is a miss, which runs the driver in Lean);
 * the OpenCL compiler and device: `+ - * /`, `sqrt` and `fma` correctly rounded and nothing contracted
   (`FP_CONTRACT OFF`, no relaxed-math option), as for the device scalars `CL K` themselves; the device's `exp`,
   `log`, `sin`, `cos`, `pow` are not the host's, the limitation of the device scalars of this library

@@ -87,6 +87,63 @@ unsafe def launchArgs (_source _options _kernel : @& String) (bufs : Array CLBuf
     (_global _loc : @& Array Nat) (_unchecked : Bool := false) : Array CLBufferObj :=
   bufs
 
+/-- The result of `kfast`: the buffer of the output after the launch, or the arguments given back when no
+launch was made. -/
+unsafe inductive KFast (β : Type) where
+  | hit (out : CLBufferObj)
+  | miss (ins : β) (init : CLBufferObj)
+
+/-- The launch was made. -/
+@[inline] unsafe def KFast.isHit {β : Type} : KFast β → Bool
+  | .hit _ => true
+  | .miss _ _ => false
+
+/-- The buffer of the output after the launch (of a hit; else the initial contents given back). -/
+@[inline] unsafe def KFast.out {β : Type} : KFast β → CLBufferObj
+  | .hit b => b
+  | .miss _ b => b
+
+/-- The inputs given back by a miss. -/
+@[inline] unsafe def KFast.ins {β : Type} [Inhabited β] : KFast β → β
+  | .hit _ => default
+  | .miss x _ => x
+
+/-- `kfastRegister k prec desc x` is `x`; it gives the runtime the plan `desc` of the kernel object `k` at the
+precision `prec` (`0`: `Float32`, `1`: `Float64`) for `kfast` (`c/numleanopencl_launch.c`:
+`numleanopencl_kfast_register` documents the bytes). The kernel object is kept by the runtime, so its address is
+never another object's. Nothing happens when the plan is there or `desc` is empty. -/
+@[extern "numleanopencl_kfast_register"]
+unsafe def kfastRegister {κ : Type u} {α : Type v} (_k : @& κ) (_prec : UInt8) (_desc : @& ByteArray) (x : α) : α := x
+
+/-- `kfastDecide k prec params ins gdims mode jm w64 allIn packed options entry src` is `src`; it gives the
+runtime the decision of the driver for the launch with these arguments: the integers (`w64`: 64-bit), the flag
+`allIn`, the text `src` with its build options and its entry, and whether the text takes its integers by value in
+packs of 16 after the other arguments (the bit `1` of `packed`) and has no argument for the output, which is the
+buffer of an input (the bit `2`). The runtime keeps it with the numbers of the launch (the
+grid, the number of scalars of the output, the sizes and the extents of the inputs, the `int` parameters), and
+`kfast` then makes the launches with the same kernel object and the same numbers. `mode` and `jm` are those of
+`kfast`. Nothing is kept when the kernel has no plan in the runtime. -/
+@[extern "numleanopencl_kfast_decide"]
+unsafe def kfastDecide {κ : Type u} {α β : Type} (_k : @& κ) (_prec : UInt8) (_params : @& α) (_ins : @& β)
+    (_gdims : @& List Nat) (_mode : UInt8) (_jm : @& Nat) (_w64 _allIn _packed : UInt8)
+    (_options _entry : @& String)
+    (src : String) : String := src
+
+/-- `kfast k prec params ins gdims mode jm init`: **one launch of the generated code of the kernel object `k`
+from the objects of the kernel language**, when the runtime has the plan of `k` (`kfastRegister`) and the
+decision for a launch with these numbers (`kfastDecide`): `KFast.hit out` with the buffer of the output after
+the launch (no sync). Otherwise `KFast.miss ins init`: nothing was done, and the caller launches by the driver
+in Lean. `params` are the nested pairs of the values of the parameters (`Env`), `ins` the nested pairs of the
+inputs (`Ins`), read as the compiled code represents them (`c/numleanopencl_launch.c` states the representation
+and checks it at every node). `mode` `0`: the launch stores into the buffer `init`, of `jm` scalars; `1`: it reads
+and stores into the buffer of the input number `jm`; `2`: into a fresh buffer of `jm` scalars, when the plan says
+that the launch stores every scalar of it. `ins` and `init` are owned: the buffer that is stored into is written
+in place when the call holds its only reference (through `ins`: when nothing else holds `ins` and the input),
+and is copied on the device first otherwise. -/
+@[extern "numleanopencl_kfast"]
+unsafe def kfast {κ : Type u} {α β : Type} (_k : @& κ) (_prec : UInt8) (_params : @& α) (ins : β) (_gdims : @& List Nat)
+    (_mode : UInt8) (_jm : @& Nat) (init : CLBufferObj) : KFast β := .miss ins init
+
 /-- `reinterpretObj x newElemBytes`: **the same device memory read as elements of `newElemBytes` bytes**
 (`count * elemBytes / newElemBytes` whole elements), without a copy and without an OpenCL call. `x` is owned: an
 exclusive buffer object is changed in place and returned; for a shared one a second buffer object on the same

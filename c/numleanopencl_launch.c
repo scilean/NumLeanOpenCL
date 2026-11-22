@@ -132,6 +132,7 @@ static numleanopencl_kernel* kernel_of_text(b_lean_obj_arg source, const char* o
     pthread_mutex_unlock(&g_src_mutex);
     numleanopencl_kernel* k = numleanopencl_get_kernel_text(lean_string_cstr(source), options, kernel, err, errlen);
     if (!k) return NULL;
+    if (getenv("NUMLEAN_DUMP_SRC")) fprintf(stderr, "==== SRC (%s; %s) ====\n%s\n", kernel, options, lean_string_cstr(source));
     char* o = strdup(options);
     char* n = strdup(kernel);
     if (!o || !n) lean_internal_panic_out_of_memory();
@@ -463,4 +464,527 @@ LEAN_EXPORT lean_obj_res numleanopencl_max_local_size(lean_obj_arg u) {
     if (!numleanopencl_ensure_init()) return lean_box(0);
     const numleanopencl_runtime* rt = numleanopencl_rt();
     return lean_usize_to_nat(rt ? rt->max_work_group_size : 0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The launch on the objects of the kernel language (`kfast`): the common launches without host work in Lean.
+// ---------------------------------------------------------------------------------------------
+//
+// A launch of a kernel of the kernel language is `KernelOps.run k params ins gdims init` (and `runInPlace`,
+// `runNew`): `params` are nested pairs `(p0, (p1, (…, ())))` of the values of the parameters, `ins` nested pairs of
+// the input buffers (`AnyBuf`), `gdims` a list of extents. The driver in Lean (`NumLeanOpenCL/Kernel/Internal/
+// Launch.lean`) decides the machine integers and the flag `all_in` of a launch, generates the text, and binds the
+// arguments by the roles of the plan. Here the same launch is done from the Lean objects themselves, for the
+// launches whose plan and decision are already known:
+//
+// * a **plan** is registered once per (kernel object, precision) by `numleanopencl_kfast_register`: the kinds of
+//   the parameters (`int` or `real`), the roles of the arguments of the generated code, the device grid and the
+//   work-group (`DevPlan.fastDesc`). Only kernels whose parameters are `int` or `real`, whose buffers are buffers
+//   of reals and that have one output are registered;
+// * a **decision** is registered by `numleanopencl_kfast_decide` after the Lean driver has made it for one
+//   launch: the machine integers, the flag, the text, the build options and the entry, kept with **the numbers
+//   of the launch** (the grid, the number of scalars of the output, the sizes and the extents of the inputs, the
+//   `int` parameters): everything the decision is a function of (`launchNums`);
+// * `numleanopencl_kfast` finds the plan by the address of the kernel object and the decision by the numbers
+//   (compared one by one), binds the arguments as `DevPlan.launch` does (for the text with its integers by value
+//   in packs of 16, `packText`, when the decision says so) and enqueues. Anything else (no plan, no
+//   decision, a parameter that is not a small integer or a host scalar, a buffer of another kind, nothing to do,
+//   a fresh output that needs zeros) is a **miss**: the caller gets its arguments back and runs the driver in
+//   Lean, which is the definition of what this function does.
+//
+// The representation it relies on (checked at every node; a mismatch is a miss): a pair is a constructor with two
+// fields, `()` is `lean_box(0)`, `AnyBuf.scalar` is the constructor 0 with the fields `m`, `dims`, `x`, a list is
+// `lean_box(0)` or a constructor with two fields, a small `Int` or `Nat` is a boxed scalar, a host device scalar
+// is a `ByteArray` of the bytes of its value.
+
+#define KF_MAXP 24
+#define KF_MAXB 6
+#define KF_MAXR 48
+#define KF_MAXN 40
+#define KF_DEC 8
+#define KF_PLANS 512
+
+typedef struct {
+    uint8_t used, w64, allin, packed, n;
+    int64_t nums[KF_MAXN];
+    numleanopencl_kernel* k;
+} kf_dec;
+
+typedef struct {
+    lean_object* key;  // the kernel object (owned); NULL: empty
+    uint8_t prec;      // 0: Float32, 1: Float64
+    uint8_t np, nb, nr, rank, grid, nwg, outw, covers, next;
+    uint8_t pkind[KF_MAXP];  // 0: int, 1: real, 2: a small array of reals
+    uint8_t bkind[KF_MAXB];  // 0: a buffer of reals (`AnyBuf.scalar`), 1: a buffer of small arrays (`AnyBuf.array`)
+    uint8_t bw[KF_MAXB];     // the number of scalars of an element
+    uint8_t role[KF_MAXR][3];
+    uint32_t wg[3];
+    uint32_t lsize;
+    kf_dec dec[KF_DEC];
+} kf_plan;
+
+static kf_plan* g_kf[KF_PLANS];
+static pthread_mutex_t g_kf_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static inline size_t kf_slot(b_lean_obj_arg k, uint8_t prec) {
+    return ((((size_t)k >> 4) * 0x9E3779B97F4A7C15ull) >> 20 ^ prec) % KF_PLANS;
+}
+
+// The plan of (kernel object, precision), under `g_kf_mutex`; NULL when there is none.
+static kf_plan* kf_find(b_lean_obj_arg k, uint8_t prec) {
+    size_t h = kf_slot(k, prec);
+    for (size_t probe = 0; probe < 4; probe++) {
+        kf_plan* p = g_kf[(h + probe) % KF_PLANS];
+        if (!p) return NULL;
+        if (p->key == k && p->prec == prec) return p;
+    }
+    return NULL;
+}
+
+// `kfastRegister (k : @& Kernel) (prec : UInt8) (desc : @& ByteArray) (x : α) : α`: registers the plan `desc`
+// (`DevPlan.fastDesc`) of the kernel object `k` at the precision `prec`, and returns `x`. Nothing happens when
+// the plan is there, when `desc` is empty or malformed, or when the table is full around its slot.
+LEAN_EXPORT lean_obj_res numleanopencl_kfast_register(b_lean_obj_arg k, uint8_t prec, b_lean_obj_arg desc,
+                                                      lean_obj_arg x) {
+    size_t n = lean_sarray_size(desc);
+    const uint8_t* d = lean_sarray_cptr(desc);
+    if (n == 0 || lean_is_scalar(k)) return x;
+    kf_plan* p = calloc(1, sizeof *p);
+    if (!p) lean_internal_panic_out_of_memory();
+    size_t i = 0;
+    int ok = 1;
+#define KF_NEXT(dst)        \
+    do {                    \
+        if (i >= n) ok = 0; \
+        else (dst) = d[i++];\
+    } while (0)
+    KF_NEXT(p->np);
+    if (ok && p->np > KF_MAXP) ok = 0;
+    for (size_t j = 0; ok && j < p->np; j++) KF_NEXT(p->pkind[j]);
+    if (ok) KF_NEXT(p->nb);
+    if (ok && p->nb > KF_MAXB) ok = 0;
+    for (size_t j = 0; ok && j < p->nb; j++) {
+        KF_NEXT(p->bkind[j]);
+        if (ok) KF_NEXT(p->bw[j]);
+        if (ok && (p->bkind[j] > 1 || p->bw[j] == 0)) ok = 0;
+    }
+    if (ok) KF_NEXT(p->nr);
+    if (ok && p->nr > KF_MAXR) ok = 0;
+    for (size_t j = 0; ok && j < p->nr; j++)
+        for (int c = 0; ok && c < 3; c++) KF_NEXT(p->role[j][c]);
+    if (ok) KF_NEXT(p->rank);
+    if (ok) KF_NEXT(p->grid);
+    if (ok) KF_NEXT(p->nwg);
+    if (ok && (p->nwg > 3 || p->rank > 3)) ok = 0;
+    for (size_t j = 0; ok && j < p->nwg; j++) {
+        uint32_t v = 0;
+        for (int c = 0; ok && c < 4; c++) {
+            uint8_t b = 0;
+            KF_NEXT(b);
+            v |= (uint32_t)b << (8 * c);
+        }
+        p->wg[j] = v;
+    }
+    {
+        uint32_t v = 0;
+        for (int c = 0; ok && c < 4; c++) {
+            uint8_t b = 0;
+            KF_NEXT(b);
+            v |= (uint32_t)b << (8 * c);
+        }
+        p->lsize = v;
+    }
+    if (ok) KF_NEXT(p->outw);
+    if (ok) KF_NEXT(p->covers);
+#undef KF_NEXT
+    if (!ok || i != n) {
+        free(p);
+        return x;
+    }
+    p->prec = prec;
+    pthread_mutex_lock(&g_kf_mutex);
+    size_t h = kf_slot(k, prec);
+    int put = 0;
+    for (size_t probe = 0; probe < 4 && !put; probe++) {
+        kf_plan** s = &g_kf[(h + probe) % KF_PLANS];
+        if (*s && (*s)->key == k && (*s)->prec == prec) break;  // already there
+        if (!*s) {
+            lean_mark_mt(k);
+            lean_inc(k);
+            p->key = k;
+            *s = p;
+            put = 1;
+        }
+    }
+    pthread_mutex_unlock(&g_kf_mutex);
+    if (!put) free(p);
+    return x;
+}
+
+// The numbers of a launch and what the launch reads of its arguments.
+typedef struct {
+    uint8_t n;                  // the numbers in `nums`
+    int64_t nums[KF_MAXN];
+    size_t ng;                  // the number of groups
+    size_t gdims[4];
+    uint8_t ngd;
+    size_t m;                   // the number of scalars of the output
+    size_t sizes[KF_MAXB];
+    size_t dims[KF_MAXB][4];
+    uint8_t ndims[KF_MAXB];
+    lean_object* bufs[KF_MAXB];  // borrowed from `ins`
+    int64_t ints[KF_MAXP];
+    const uint8_t* reals[KF_MAXP];  // a `real`: the bytes of its value
+    lean_object* arrs[KF_MAXP];     // a small array of reals: the array of its components (borrowed)
+} kf_args;
+
+// Reads a list of small naturals (at most 4) into `out`; -1 when it is not one.
+static int kf_list(b_lean_obj_arg l, size_t* out) {
+    int n = 0;
+    while (!lean_is_scalar(l)) {
+        if (n >= 4 || !lean_is_ctor(l) || lean_ctor_num_objs(l) != 2) return -1;
+        lean_object* h = lean_ctor_get(l, 0);
+        if (!lean_is_scalar(h)) return -1;
+        out[n++] = lean_unbox(h);
+        l = lean_ctor_get(l, 1);
+    }
+    return n;
+}
+
+// Reads the arguments of a launch of the plan `p` (the fields that do not depend on the plan under the mutex are
+// read from a copy of its header). 0: not a launch for this path (a miss).
+static int kf_read(const kf_plan* p, size_t eb, b_lean_obj_arg params,
+                   b_lean_obj_arg ins, b_lean_obj_arg gdims, uint8_t mode, b_lean_obj_arg jm, kf_args* a) {
+    uint8_t np = p->np, nb = p->nb;
+    const uint8_t* pkind = p->pkind;
+    int ngd = kf_list(gdims, a->gdims);
+    if (ngd < 0) return 0;
+    a->ngd = (uint8_t)ngd;
+    a->ng = 1;
+    for (int i = 0; i < ngd; i++) a->ng *= a->gdims[i];
+    size_t n = 0;
+#define KF_NUM(x)                         \
+    do {                                  \
+        if (n >= KF_MAXN) return 0;       \
+        a->nums[n++] = (int64_t)(x);      \
+    } while (0)
+    KF_NUM(ngd);
+    for (int i = 0; i < ngd; i++) KF_NUM(a->gdims[i]);
+    b_lean_obj_arg q = ins;
+    for (size_t i = 0; i < nb; i++) {
+        if (lean_is_scalar(q) || !lean_is_ctor(q) || lean_ctor_num_objs(q) != 2) return 0;
+        lean_object* b = lean_ctor_get(q, 0);
+        if (lean_is_scalar(b) || !lean_is_ctor(b)) return 0;
+        // `AnyBuf.scalar m dims x` or `AnyBuf.array m r s dims x`
+        unsigned nf = p->bkind[i] == 0 ? 3 : 5;
+        if (lean_ptr_tag(b) != p->bkind[i] || lean_ctor_num_objs(b) != nf) return 0;
+        lean_object* mo = lean_ctor_get(b, 0);
+        lean_object* x = lean_ctor_get(b, nf - 1);
+        if (!lean_is_scalar(mo) || lean_is_scalar(x)) return 0;
+        if (!lean_is_sarray(x) && !lean_is_external(x)) return 0;
+        int nd = kf_list(lean_ctor_get(b, nf - 2), a->dims[i]);
+        if (nd < 0) return 0;
+        a->ndims[i] = (uint8_t)nd;
+        a->sizes[i] = lean_unbox(mo);
+        a->bufs[i] = x;
+        // the buffer holds the scalars of the elements the tensor has
+        numleanopencl_view v;
+        if (lean_is_external(x)) {
+            if (((numleanopencl_buffer*)lean_get_external_data(x))->elem_bytes != eb) return 0;
+            numleanopencl_view_of(lean_box(eb), x, &v);
+            if (v.count != a->sizes[i] * p->bw[i]) return 0;
+        } else if (lean_sarray_size(x) / eb != a->sizes[i] * p->bw[i]) return 0;
+        KF_NUM(a->sizes[i]);
+        KF_NUM(nd);
+        for (int c = 0; c < nd; c++) KF_NUM(a->dims[i][c]);
+        q = lean_ctor_get(q, 1);
+    }
+    if (!lean_is_scalar(q)) return 0;
+    if (!lean_is_scalar(jm)) return 0;
+    if (mode == 1) {
+        size_t j = lean_unbox(jm);
+        if (j >= nb) return 0;
+        a->m = a->sizes[j] * p->bw[j];
+    } else {
+        a->m = lean_unbox(jm);
+    }
+    KF_NUM(a->m);
+    q = params;
+    for (size_t i = 0; i < np; i++) {
+        if (lean_is_scalar(q) || !lean_is_ctor(q) || lean_ctor_num_objs(q) != 2) return 0;
+        lean_object* v = lean_ctor_get(q, 0);
+        if (pkind[i] == 0) {
+            if (!lean_is_scalar(v)) return 0;
+            a->ints[i] = lean_scalar_to_int64(v);
+            KF_NUM(a->ints[i]);
+        } else if (pkind[i] == 1) {
+            if (lean_is_scalar(v) || !lean_is_sarray(v) || lean_sarray_size(v) != eb) return 0;
+            a->reals[i] = lean_sarray_cptr(v);
+        } else {
+            if (lean_is_scalar(v) || !lean_is_array(v)) return 0;
+            for (size_t c = 0; c < lean_array_size(v); c++) {
+                lean_object* x = lean_array_get_core(v, c);
+                if (lean_is_scalar(x) || !lean_is_sarray(x) || lean_sarray_size(x) != eb) return 0;
+            }
+            a->arrs[i] = v;
+        }
+        q = lean_ctor_get(q, 1);
+    }
+    if (!lean_is_scalar(q)) return 0;
+#undef KF_NUM
+    a->n = (uint8_t)n;
+    return 1;
+}
+
+// `kfastDecide (k : @& Kernel) (prec : UInt8) (params : @& α) (ins : @& β) (gdims : @& List Nat) (mode : UInt8)
+// (jm : @& Nat) (w64 allIn : UInt8) (options entry : @& String) (src : String) : String`: keeps the decision of
+// the Lean driver for the launch with these arguments (the machine integers, the flag, the text `src`, the build
+// options and the entry of the text), and returns `src`. Nothing is kept when the kernel has no plan here or the
+// launch is not one for `numleanopencl_kfast`.
+LEAN_EXPORT lean_obj_res numleanopencl_kfast_decide(b_lean_obj_arg k, uint8_t prec, b_lean_obj_arg params,
+                                                    b_lean_obj_arg ins, b_lean_obj_arg gdims, uint8_t mode,
+                                                    b_lean_obj_arg jm, uint8_t w64, uint8_t allin, uint8_t packed,
+                                                    b_lean_obj_arg options, b_lean_obj_arg entry,
+                                                    lean_obj_arg src) {
+    if (lean_is_scalar(k)) return src;
+    // the header of a plan is written once, before the plan is in the table, and a plan is never removed
+    pthread_mutex_lock(&g_kf_mutex);
+    kf_plan* p = kf_find(k, prec);
+    pthread_mutex_unlock(&g_kf_mutex);
+    if (!p) return src;
+    kf_args a;
+    if (!kf_read(p, prec ? 8 : 4, params, ins, gdims, mode, jm, &a)) return src;
+    if (!numleanopencl_ensure_init()) return src;
+    char err[8192];
+    numleanopencl_kernel* ck = kernel_of_text(src, lean_string_cstr(options), lean_string_cstr(entry), err, sizeof err);
+    if (!ck) return src;
+    pthread_mutex_lock(&g_kf_mutex);
+    kf_dec* d = &p->dec[p->next];
+    p->next = (uint8_t)((p->next + 1) % KF_DEC);
+    d->used = 1;
+    d->w64 = w64;
+    d->allin = allin;
+    d->packed = packed;
+    d->n = a.n;
+    memcpy(d->nums, a.nums, a.n * sizeof a.nums[0]);
+    d->k = ck;
+    pthread_mutex_unlock(&g_kf_mutex);
+    return src;
+}
+
+static lean_obj_res kf_miss(lean_obj_arg ins, lean_obj_arg init) {
+    lean_object* r = lean_alloc_ctor(1, 2, 0);
+    lean_ctor_set(r, 0, ins);
+    lean_ctor_set(r, 1, init);
+    return r;
+}
+
+// `kfast (k : @& Kernel) (prec : UInt8) (params : @& α) (ins : β) (gdims : @& List Nat) (mode : UInt8)
+// (jm : @& Nat) (init : CLBufferObj) : KFast β`: one launch of the generated code of `k` when its plan and the
+// decision of this launch are known (see above): `KFast.hit out` with the buffer of the output after the launch,
+// else `KFast.miss ins init` (nothing was done). `mode` 0: the launch stores into the buffer `init` (`jm` is its
+// number of scalars); 1: it reads and stores into the buffer of the input `jm`; 2: into a fresh buffer of `jm`
+// scalars that the launch stores entirely (else a miss). `ins` and `init` are owned: a buffer that is stored
+// into is written in place when this call holds its only reference (through `ins`: when `ins` and the `AnyBuf`
+// are held by nothing else), and is copied on the device first otherwise.
+LEAN_EXPORT lean_obj_res numleanopencl_kfast(b_lean_obj_arg k, uint8_t prec, b_lean_obj_arg params, lean_obj_arg ins,
+                                             b_lean_obj_arg gdims, uint8_t mode, b_lean_obj_arg jm,
+                                             lean_obj_arg init) {
+    if (lean_is_scalar(k)) return kf_miss(ins, init);
+    // the header of the plan and the decisions are read under the mutex; a plan is never removed
+    pthread_mutex_lock(&g_kf_mutex);
+    kf_plan* p = kf_find(k, prec);
+    pthread_mutex_unlock(&g_kf_mutex);
+    if (!p) return kf_miss(ins, init);
+    size_t eb = prec ? 8 : 4;
+    kf_args a;
+    if (!kf_read(p, eb, params, ins, gdims, mode, jm, &a)) return kf_miss(ins, init);
+    if (a.ng == 0 || a.m == 0 || p->lsize == 0) return kf_miss(ins, init);
+    if (mode == 2 && !(p->covers && a.m == a.ng * p->outw)) return kf_miss(ins, init);
+    if (mode == 0) {
+        // the initial contents are the buffer of a tensor of `m` scalars
+        if (lean_is_scalar(init) || !lean_is_external(init)) return kf_miss(ins, init);
+        numleanopencl_view v;
+        numleanopencl_view_of(lean_box(eb), init, &v);
+        if (v.count != a.m) return kf_miss(ins, init);
+    }
+    numleanopencl_kernel* ck = NULL;
+    int w64 = 0, allin = 0, packed = 0, alias = 0;
+    pthread_mutex_lock(&g_kf_mutex);
+    for (int i = 0; i < KF_DEC; i++) {
+        kf_dec* d = &p->dec[i];
+        if (d->used && d->n == a.n && memcmp(d->nums, a.nums, a.n * sizeof a.nums[0]) == 0) {
+            ck = d->k;
+            w64 = d->w64;
+            allin = d->allin;
+            packed = d->packed & 1;
+            alias = (d->packed & 2) != 0;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_kf_mutex);
+    if (!ck || (alias && mode != 1)) return kf_miss(ins, init);
+
+    // The buffers: this call takes its own reference to each and releases `ins`, so that the buffer to store
+    // into is exclusive here exactly when `ins` held its only reference.
+    size_t nb = p->nb;
+    lean_object* objs[KF_MAXB + 1];
+    for (size_t i = 0; i < nb; i++) {
+        objs[i] = a.bufs[i];
+        lean_inc(objs[i]);
+    }
+    lean_dec(ins);
+    size_t wj = mode == 1 ? lean_unbox(jm) : nb;  // the position of the buffer to store into
+    cl_int e = CL_SUCCESS;
+    const char* what = "clCreateBuffer";
+    numleanopencl_view views[KF_MAXB + 1];
+    cl_mem mems[KF_MAXB + 1];
+    int borrowed[KF_MAXB + 1] = {0};
+    lean_object* out = NULL;
+    if (mode == 2) {
+        size_t bytes = a.m * eb;
+        cl_mem mem = numleanopencl_alloc(bytes, CL_MEM_READ_WRITE, NULL, &e);
+        if (mem) out = numleanopencl_buffer_box(mem, eb, a.m, bytes);
+    } else {
+        lean_object* x = mode == 1 ? objs[wj] : init;
+        numleanopencl_view v;
+        numleanopencl_view_of(lean_box(eb), x, &v);
+        out = numleanopencl_buffer_unshare(x, &v, 1, &e, &what);
+    }
+    if (!out) {
+        // the launch cannot be made: the buffers are released and the failure is a panic
+        lean_object* dflt = mode == 0 ? init : mode == 1 ? objs[wj] : numleanopencl_buffer_box(NULL, eb, 0, 0);
+        for (size_t i = 0; i < nb; i++)
+            if (!(mode == 1 && i == wj)) lean_dec(objs[i]);
+        lean_object* r = lean_alloc_ctor(0, 1, 0);
+        lean_ctor_set(r, 0, numleanopencl_panic_cl(dflt, what, e));
+        return r;
+    }
+    objs[wj] = out;
+    mems[wj] = numleanopencl_buffer_mem(out);
+    size_t done = 0;
+    for (; done < nb && e == CL_SUCCESS; done++) {
+        if (mode == 1 && done == wj) continue;
+        numleanopencl_view_of(lean_box(eb), objs[done], &views[done]);
+        mems[done] = NULL;
+        e = numleanopencl_view_device_mem(&views[done], &mems[done]);
+        if (e != CL_SUCCESS) break;
+        borrowed[done] = 1;
+    }
+    if (e == CL_SUCCESS) {
+        // The arguments in the order of the text. With the packed text the integers by value (the roles with
+        // the bit 128) are taken out, in order, into vectors of 16 that follow the other arguments.
+        numleanopencl_arg args[KF_MAXR + 4];
+        int64_t i64s[KF_MAXR];
+        int32_t i32s[KF_MAXR];
+        int64_t pk64[4][16] = {{0}};
+        int32_t pk32[4][16] = {{0}};
+        cl_int flag = allin ? 1 : 0;
+        size_t na = 0, npk = 0;
+#define KF_INT(x)                                                             \
+    do {                                                                      \
+        if (packed && pk) {                                                   \
+            if (npk >= 64) bad = 1;                                           \
+            else if (w64) pk64[npk / 16][npk % 16] = (int64_t)(x);            \
+            else pk32[npk / 16][npk % 16] = (int32_t)(int64_t)(x);            \
+            npk++;                                                            \
+        } else if (w64 && !small) {                                           \
+            i64s[r] = (int64_t)(x);                                           \
+            args[na++] = (numleanopencl_arg){8, &i64s[r]};                    \
+        } else {                                                              \
+            i32s[r] = (int32_t)(int64_t)(x);                                  \
+            args[na++] = (numleanopencl_arg){4, &i32s[r]};                    \
+        }                                                                     \
+    } while (0)
+        int bad = 0;
+        for (size_t r = 0; r < p->nr && !bad; r++) {
+            uint8_t kind = p->role[r][0] & 127, x = p->role[r][1], y = p->role[r][2];
+            int pk = (p->role[r][0] & 128) != 0;
+            int small = 0;  // the argument is C's `int` whatever the integers of the launch
+            switch (kind) {
+            case 0:  // the input `x`
+                if (x >= nb) bad = 1;
+                else args[na++] = (numleanopencl_arg){sizeof(cl_mem), &mems[x]};
+                break;
+            case 1:  // the output (no argument in the form of the text for an update in place)
+                if (!alias) args[na++] = (numleanopencl_arg){sizeof(cl_mem), &mems[wj]};
+                break;
+            case 2:
+                if (x >= nb) bad = 1;
+                else KF_INT(a.sizes[x]);
+                break;
+            case 3:
+                KF_INT(a.m);
+                break;
+            case 4:
+                if (x >= nb) bad = 1;
+                else KF_INT(y < a.ndims[x] ? a.dims[x][y] : 1);
+                break;
+            case 5:
+                KF_INT(a.ng);
+                break;
+            case 6:
+                KF_INT(x < a.ngd ? a.gdims[x] : 1);
+                break;
+            case 7:
+                if (x >= p->np) bad = 1;
+                else if (p->pkind[x] == 0) KF_INT(a.ints[x]);
+                else if (p->pkind[x] == 1) args[na++] = (numleanopencl_arg){eb, a.reals[x]};
+                else if (y >= lean_array_size(a.arrs[x])) bad = 1;
+                else args[na++] = (numleanopencl_arg){eb, lean_sarray_cptr(lean_array_get_core(a.arrs[x], y))};
+                break;
+            case 8:
+                small = 1;
+                KF_INT(flag);
+                break;
+            default:
+                bad = 1;
+            }
+        }
+#undef KF_INT
+        for (size_t j = 0; j < (npk + 15) / 16; j++)
+            args[na++] = w64 ? (numleanopencl_arg){sizeof pk64[j], pk64[j]} : (numleanopencl_arg){sizeof pk32[j], pk32[j]};
+        // the device grid (`DevPlan.launch`)
+        size_t D = p->rank > 1 ? p->rank : 1;
+        size_t gsz[3], lsz[3];
+        if (p->nwg == 0) {
+            if (p->grid) {
+                size_t b = D == 1 ? 64 : D == 2 ? 8 : 4;
+                for (size_t d = 0; d < D; d++) {
+                    size_t ax = D - 1 - d;
+                    size_t ext = ax < a.ngd ? a.gdims[ax] : 1;
+                    gsz[d] = (ext + b - 1) / b * b;
+                }
+            } else {
+                for (size_t d = 0; d < D; d++) gsz[d] = d == 0 ? (a.ng + 63) / 64 * 64 : 1;
+            }
+        } else {
+            for (size_t d = 0; d < D; d++) {
+                size_t ax = D - 1 - d;
+                size_t groups = a.ngd <= D ? (ax < a.ngd ? a.gdims[ax] : 1) : (ax == D - 1 ? a.ng : 1);
+                size_t wgx = ax < p->nwg ? p->wg[ax] : 1;
+                gsz[d] = groups * wgx;
+                lsz[d] = wgx;
+            }
+        }
+        if (bad) {
+            e = CL_INVALID_ARG_INDEX;
+            what = "kfast: a role of the plan";
+        } else {
+            what = "kfast: the launch";
+            e = numleanopencl_launch(ck, (cl_uint)na, args, (cl_uint)D, gsz, p->nwg ? lsz : NULL);
+            if (e == CL_SUCCESS) {
+                atomic_fetch_add_explicit(&g_args_launches, 1, memory_order_relaxed);
+                if (allin) atomic_fetch_add_explicit(&g_unchecked_launches, 1, memory_order_relaxed);
+            }
+        }
+    }
+    for (size_t i = 0; i < nb; i++) {
+        if (mode == 1 && i == wj) continue;
+        if (borrowed[i]) numleanopencl_view_release(&views[i]);
+        lean_dec(objs[i]);
+    }
+    lean_object* r = lean_alloc_ctor(0, 1, 0);
+    lean_ctor_set(r, 0, e == CL_SUCCESS ? out : numleanopencl_panic_cl(out, what, e));
+    return r;
 }

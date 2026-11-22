@@ -43,20 +43,35 @@ unsafe def planOf (k : Kernel) : DevPlan := memoFor k 0 fun _ => k.devPlan
 
 /-- The storage of the integer buffers as bits (two per buffer), with the precision and the width: the tag of a
 source text of a kernel. `none` for more buffers than fit. -/
-def sourceTag (p : Prec) (w : IntW) (istore : List (Nat × Bool)) : Option UInt64 :=
-  if istore.length > 30 then none
+def sourceTag (p : Prec) (w : IntW) (istore : List (Nat × Bool)) (onto : Option Nat := none) : Option UInt64 :=
+  if istore.length > 24 || onto.any (· ≥ 15) then none
   else
     let bits := istore.foldl (fun (acc : UInt64) (s : Nat × Bool) =>
       acc * 4 + (if s.1 == 4 then 0 else 2) + (if s.2 then 1 else 0)) 1
     let pw : UInt64 := (match p with | .f32 => 0 | .f64 => 2) + (match w with | .i32 => 0 | .i64 => 1)
-    some ((bits * 4 + pw) * 2 + 1)
+    -- the form of the text: `0` for an output of its own, `j + 1` for the output in the buffer of the input `j`
+    let al : UInt64 := match onto with
+      | none => 0
+      | some j => j.toUInt64 + 1
+    some (((bits * 16 + al) * 4 + pw) * 2 + 1)
 
-/-- The source text of the kernel of a plan (`Kernel.toOpenCL`), generated once per precision, width and storage
-of the integer buffers: the same `String` object at every launch, which the runtime finds by its address. -/
-unsafe def sourceOf (plan : DevPlan) (p : Prec) (w : IntW) (istore : List (Nat × Bool)) : String :=
-  match sourceTag p w istore with
-  | some tag => memoFor plan.kernel tag fun _ => plan.kernel.toOpenCL p w istore
-  | none => plan.kernel.toOpenCL p w istore
+/-- The device text of the kernel of a plan with its integers by value packed (`packText` of
+`Kernel.toOpenCL`) and `true`, or the text as NumLean prints it and `false` when it cannot be packed. -/
+def DevPlan.text (plan : DevPlan) (p : Prec) (w : IntW) (istore : List (Nat × Bool))
+    (onto : Option Nat := none) : String × Bool :=
+  let src := plan.kernel.toOpenCL p w istore
+  match packText src w (plan.packs.toList.count true) plan.entryIn.isSome onto with
+  | some t => (t, true)
+  | none => (src, false)
+
+/-- The source text of the kernel of a plan (`DevPlan.text`), generated once per precision, width and storage
+of the integer buffers: the same `String` object at every launch, which the runtime finds by its address; and
+whether its integers are packed. -/
+unsafe def sourceOf (plan : DevPlan) (p : Prec) (w : IntW) (istore : List (Nat × Bool))
+    (onto : Option Nat := none) : String × Bool :=
+  match sourceTag p w istore onto with
+  | some tag => memoFor plan.kernel tag fun _ => plan.text p w istore onto
+  | none => plan.text p w istore onto
 
 /-- A buffer of integers on the device, with its element size: a host buffer is uploaded (one upload per launch;
 keep the buffer on the device with `AnyBuf.toDevice` or `AnyBuf.ofCLInt32` to avoid it), a device buffer is
@@ -92,7 +107,8 @@ The device launch is what `Kernel.launchSig` asks for: the axis `a` is the devic
 kernel without work-groups runs on a global size rounded up (the work items beyond the grid return at once); a
 kernel with work-groups runs in work-groups of its own extents, over the grid when the kernel reads its position
 from the device, and else over `axesSize gdims` groups along the last axis. -/
-unsafe def DevPlan.launch (p : DevPlan) (src options : String) (w : IntW) (bufs : Array CLBufferObj)
+unsafe def DevPlan.launch (p : DevPlan) (src options : String) (packed onto : Bool) (w : IntW)
+    (bufs : Array CLBufferObj)
     (ebs : Array Nat) (nin : Nat) (sizes : Array Nat) (dims : Array (List Nat)) (gdims : List Nat)
     (outs : Array OutSlot) (params : Array (Array ByteArray)) (allIn : Bool) : Array CLBufferObj :=
   let nouts := outs.size
@@ -110,11 +126,22 @@ unsafe def DevPlan.launch (p : DevPlan) (src options : String) (w : IntW) (bufs 
   let written := (Array.range bufs.size).map fun i => slots.any (·.1 == i)
   let ng := axesSize gdims
   let int (n : Nat) : ByteArray := leInt w (n : Int)
-  let (order, scalars) := p.roles.foldl (init := ((#[] : Array Nat), (#[] : Array ByteArray))) fun (order, scalars) role =>
-    let sc (b : ByteArray) := (order.push (2 * scalars.size + 1), scalars.push b)
+  -- the arguments in the order of the text: with the packed text (`packText`) the integers by value are taken
+  -- out, in order, into `ints`, and follow the other arguments in packs of 16 (each widened to the integer of
+  -- the launch)
+  let wb : Nat := match w with
+    | .i32 => 4
+    | .i64 => 8
+  let (order, scalars, ints) := p.roles.zipIdx.foldl
+      (init := ((#[] : Array Nat), (#[] : Array ByteArray), (#[] : Array ByteArray)))
+      fun (order, scalars, ints) (role, r) =>
+    let sc (b : ByteArray) : Array Nat × Array ByteArray × Array ByteArray :=
+      if packed && p.packs.getD r false then
+        (order, scalars, ints.push (b ++ ByteArray.mk (Array.replicate (wb - b.size) 0)))
+      else (order.push (2 * scalars.size + 1), scalars.push b, ints)
     match role with
-    | .input i => (order.push (2 * i), scalars)
-    | .output j => (order.push (2 * (slots.getD j (nin, 0)).1), scalars)
+    | .input i => (order.push (2 * i), scalars, ints)
+    | .output j => if onto then (order, scalars, ints) else (order.push (2 * (slots.getD j (nin, 0)).1), scalars, ints)
     | .inputSize i => sc (int (sizes.getD i 0))
     | .outputSize j => sc (int (slots.getD j (nin, 0)).2)
     | .inputDim i a => sc (int ((dims.getD i []).getD a 1))
@@ -122,6 +149,11 @@ unsafe def DevPlan.launch (p : DevPlan) (src options : String) (w : IntW) (bufs 
     | .gridDim a => sc (int (gdims.getD a 1))
     | .param i c => sc ((params.getD i #[]).getD c (le32 0))
     | .inBounds => sc (le32 (if allIn then 1 else 0))
+  let (order, scalars) := (List.range ((ints.size + 15) / 16)).foldl (init := (order, scalars))
+    fun (order, scalars) j =>
+      let pk := (ints.extract (16 * j) (16 * j + 16)).foldl (· ++ ·) ByteArray.empty
+      let pk := pk ++ ByteArray.mk (Array.replicate (16 * wb - pk.size) 0)
+      (order.push (2 * scalars.size + 1), scalars.push pk)
   let D := max p.rank 1
   let (gsz, lsz) : Array Nat × Array Nat :=
     if p.wg.isEmpty then
@@ -246,6 +278,10 @@ the build options, the machine values of the parameters, the numbers of elements
 inputs. It holds no buffer. -/
 structure Prep where
   src : String
+  /-- The integers by value of the text are packed (`packText`). -/
+  packed : Bool
+  /-- The text is the form for a launch that stores into the buffer of an input: the output is no argument. -/
+  onto : Bool
   options : String
   eb : Nat
   args : Array (Array ByteArray)
@@ -254,8 +290,11 @@ structure Prep where
 
 /-- The source and the arguments of a launch of `k` with the integers `w` on the inputs `ins`. -/
 unsafe def prepare (p : DevPlan) (k : Kernel) (w : IntW) (params : Env KCL k.sig.params)
-    (ins : Ins KCL k.sig.bufs) : Prep :=
-  { src := sourceOf p (CLReal.prec K) w (Ins.istore k.sig.bufs ins)
+    (ins : Ins KCL k.sig.bufs) (onto : Option Nat := none) : Prep :=
+  let t := sourceOf p (CLReal.prec K) w (Ins.istore k.sig.bufs ins) onto
+  { src := t.1
+    packed := t.2
+    onto := onto.isSome && t.2
     options := CLReal.options K
     eb := CLReal.elemBytes K
     args := (Env.toArgs (K := K) w k.sig.params params).toArray
@@ -272,7 +311,37 @@ array of the launch then holds the only reference of this code to every buffer. 
   let ebs := (io.map (·.2)).toArray ++ fresh.map fun _ => x.eb
   let nin := io.length
   let bufs := (io.map (·.1)).toArray ++ fresh
-  p.launch x.src x.options w bufs ebs nin x.sizes x.dims gdims outs x.args allIn
+  p.launch x.src x.options x.packed x.onto w bufs ebs nin x.sizes x.dims gdims outs x.args allIn
+
+/-! ### The launch by the runtime
+
+`CLBuffer.kfast` makes a launch from the objects of the kernel language when the runtime has the plan of the
+kernel object and the decision of a launch with the same numbers. The bodies below call it first; on a miss they
+run the driver above, which hands the runtime the plan (`planFast`) and its decision (`Prep.decided`) for the
+next launch. So the driver above is what a launch does, and `kfast` is a second implementation of it for the
+launches it has already decided. -/
+
+/-- The precision as the runtime numbers it. -/
+def precTag : Prec → UInt8
+  | .f32 => 0
+  | .f64 => 1
+
+/-- The plan of `k` (`planOf`); when `k` is the kernel object the plan was made for (an object that lasts: a
+constant, an entry of a table), the runtime is given the plan for `CLBuffer.kfast`. -/
+unsafe def planFast (tag : UInt8) (k : Kernel) : DevPlan :=
+  let p := planOf k
+  if ptrAddrUnsafe p.kernel == ptrAddrUnsafe k then CLBuffer.kfastRegister k tag p.fast p else p
+
+/-- `x`, after the runtime was given the decision (`w`, `allIn`) of the launch of `k` with these arguments
+(`CLBuffer.kfastDecide`; `mode` and `jm` as for `CLBuffer.kfast`). -/
+unsafe def Prep.decided (x : Prep) (tag : UInt8) (p : DevPlan) (k : Kernel) (params : Env KCL k.sig.params)
+    (ins : Ins KCL k.sig.bufs) (gdims : List Nat) (mode : UInt8) (jm : Nat) (w : IntW) (allIn : Bool) : Prep :=
+  let w64 : UInt8 := match w with
+    | .i32 => 0
+    | .i64 => 1
+  let flag : UInt8 := if allIn then 1 else 0
+  let pk : UInt8 := (if x.packed then 1 else 0) + (if x.onto then 2 else 0)
+  { x with src := CLBuffer.kfastDecide k tag params ins gdims mode jm w64 flag pk x.options (p.entry allIn) x.src }
 
 /-! ### The launches
 
@@ -284,34 +353,54 @@ launch a kernel whose independence it has not proved, and compare with the inter
 `none` for the instances (the flag `all_in` is `Kernel.deviceAllIn`); `some b` for the tests of the generated
 code, which choose the copy to run: with `some true` the caller states that every load and every store of the
 launch is inside its buffer, and with `some false` the code with bounds tests runs. -/
-unsafe def Kernel.runUnchecked (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
+unsafe def Kernel.runDriver (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
     (gdims : List Nat) {m : Nat} (init : Tensor KCL (Fin m)) (inBounds : Option Bool := none) :
     Tensor KCL (Fin m) :=
-  let p := planOf k
+  let p := if inBounds.isNone then planFast (precTag (CLReal.prec K)) k else planOf k
   if nothingToDo p gdims [m] then init
   else
     match decisionOf (K := K) p k params ins gdims [m] with
     | (some w, allIn) =>
-      let allIn := inBounds.getD allIn
       let x := prepare p k w params ins
+      let x := if inBounds.isNone then x.decided (precTag (CLReal.prec K)) p k params ins gdims 0 m w allIn else x
+      let allIn := inBounds.getD allIn
       let io := Ins.objs k.sig.bufs ins
       tensorOf m (x.launch p w gdims io #[init.data.toObj] #[.fresh 0 m] allIn)[0]!
     | (none, _) => dbgTrace (slowMessage p gdims) fun _ => k.evalTensor params ins gdims init
 
+@[inherit_doc Kernel.runDriver]
+unsafe def Kernel.runUnchecked (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
+    (gdims : List Nat) {m : Nat} (init : Tensor KCL (Fin m)) (inBounds : Option Bool := none) :
+    Tensor KCL (Fin m) :=
+  if inBounds.isSome then k.runDriver params ins gdims init inBounds
+  else
+    let r := CLBuffer.kfast k (precTag (CLReal.prec K)) params ins gdims 0 m init.data.toObj
+    if r.isHit then tensorOf m r.out
+    else k.runDriver params (@CLBuffer.KFast.ins _ ⟨unsafeCast ()⟩ r) gdims (tensorOf (K := K) m r.out)
+
 /-- One launch that reads and stores into the buffer of the input `j` (the body of `runInPlaceCL`, without the
 proofs). -/
-unsafe def Kernel.runInPlaceUnchecked (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
+unsafe def Kernel.runInPlaceDriver (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
     (gdims : List Nat) (j : Var k.sig.bufs .real) : Tensor KCL (Fin (ins.get j).size) :=
-  let p := planOf k
+  let p := planFast (precTag (CLReal.prec K)) k
   let m := (ins.get j).size
   if nothingToDo p gdims [m] then (ins.get j).tensor
   else
     match decisionOf (K := K) p k params ins gdims [m] with
     | (some w, allIn) =>
-      let x := prepare p k w params ins
+      let x := (prepare p k w params ins (if p.outWidths.size == 1 then some j.idx else none)).decided
+        (precTag (CLReal.prec K)) p k params ins gdims 1 j.idx w allIn
       let io := Ins.objs k.sig.bufs ins
       (tensorOf m (x.launch p w gdims io #[] #[.input j.idx m] allIn)[0]! : Tensor KCL (Fin m))
     | (none, _) => dbgTrace (slowMessage p gdims) fun _ => k.evalTensor params ins gdims (ins.get j).tensor
+
+@[inherit_doc Kernel.runInPlaceDriver]
+unsafe def Kernel.runInPlaceUnchecked (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
+    (gdims : List Nat) (j : Var k.sig.bufs .real) : Tensor KCL (Fin (ins.get j).size) :=
+  let m := (ins.get j).size
+  let r := CLBuffer.kfast k (precTag (CLReal.prec K)) params ins gdims 1 j.idx (unsafeCast ())
+  if r.isHit then unsafeCast (tensorOf (K := K) m r.out)
+  else unsafeCast (k.runInPlaceDriver (K := K) params (@CLBuffer.KFast.ins _ ⟨unsafeCast ()⟩ r) gdims j)
 
 /-- One launch that stores into the buffers of all the outputs (the body of `runAllCL`, without the proof). -/
 unsafe def Kernel.runAllUnchecked (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
@@ -358,20 +447,27 @@ unsafe def Kernel.runAllInPlaceUnchecked (k : Kernel) (params : Env KCL k.sig.pa
 
 /-- One launch into a fresh output of `m` scalars (the body of `runNewCL`, without the proof): one allocation,
 no zeros when the launch stores every scalar (`DevPlan.fresh`), and else one fill on the device. -/
-unsafe def Kernel.runNewUnchecked (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
+unsafe def Kernel.runNewDriver (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
     (gdims : List Nat) (m : Nat) : Tensor KCL (Fin m) :=
-  let p := planOf k
+  let p := planFast (precTag (CLReal.prec K)) k
   if nothingToDo p gdims [m] then tensorOf (K := K) m (freshObj (K := K) (KCL := KCL) m false)
   else
     match decisionOf (K := K) p k params ins gdims [m] with
     | (some w, allIn) =>
-      let x := prepare p k w params ins
+      let x := (prepare p k w params ins).decided (precTag (CLReal.prec K)) p k params ins gdims 2 m w allIn
       let io := Ins.objs k.sig.bufs ins
       let out := freshObj (K := K) (KCL := KCL) m (p.fresh (axesSize gdims) 0 m)
       tensorOf m (x.launch p w gdims io #[out] #[.fresh 0 m] allIn)[0]!
     | (none, _) =>
       dbgTrace (slowMessage p gdims) fun _ =>
         k.evalTensor params ins gdims (tensorOf (K := K) m (freshObj (K := K) (KCL := KCL) m false))
+
+@[inherit_doc Kernel.runNewDriver]
+unsafe def Kernel.runNewUnchecked (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
+    (gdims : List Nat) (m : Nat) : Tensor KCL (Fin m) :=
+  let r := CLBuffer.kfast k (precTag (CLReal.prec K)) params ins gdims 2 m (unsafeCast ())
+  if r.isHit then tensorOf m r.out
+  else k.runNewDriver params (@CLBuffer.KFast.ins _ ⟨unsafeCast ()⟩ r) gdims m
 
 /-- One launch into fresh outputs of `ms[j]` scalars (the body of `runAllNewCL`, without the proof). -/
 unsafe def Kernel.runAllNewUnchecked (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
@@ -393,20 +489,31 @@ unsafe def Kernel.runAllNewUnchecked (k : Kernel) (params : Env KCL k.sig.params
 
 /-- One launch that reads and stores into the buffer of the input `j` of small arrays (the body of
 `runInPlaceArrCL`, without the proofs): the output is the flat storage of that buffer. -/
-unsafe def Kernel.runInPlaceArrUnchecked (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
+unsafe def Kernel.runInPlaceArrDriver (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
     (gdims : List Nat) {r : Rank} {s : Shape r} (j : Var k.sig.bufs (.arr s)) :
     Tensor (SmallTensor KCL s) (Fin (ins.get j).size) :=
-  let p := planOf k
+  let p := planFast (precTag (CLReal.prec K)) k
   let m := (ins.get j).size * s.numel
   if nothingToDo p gdims [m] then Tensor.ofFlat (ins.get j).flat
   else
     match decisionOf (K := K) p k params ins gdims [m] with
     | (some w, allIn) =>
-      let x := prepare p k w params ins
+      let x := (prepare p k w params ins (if p.outWidths.size == 1 then some j.idx else none)).decided
+        (precTag (CLReal.prec K)) p k params ins gdims 1 j.idx w allIn
       let io := Ins.objs k.sig.bufs ins
       Tensor.ofFlat (tensorOf m (x.launch p w gdims io #[] #[.input j.idx m] allIn)[0]! : Tensor KCL (Fin m))
     | (none, _) =>
       dbgTrace (slowMessage p gdims) fun _ => Tensor.ofFlat (k.evalTensor params ins gdims (ins.get j).flat)
+
+@[inherit_doc Kernel.runInPlaceArrDriver]
+unsafe def Kernel.runInPlaceArrUnchecked (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
+    (gdims : List Nat) {r : Rank} {s : Shape r} (j : Var k.sig.bufs (.arr s)) :
+    Tensor (SmallTensor KCL s) (Fin (ins.get j).size) :=
+  let m := (ins.get j).size * s.numel
+  let r := CLBuffer.kfast k (precTag (CLReal.prec K)) params ins gdims 1 j.idx (unsafeCast ())
+  if r.isHit then
+    unsafeCast (Tensor.ofFlat (tensorOf (K := K) m r.out : Tensor KCL (Fin m)) : Tensor (SmallTensor KCL s) (Fin _))
+  else unsafeCast (k.runInPlaceArrDriver (K := K) params (@CLBuffer.KFast.ins _ ⟨unsafeCast ()⟩ r) gdims j)
 
 /-- Run-time body of `runCL`. -/
 unsafe def runImpl (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs) (gdims : List Nat)

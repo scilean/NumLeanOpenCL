@@ -311,7 +311,7 @@ def main (args : List String) : IO UInt32 := do
   if let some o := arg "--trial-ms" then RingBenchmark.trialMs.set (o.toNat?.getD 50)
   let want (scalar : String) : Bool := only.all (· == scalar)
   let side (name : String) : Bool := sides.all fun s => (s.splitOn ",").contains name
-  OpenCL.enableProfiling
+  if !args.contains "--no-profile" then OpenCL.enableProfiling
   if args.contains "--micro" then
     micro
     return 0

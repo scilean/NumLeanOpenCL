@@ -27,7 +27,8 @@ of the same host tensors.
   `2·γ(c+4)·W_i + (c+4)·2·2^-126` of the sequential host result (`α = 1`, `β = 0`, `W_i = Σ|A||x|` over the `c`
   terms of output `i`). The bitwise comparison and the largest ulp distance are printed.
 * `matMul`: within 2 ulp per element of the host result (Phase 5's failing tolerance; the kernel adds `k` in
-  NumLean's order, so 0 mismatches are expected); mismatches and largest ulp are printed.
+  NumLean's order, so 0 mismatches are expected); mismatches and largest ulp are printed. The host result is
+  NumLean's generic loop `instTensorRingOpsOfArrayType`, named: NumLean's default `TensorRingOps` of `Buffer Float32` is the size dispatch `Host.tensorRingOpsAuto32` since NumLean `4da3d31d` (fused compiled kernels from a threshold on, whose bits depend on the size class: on floats NumLean promises the rounding law only).
 * `inner` of an extracted row: the Phase 5 sanity bound of `OpenCLTests.RingReduce.seqBound`.
 
 **Counters.** The exact `OpenCL.Counters` delta of each expression on exclusive device operands is asserted
@@ -194,7 +195,7 @@ def vecMatCase (m n : Nat) : IO Unit := do
 def matMulCase (m k n : Nat) : IO Unit := do
   let AH := hostMat m k 0
   let BH := hostMat k n 7000
-  let ref := (Tensor.matMul AH BH).data.toArray
+  let ref := (letI : TensorRingOps (Buffer Float32) Float32 := instTensorRingOpsOfArrayType; Tensor.matMul AH BH).data.toArray
   let label := s!"matMul {m}x{k}x{n}"
   let got ← runTensor label (do return (← up AH, ← up BH))
     (fun (p : Mat m k × Mat k n) => Tensor.matMul p.1 p.2) (gemvCounters (m * n) 0)

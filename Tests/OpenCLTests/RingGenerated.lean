@@ -139,15 +139,22 @@ def launchCounts : IO Unit := do
     return (ok, s!"{what} {gl} + {c.kernelLaunches - gl} launches, {c.allocations} allocations")
   let lines : List (Bool × String) := [
     ← one "tensorAxpy" (fun (y : CLFloat32^[n]) => T.tensorAxpy a x id y id hid) (up (vec n (g Float32 45))) 1 0 0,
-    -- `Ops.scalR` builds a placeholder operand of one entry (`Tensor.ofFn`) at every call: one allocation
-    ← one "tensorScal" (fun (y : CLFloat32^[n]) => T.tensorScal a y id hid) (up (vec n (g Float32 45))) 1 0 1,
+    -- `Ops.scalD`: the kernel with the one buffer (NumLean `899ad3ea`; before, `Ops.scalR` built a placeholder
+    -- operand of one entry at every call: one allocation)
+    ← one "tensorScal" (fun (y : CLFloat32^[n]) => T.tensorScal a y id hid) (up (vec n (g Float32 45))) 1 0 0,
     ← one "tensorMul" (fun (y : CLFloat32^[n]) => T.tensorMul x id y id hid) (up (vec n (g Float32 45))) 1 0 0,
-    -- sum and dot: the tensor of zeros of the partial sums (a fill), the fresh output of the second launch, and
-    -- the pending scalar of the result
-    ← one "tensorSum" (fun (y : CLFloat32^[n]) => T.tensorSum y id) (up (vec n (g Float32 45))) 2 1 3,
-    ← one "tensorDot" (fun (y : CLFloat32^[n]) => T.tensorDot x id y id) (up (vec n (g Float32 45))) 2 1 3,
-    ← one "tensorGemvNew" (fun (y : CLFloat32^[m]) => T.tensorGemvNew false a A amap y idm) (up (vec m (g Float32 46))) 3 1 2,
-    ← one "tensorGer" (fun (y : CLFloat32^[an]) => T.tensorGer a v idm v idm y amap hamap) (up (vec an (g Float32 47))) 3 0 2,
+    -- sum and dot of `n < 2 ^ 15` entries: one group, so one launch into a fresh output (`Ops.sumD`, `dotD`,
+    -- NumLean `6d6642f5`; before, two launches and a fill of the partial sums), and the pending scalar of the
+    -- result
+    ← one "tensorSum" (fun (y : CLFloat32^[n]) => T.tensorSum y id) (up (vec n (g Float32 45))) 1 0 2,
+    ← one "tensorDot" (fun (y : CLFloat32^[n]) => T.tensorDot x id y id) (up (vec n (g Float32 45))) 1 0 2,
+    -- `Ops.gemvNewD`: one launch into a fresh output that it stores entirely, `A` and `x` through their layouts,
+    -- `alpha` in the kernel (NumLean `f208e43f`; before, a gather of `x`, the rows into a filled tensor of zeros
+    -- and a scaling)
+    ← one "tensorGemvNew" (fun (y : CLFloat32^[m]) => T.tensorGemvNew false a A amap y idm) (up (vec m (g Float32 46))) 1 0 1,
+    -- `Ops.gerD`: one launch in place, the vectors read through their layouts (NumLean `4df66ebd`; before, two
+    -- gathers and the update)
+    ← one "tensorGer" (fun (y : CLFloat32^[an]) => T.tensorGer a v idm v idm y amap hamap) (up (vec an (g Float32 47))) 1 0 0,
     ← one "tensorGemmNew" (fun (y : CLFloat32^[bn]) => T.tensorGemmNew false false a B bmap y bmap)
       (up (vec bn (g Float32 48))) 4 1 3]
   IO.println s!"RingGenerated: one call of a method of deviceRingOps32 (launches of generated code + fills): \

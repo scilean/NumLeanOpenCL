@@ -26,7 +26,8 @@ import OpenCLTests.TensorTypeInstance
   down and 0 scalar transfers everywhere: no per-element path.
 * **Smoke**: NumLean's `x + y`, `x - y`, `a • x` and `Axpy.axpy` on `(CL Float32)^[n]` go through the class
   and are one launch, 0 allocations (exclusive operand) and 0 syncs each; the results equal the host
-  evaluation bitwise. The end-to-end API is Phase 6.
+  evaluation bitwise (`Axpy.axpy`: NumLean's generic loop `instTensorRingOpsOfArrayType`, named, as the
+  reference: NumLean's default `TensorRingOps` of `Buffer Float32` is the size dispatch `Host.tensorRingOpsAuto32` since NumLean `4da3d31d` (fused compiled kernels from a threshold on, whose bits depend on the size class: on floats NumLean promises the rounding law only)). The end-to-end API is Phase 6.
 -/
 
 open Lean Elab Command Meta
@@ -52,7 +53,9 @@ run_cmd checkSelectedAs (← `(NumLean.TensorScatterAddOps (NumLean.CLBuffer Num
 run_cmd liftTermElabM do
   let h ← instanceHead (← `(NumLean.TensorRingOps (NumLean.Buffer Float32) Float32))
   if h == ``NumLean.instTensorRingOpsCLBuffer then throwError "the check cannot tell the instances apart"
-  if h != ``NumLean.RealModelOps.toTensorRingOps then throwError "unexpected generic instance {h}"
+  -- NumLean's instance for `Float32` on host buffers is the dispatch of the compiled kernels since its instance
+  -- switch (NumLean `4da3d31d`); before, it was `RealModelOps.toTensorRingOps`
+  if h != ``NumLean.KernelLang.Host.tensorRingOpsAuto32 then throwError "unexpected generic instance {h}"
   let h ← instanceHead (← `(NumLean.TensorScatterAddOps (NumLean.Buffer Float32) Float32))
   if h == ``NumLean.instTensorScatterAddOpsCLBuffer then throwError "the check cannot tell the instances apart"
   if h != ``NumLean.instTensorScatterAddOpsOfArrayType then throwError "unexpected generic instance {h}"
@@ -300,7 +303,7 @@ def smoke : IO Unit := do
   run "x + y" (fun p => p.1 + p.2) (xH + yH)
   run "x - y" (fun p => p.1 - p.2) (xH - yH)
   run "(2 : CL Float32) • x" (fun p => (2 : CLFloat32) • p.1) ((2 : Float32) • xH)
-  run "Axpy.axpy a x y" (fun p => Axpy.axpy (3 : CLFloat32) p.1 p.2) (Axpy.axpy (3 : Float32) xH yH)
+  run "Axpy.axpy a x y" (fun p => Axpy.axpy (3 : CLFloat32) p.1 p.2) (letI : TensorRingOps (Buffer Float32) Float32 := instTensorRingOpsOfArrayType; Axpy.axpy (3 : Float32) xH yH)
 
 def run : IO Unit := do
   runType (KCL := CLFloat32) OpenCLTests.RingElementwise.f32Ty

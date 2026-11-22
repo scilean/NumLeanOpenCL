@@ -151,8 +151,10 @@ All names are in namespace `NumLean` (the runtime in `NumLean.OpenCL`).
   (outputs written in place when exclusive, inputs borrowed, scalars by value; 1 launch, 0 syncs);
   `CLBuffer.launchArgs` is the same launch with the arguments in a given order, where one buffer may be several
   arguments (the launch of the kernel language); `memoFor` keeps what a driver computes once per kernel (found by
-  the address of the kernel object, or by its structure). They are `unsafe` and have no logical model: the caller
-  owns the kernel's bounds, races and result.
+  the address of the kernel object, or by its structure); `CLBuffer.kfast` (with `kfastRegister`, `kfastDecide`)
+  makes a launch of the kernel language in C from its Lean objects, for the launches whose plan and decision the
+  driver in Lean has handed to the runtime (the host cost of a generated launch is then that of a hand-written
+  one). They are `unsafe` and have no logical model: the caller owns the kernel's bounds, races and result.
 - **Element-wise maps and map-reductions as kernels** (NumLean's `TensorKernelOps` / `ComplexTensorKernelOps`,
   `NumLeanOpenCL/Data/Kernel/`): `x.map f`, `Tensor.zipWith f x y`, `x.mapMax f`, `x.mapSum f` on `(CL Float32)^[n]`,
   `(CL Float64)^[n]`, and `x.cmap`, `czipWith`, `cmapMax`, `cmapSum` on `(CL Complex32)^[n]`, `(CL Complex64)^[n]`. NumLean's
