@@ -280,6 +280,43 @@ the tree: the cost is on the host, in the generic launch of the driver (`launchC
 the map misses the C launch on the objects (`kfast`) or prints the text again (the kernel object of a call site
 is built once, `MapExpr.mapFamCached`). The reductions `mapMax`, `mapSum` still run the trees of `kmap.cl`.
 
+## The data movement (`TensorType`) as kernels of the language (2026-11-22, branch `copies`)
+
+`TensorType (CLBuffer K)` of `CL Float32`, `CL Float64`, `CL Complex32`, `CL Complex64` is now made of kernels of
+NumLean's language (`Kernel/Copy.lean`, exact laws, no trusted code of its own): `copySlice` one launch of
+`updN .set` (`cupdN .set` on the pairs of complex scalars), `copySliceSelf` one launch of `copySelfN`
+(`ccopySelfN`), `swapSliceSelf` a filled row-major buffer for one slice, `copySliceSelf`, the buffer into the other
+slice (a fill and three launches, one allocation: the in-place rule of a launch does not allow one kernel that
+exchanges, a work item would load the destination of another store), `copyGather` one launch of `lookupK` (the
+table uploaded as 32-bit words, half the bytes of before). The hand-written instance is
+`HandWritten/TensorType.lean` (`handWrittenTensorType`, not an instance). `lake exe copyBenchmark` (RTX 5070 Ti),
+µs per call (copySlice from the even entries of `2n` into `n`, the self operations between the halves of `2n`,
+gathers of `m` random blocks):
+
+| operation | hand-written wall | language wall | hand-written device | language device |
+|---|---:|---:|---:|---:|
+| `Float32` copySlice stride 2, n = 10^3 | 8.2 | 7.8 | 5.4 | 3.7 |
+| `Float32` copySliceSelf, n = 10^3 | 8.2 | 13.6 | 6.5 | 3.7 |
+| `Float32` swapSliceSelf, n = 10^3 | 9.3 | 36.9 | 7.1 | 14.9 |
+| `Float32` copyGather w = 1, m = 10^3 | 18.5 | 18.6 | 3.0 | 3.9 |
+| `Complex32` copySliceSelf, n = 10^4 | 8.0 | 13.5 | 3.8 | 4.6 |
+| `Complex32` swapSliceSelf, n = 10^4 | 7.8 | 41.1 | 3.8 | 19.1 |
+| `Float32` copySlice stride 2, n = 10^7 | 150 | 150 | 149 | 149 |
+| `Float32` copySliceSelf, n = 10^7 | 103 | 104 | 101 | 103 |
+| `Float32` swapSliceSelf, n = 10^7 | 209 | 360 | 208 | 356 |
+| `Float32` copyGather w = 1, m = 10^7 | 24487 | 7059 | 258 | 227 |
+| `Float32` copyGather w = 16, m = 6.25·10^5 | 337 | 365 | 149 | 151 |
+| `Complex32` swapSliceSelf, n = 10^7 | 420 | 720 | 419 | 717 |
+
+The device time of `copySlice`, `copySliceSelf` and `copyGather` is that of the hand-written kernels at every size
+(both are bound by the memory); the wall time of a small `copySliceSelf` is 5 µs more (the generic launch of the
+driver, as for the maps). `swapSliceSelf` is 1.7 times the hand-written one at 10^7 (three passes and a fill
+against one pass) and about 30 µs more at small sizes (four launches and an allocation). `copyGather`'s wall time
+is 2 to 4 times lower at 10^6–10^7 (the table: 4 bytes per entry, uploaded from the 32-bit storage of the lookup
+map without a conversion). The rows are from one run. At 10^6–10^7 entries repeated runs moved single rows by up to
+a factor 2 on **both** sides, with no other process on the GPU (e.g. `Float32` copySlice at 10^7: language 150 µs,
+then 321 µs; `Float64` copySliceSelf at 10^7: hand-written 208, 293, 437 µs in three runs); not investigated.
+
 ## How to reproduce
 
 ```
