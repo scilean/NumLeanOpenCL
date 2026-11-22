@@ -3,7 +3,7 @@ module
 public import NumLeanOpenCL.Data.Ring
 public import NumLean.Interface.TensorKernel
 public import NumLean.Interface.Host.Internal.TensorKernel
-public import NumLean.Kernel.MapExpr.C
+public import NumLean.Interface.MapExpr.C
 public import NumLean.Scalar.Float32
 public import NumLean.Scalar.Float64
 

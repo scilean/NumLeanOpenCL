@@ -2,7 +2,7 @@ module
 
 public import NumLeanOpenCL.Data.Kernel.Map
 public import NumLean.Interface.ComplexTensorKernel
-public import NumLean.Kernel.MapExpr.Complex
+public import NumLean.Interface.MapExpr.Complex
 
 /-!
 # Complex kernel maps: NumLean's `ComplexTensorKernelOps` on device tensors (plan Phase 10, s5)
@@ -11,8 +11,8 @@ The complex counterpart of `Map.lean`: `Tensor.cmap`, `czipWith`, `cmapMax`, `cm
 `(CL Complex64)^[n]` run as one kernel (two stages for the reductions, which are real-valued: the maximum modulus,
 the squared Frobenius norm) printed from NumLean's two-sorted tree into the prelude of `opencl/kcmap.cl`.
 
-* **The printer** (`cexprC`/`rexprC`) is this backend's own, not NumLean's `ComplexMapExpr.toCExpr`, whose C99
-  complex `*` and `/` are not componentwise on OpenCL's `float2`/`double2`. Complex operations are the functions
+* **The printer** (`cexprC`/`rexprC`) is this backend's own: OpenCL C has no complex types, and C99's complex `*`
+  and `/` would not be componentwise on OpenCL's `float2`/`double2` anyway. Complex operations are the functions
   of `kcmap.cl` (`c_add`, `c_sub`, `c_mul`, `c_div`, `c_neg`, `c_conj`, `c_make`, `c_abs`), which are the device
   scalars' formulas (`scalar.cl`), i.e. NumLean's `Complex32`/`Complex64` ones; `re`/`im` are the components
   `.x`/`.y`; the real operations are those of `Map.lean`. Real parameters are `p{i}`, complex ones `q{i}`, both
