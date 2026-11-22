@@ -348,11 +348,13 @@ def algebra : IO Unit := do
   gemvBound "View.matVecMul A[2:34, 10:280]& x[5:275]&" 270
     (rowW subA.data.toArray subx.data.toArray 32 270) got
     (View.matVecMul (A3[2:34, 10:280]&).toView (x3[5:275]&).toView).data.toArray
-  -- a row extracted from a matrix (2 launches, 2 allocations), then `inner` with a vector (the same)
+  -- a row extracted from a matrix (2 launches, 2 allocations), then `inner` with a vector: one launch of the
+  -- generated reduction into its output, which is the pending scalar (`Kernel/RingInstance.lean`; before, the two
+  -- launches of the hand-written one)
   let rowH := (A2[2, :]&).toView.extract
   let yH := hostVec 8 21
   let v ← runScalar "inner (A[2, :]&).extract y" (do return (← up A2, ← up yH))
-    (fun (p : Mat 6 8 × Vec 8) => inner (CL Float32) (p.1[2, :]&).toView.extract p.2) (cnt 4 4)
+    (fun (p : Mat 6 8 × Vec 8) => inner (CL Float32) (p.1[2, :]&).toView.extract p.2) (cnt 3 3)
   let seq : Float32 := inner Float32 rowH yH
   let W := (rowH.data.toArray.zip yH.data.toArray).foldl (fun acc (a, b) => acc + a.toFloat.abs * b.toFloat.abs) 0
   check ((v.toFloat - seq.toFloat).abs ≤ seqBound 8 W) s!"inner of an extracted row: {v} vs {seq}"

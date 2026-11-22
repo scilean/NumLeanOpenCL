@@ -169,14 +169,19 @@ def run : IO Unit := do
   -- with the generated structure as the instance, the API launches generated code
   let n32 ← generated (@api Float32 _ _ _ _ _ _ _ _ _ _ _ _ _ deviceRingOps32 "the generated kernels")
   check (n32 > 0) "RingGenerated: the API with deviceRingOps32 launched no generated code"
-  -- with the instance of the library (the hand-written kernels) it launches none: the same checks pass
-  let h32 ← generated (api Float32 "the hand-written kernels (the instance of the library)")
-  check (h32 == 0) s!"RingGenerated: the API with the instance of the library launched {h32} generated kernels"
+  -- with the hand-written structure it launches none: the same checks pass
+  let w32 ← generated (@api Float32 _ _ _ _ _ _ _ _ _ _ _ _ _ instTensorRingOpsCLBuffer "the hand-written kernels")
+  check (w32 == 0) s!"RingGenerated: the API with the hand-written structure launched {w32} generated kernels"
+  -- with the instance of the library (`Kernel/RingInstance.lean`, 2026-11-22: the hand-written kernels with the
+  -- reductions by generated kernels) it launches the generated reductions only: one launch each for the one
+  -- `inner` and the one `Tensor.sum` of the API, on vectors of fewer than 2^14 entries
+  let h32 ← generated (api Float32 "the instance of the library (the reductions generated)")
+  check (h32 == 2) s!"RingGenerated: the API with the instance of the library launched {h32} generated kernels, expected 2"
   if ← hasFp64 then
     let n64 ← generated (@api Float64 _ _ _ _ _ _ _ _ _ _ _ _ _ deviceRingOps64 "the generated kernels")
     check (n64 > 0) "RingGenerated: the API with deviceRingOps64 launched no generated code"
   else IO.println "RingGenerated: Float64 skipped (the device has no double precision)"
   IO.println s!"RingGenerated: the API launches generated code with deviceRingOps32 as the instance ({n32} \
-    launches) and none with the instance of the library"
+    launches), none with the hand-written structure, the two reductions with the instance of the library"
 
 end OpenCLTests.RingGenerated

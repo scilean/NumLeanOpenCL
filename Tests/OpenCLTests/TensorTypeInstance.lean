@@ -37,11 +37,13 @@ def checkSelected (ty : Term) : CommandElabM Unit := liftTermElabM do
 run_cmd checkSelected (← `(NumLean.TensorType (NumLean.CLBuffer Float32)))
 run_cmd checkSelected (← `(NumLean.TensorType (NumLean.CLBuffer NumLean.Complex32)))
 
--- Control: the head constant tells the instances apart (`Buffer Float32` uses the one of its `RealModelOps`).
+-- Control: the head constant tells the instances apart (`Buffer Float32` uses NumLean's named host instance
+-- `instTensorTypeBufferFloat32`, `Interface/Host/FloatTensorType.lean`, since NumLean `be9f361a`; before, the one
+-- of its `RealModelOps`).
 run_cmd liftTermElabM do
   let head ← instanceHead (← `(NumLean.TensorType (NumLean.Buffer Float32)))
   if head == ``NumLean.instTensorTypeCLBuffer then throwError "the check cannot tell the instances apart"
-  if head != ``NumLean.RealModelOps.toTensorType then throwError "unexpected generic instance {head}"
+  if head != ``NumLean.instTensorTypeBufferFloat32 then throwError "unexpected generic instance {head}"
 
 #synth NumLean.TensorType (NumLean.CLBuffer Float32)
 #synth NumLean.TensorType (NumLean.CLBuffer NumLean.Complex32)

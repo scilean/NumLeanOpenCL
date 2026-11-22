@@ -44,7 +44,10 @@ def workload : IO (Float32^[n] × Float32 × OpenCL.Counters) := do
   let cell ← IO.mkRef (some y)
   let ((z, d), c) ← OpenCL.withCounters do
     let a ← inside (fun (c : Float32) => (Tensor.replicate (I := Fin n) (OpenCLType.toDevice c : CL Float32))) 1.5
-    let r? ← cell.modifyGet fun o => (o.map fun y => (Axpy.axpy (2 : CL Float32) a y, inner (CL Float32) a a), none)
+    -- the hand-written structure, named: the profile of its kernels is what is checked (the instance of the
+    -- library takes the generated reductions since `Kernel/RingInstance.lean`)
+    let r? ← cell.modifyGet fun o => (o.map fun y => (Axpy.axpy (2 : CL Float32) a y,
+      letI : TensorRingOps (CLBuffer Float32) CLFloat32 := instTensorRingOpsCLBuffer; inner (CL Float32) a a), none)
     let some (z, d) := r? | throw (IO.userError "lost")
     pure (z, d)
   let zH : Float32^[n] ← inside Tensor.toHost z

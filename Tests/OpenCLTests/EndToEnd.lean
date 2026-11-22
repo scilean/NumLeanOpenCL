@@ -139,13 +139,15 @@ def tensorCase {n : Nat} (label : String) (h : HOps n) (f : Ops n → Vec n) (re
 
 /-- A scalar-valued expression: counters, the readback of the (pending) result is one sync, twice are
 two syncs, and the value (read outside the counted region) is the same in a second run. Returns the value
-and its bits. -/
-def scalarCase {n : Nat} (label : String) (h : HOps n) (f : Ops n → CL Float32) (want : OpenCL.Counters) :
-    IO Float32 := do
+and its bits. `pendingEmpty`: the result of an empty vector is a pending scalar too (a launch made it), so its
+readback is one sync. -/
+def scalarCase {n : Nat} (label : String) (h : HOps n) (f : Ops n → CL Float32) (want : OpenCL.Counters)
+    (pendingEmpty : Bool := false) : IO Float32 := do
   let tag := s!"n={n} {label}"
   let (s, d) ← evalCounted h f
   check (d == want) s!"{tag}: counters {pretty d}, expected {pretty want}"
-  let one : OpenCL.Counters := if n == 0 then {} else { hostSyncs := 1, bytesDown := 4, scalarTransfers := 1 }
+  let one : OpenCL.Counters :=
+    if n == 0 && !pendingEmpty then {} else { hostSyncs := 1, bytesDown := 4, scalarTransfers := 1 }
   let (v, d1) ← OpenCL.withCounters (inside (fun (s : CL Float32) => (OpenCLType.toHost s : Float32)) s)
   check (d1 == one) s!"{tag}: readback counters {pretty d1}, expected {pretty one}"
   let (_, d2) ← OpenCL.withCounters do
@@ -211,14 +213,17 @@ def elementwise (n : Nat) (h : HOps n) : IO Unit := do
 /-- `inner` and `rnorm` and the compound expressions. Returns the worst `|gpu − seq| / bound` of `inner`. -/
 def reductions (n : Nat) (h : HOps n) : IO Float := do
   let tc := tensorCase (n := n) (h := h)
-  let sc := scalarCase (n := n) (h := h)
   -- inner
   let dot := fun (o : Ops n) => inner (CL Float32) o.x o.y
-  let g ← sc "inner x y" dot (wantN n (cnt 2 2))
+  -- the generated reduction of the instance of the library (`Kernel/RingInstance.lean`): one launch below 2^14
+  -- entries, also for an empty vector (it stores `0`), two from there (before: the hand-written two launches, none
+  -- for an empty vector)
+  let g ← scalarCase (n := n) "inner x y" h dot (if n < 2 ^ 14 then cnt 1 1 else cnt 2 2) (pendingEmpty := true)
   let worstInner ← checkInner n "inner x y" (absDot h.x h.y) g (inner Float32 h.x h.y)
   -- rnorm
   let nrm := fun (o : Ops n) => (RNorm.rnorm o.x : CL Float32)
-  let rHat ← sc "rnorm x" nrm (wantN n (cnt 3 2))
+  -- the generated dot of the instance (one launch below 2^14 entries, also for an empty vector), then `sqrt`
+  let rHat ← scalarCase (n := n) "rnorm x" h nrm (if n < 2 ^ 14 then cnt 2 1 else cnt 3 2) (pendingEmpty := true)
   let dH ← valueOf h fun o => inner (CL Float32) o.x o.x
   let rSeq : Float32 := RNorm.rnorm h.x
   let dSeq : Float32 := inner Float32 h.x h.x
@@ -236,14 +241,16 @@ def reductions (n : Nat) (h : HOps n) : IO Float := do
   -- against the host expression with the device scalar's value
   let sDot ← valueOf h dot
   tc "(inner x y) • z + w" (fun o => (inner (CL Float32) o.x o.y) • o.z + o.w) (sDot • h.z + h.w)
-    (wantN n (cnt 4 2))
+    (if n == 0 then cnt 1 1 else if n < 2 ^ 14 then cnt 3 1 else cnt 4 2)
   tc "Axpy.axpy (inner x y) x y" (fun o => Axpy.axpy (inner (CL Float32) o.x o.y) o.x o.y)
-    (letI : TensorRingOps (Buffer Float32) Float32 := instTensorRingOpsOfArrayType; Axpy.axpy sDot h.x h.y) (wantN n (cnt 3 2))
+    (letI : TensorRingOps (Buffer Float32) Float32 := instTensorRingOpsOfArrayType; Axpy.axpy sDot h.x h.y)
+    (if n == 0 then cnt 1 1 else if n < 2 ^ 14 then cnt 2 1 else cnt 3 2)
   let inv := fun (o : Ops n) => (RNorm.rnorm o.x : CL Float32)⁻¹
   let sInv ← valueOf h inv
   let rInvHost : Float32 := rHat⁻¹
   check (ulpDist sInv rInvHost ≤ 3) s!"n={n} (rnorm x)⁻¹: {ulpDist sInv rInvHost} ulp from the host inverse"
-  tc "(rnorm x)⁻¹ • x" (fun o => (RNorm.rnorm o.x : CL Float32)⁻¹ • o.x) (sInv • h.x) (wantN n (cnt 5 2))
+  tc "(rnorm x)⁻¹ • x" (fun o => (RNorm.rnorm o.x : CL Float32)⁻¹ • o.x) (sInv • h.x)
+    (if n == 0 then cnt 3 1 else if n < 2 ^ 14 then cnt 4 1 else cnt 5 2)
   return max worstInner worstRnorm
 
 def runSize (n : Nat) : IO Float := do

@@ -142,8 +142,11 @@ All names are in namespace `NumLean` (the runtime in `NumLean.OpenCL`).
   `tensorRingOpsOfKernels`, with `LawfulRoundingTensorRingOps`: `lawfulRounding_deviceRingOps32/64`) and, for the
   complex scalars, `deviceCxRingOps32`, `deviceCxRingOps64` (NumLean's `Cx.tensorRingOps` on device buffers read
   as buffers of `real[2]` on the same `cl_mem`, with `LawfulTensorRingOps`: bit for bit the arithmetic of
-  `Complex32`/`Complex64`). They are **definitions**: the instances of the library are the hand-written kernels,
-  which are faster at small sizes (several launches against one) and, for the complex reductions, at every size.
+  `Complex32`/`Complex64`). They are **definitions**. The instances of the library for `CL Float32` and
+  `CL Float64` (`instTensorRingOpsCLFloat32/64`, `Kernel/RingInstance.lean`) are the hand-written kernels with the
+  reductions `tensorSum`, `tensorDot` by the generated ones (one launch below 2^14 entries, at parity above); the
+  complex scalars use the hand-written kernels throughout (`ai/notes/generated_kernels_migration.md` says why per
+  method).
   `attribute [local instance] NumLean.KernelLang.deviceRingOps32` computes with the generated kernels in a file.
   Measurements against the hand-written kernels and cuBLAS: `ai/notes/kernel_benchmarks.md`.
 - **Kernels given as text** (`NumLeanOpenCL/Unsafe/Launch.lean`, imported explicitly): `CLBuffer.launchRaw` builds a

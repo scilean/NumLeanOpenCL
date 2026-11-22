@@ -1,0 +1,288 @@
+✔ [9360/9448] Built NumLean.Kernel.Ring.TensorRingOps:c.o (85ms)
+✔ [10634/13689] Built NumLean.Kernel.Complex.Lanes (1.0s)
+✔ [13605/16370] Built NumLean.Kernel.Ring.Internal.Exact (1.1s)
+✔ [16289/19102] Built NumLean.Kernel.Host.Ring (1.2s)
+✔ [19024/21716] Built NumLean.Kernel.Ring.Internal.Rounding (1.3s)
+✔ [29838/29913] Built NumLean.Kernel.Host.Internal.ComplexRing (1.2s)
+✔ [29841/29913] Built NumLean.Kernel.Ring.Internal.RoundingReduce (1.4s)
+✔ [30017/30312] Built NumLean.Kernel.Host.Auto (1.8s)
+✔ [30020/30312] Built NumLean.Kernel.Host.ComplexRingLemmas (1.1s)
+✔ [30023/30312] Built NumLean.Kernel.Ring.Internal.RoundingD (1.0s)
+✔ [30026/30312] Built NumLean.Kernel.Ring.Internal.ReduceChunk (1.2s)
+✔ [30029/30312] Built NumLean.Kernel.Host.Internal.Auto (1.1s)
+✔ [30032/30312] Built NumLean.Kernel.Host.ComplexAutoLemmas (1.1s)
+✔ [30035/30312] Built NumLean.Kernel.Ring.Internal.Lawful (1.1s)
+✔ [30037/30312] Built NumLean.Kernel.Ring.ReduceChunkLemmas (978ms)
+✔ [30041/30312] Built NumLean.Kernel.Ring.TensorRingOpsLemmas (981ms)
+✔ [30043/30312] Built NumLean.Scalar.Model.Float (1.3s)
+✔ [30047/30312] Built NumLean.Kernel.Ring (894ms)
+✔ [30050/30312] Built NumLean.Kernel.Host.Internal.Ring (1.0s)
+✔ [30052/30312] Built NumLean.Scalar (992ms)
+✔ [30056/30312] Built NumLean.Kernel.Host.RingLemmas (1.1s)
+✔ [30059/30312] Built NumLean.Kernel.Host.AutoLemmas (1.0s)
+✔ [30062/30312] Built NumLean.Kernel.Host (860ms)
+✔ [30065/30312] Built NumLean.Rounding.Instances (943ms)
+✔ [30068/30312] Built NumLean.Rounding (879ms)
+✔ [30071/30312] Built NumLean.Kernel.Complex.Internal.LanesInstance (1.1s)
+✔ [30074/30312] Built NumLean.Kernel.Complex.LanesLemmas (974ms)
+✔ [30077/30312] Built NumLean.Kernel.Complex (875ms)
+✔ [30080/30312] Built NumLean.Kernel (873ms)
+✔ [30083/30312] Built NumLean (931ms)
+✔ [30086/30312] Built NumLean:shared (208ms)
+✔ [30087/30312] Built NumLeanOpenCL.Data.CLBuffer.Basic (718ms)
+✔ [30090/30312] Built NumLeanOpenCL.Data.CLBuffer.Basic:dynlib (30ms)
+✔ [30091/30312] Built NumLeanOpenCL.Spec.Reduce (1.3s)
+✔ [30094/30312] Built NumLeanOpenCL.Data.CLBuffer.Replicate (746ms)
+✔ [30096/30312] Built NumLeanOpenCL.Data.CLBuffer.Copy (756ms)
+✔ [30099/30312] Built NumLeanOpenCL.Data.CLBuffer.Replicate:dynlib (39ms)
+✔ [30101/30312] Built NumLeanOpenCL.Data.CLBuffer.Copy:dynlib (28ms)
+✔ [30102/30312] Built NumLeanOpenCL.Data.CLBuffer.PushPop (818ms)
+✔ [30105/30312] Built NumLeanOpenCL.Data.CLBuffer.PushPop:dynlib (30ms)
+✔ [30106/30312] Built NumLeanOpenCL.Data.CLBuffer.Layout (1.2s)
+✔ [30109/30312] Built NumLeanOpenCL.Data.CLBuffer.Layout:dynlib (32ms)
+✔ [30110/30312] Built NumLeanOpenCL.Spec.Gemv (1.1s)
+✔ [30113/30312] Built NumLeanOpenCL.Spec.ReduceSum (1.1s)
+✔ [30116/30312] Built NumLeanOpenCL.Spec.OrderedTree (1.2s)
+✔ [30119/30312] Built NumLeanOpenCL.Data.CLBuffer.Gather (930ms)
+✔ [30122/30312] Built NumLeanOpenCL.Data.CLBuffer.Gather:dynlib (26ms)
+✔ [30123/30312] Built NumLeanOpenCL.Spec.SumExp (1.1s)
+✔ [30126/30312] Built NumLeanOpenCL.Data.CLBuffer (821ms)
+✔ [30129/30312] Built NumLeanOpenCL.Data.CLBuffer:shared (32ms)
+✔ [30130/30312] Built NumLeanOpenCL.Unsafe.Launch (770ms)
+✔ [30134/30312] Built NumLeanOpenCL.Data.Scalar.Basic (823ms)
+✔ [30137/30312] Built NumLeanOpenCL.Data.Scalar.Basic:dynlib (32ms)
+✔ [30138/30312] Built NumLeanOpenCL.Data.Scalar.Replicate (727ms)
+✔ [30142/30312] Built NumLeanOpenCL.Unsafe (752ms)
+✔ [30145/30312] Built NumLeanOpenCL.Unsafe:shared (37ms)
+✔ [30146/30312] Built NumLeanOpenCL.Data.Scalar.Float32 (817ms)
+✔ [30150/30312] Built NumLeanOpenCL.Data.Scalar.Elem (749ms)
+✔ [30154/30312] Built NumLeanOpenCL.Data.Scalar.Basic64 (1.0s)
+✔ [30157/30312] Built NumLeanOpenCL.Data.Scalar.Basic64:dynlib (31ms)
+✔ [30158/30312] Built NumLeanOpenCL.Data.Scalar.Float32Algebra (856ms)
+✔ [30160/30312] Built NumLeanOpenCL.Data.Scalar.Complex32 (856ms)
+✔ [30166/30312] Built NumLeanOpenCL.Data.Scalar.Replicate64 (929ms)
+✔ [30168/30312] Built NumLeanOpenCL.Data.Scalar.Elem64 (947ms)
+✔ [30174/30312] Built NumLeanOpenCL.Data.Scalar.Float64 (1.0s)
+✔ [30178/30312] Built NumLeanOpenCL.Data.Scalar.Complex32Functions (785ms)
+✔ [30182/30312] Built NumLeanOpenCL.Data.Scalar.Float64Algebra (926ms)
+✔ [30184/30312] Built NumLeanOpenCL.Data.Scalar.Complex64 (927ms)
+✔ [30190/30312] Built NumLeanOpenCL.Data.Scalar.Complex32Algebra (781ms)
+✔ [30194/30312] Built NumLeanOpenCL.Data.Scalar.Complex64Functions (816ms)
+✔ [30198/30312] Built NumLeanOpenCL.Data.Scalar.Complex64Algebra (835ms)
+✔ [30202/30312] Built NumLeanOpenCL.Data.Scalar.Rounding (1.0s)
+✔ [30205/30312] Built NumLeanOpenCL.Data.Scalar.Rounding:dynlib (30ms)
+✔ [30206/30312] Built NumLeanOpenCL.Data.Scalar (817ms)
+✔ [30209/30312] Built NumLeanOpenCL.Data.Scalar:shared (32ms)
+✔ [30210/30312] Built NumLeanOpenCL.Data.Tensor.ArrayType (1.1s)
+✔ [30213/30312] Built NumLeanOpenCL.Data.Tensor.Transfer (972ms)
+✔ [30216/30312] Built NumLeanOpenCL.Data.Tensor.TensorType (1.1s)
+✔ [30219/30312] Built NumLeanOpenCL.Data.Tensor (799ms)
+✔ [30222/30312] Built NumLeanOpenCL.Kernel.Internal.Pairs (924ms)
+✔ [30225/30312] Built NumLeanOpenCL.Data.Ring.Basic (1.0s)
+✔ [30227/30312] Built NumLeanOpenCL.Kernel.Scalar (1.0s)
+✔ [30231/30312] Built NumLeanOpenCL.Spec.MaxFloat32 (1.2s)
+✔ [30234/30312] Built NumLeanOpenCL.Kernel.Internal.Buffers (1.1s)
+✔ [30237/30312] Built NumLeanOpenCL.Data.Ring.Admissible (1.1s)
+✔ [30239/30312] Built NumLeanOpenCL.Data.Ring.Scatter (1.1s)
+✔ [30241/30312] Built NumLeanOpenCL.Data.CLTensor.Lookup (1.2s)
+✔ [30246/30312] Built NumLeanOpenCL.Data.Ring.Elementwise (1.6s)
+✔ [30249/30312] Built NumLeanOpenCL.Data.Ring.Reduce (1.1s)
+✔ [30251/30312] Built NumLeanOpenCL.Data.CLTensor (979ms)
+✔ [30253/30312] Built NumLeanOpenCL.Kernel.Buffers (1.1s)
+✔ [30258/30312] Built NumLeanOpenCL.Data.Ring.Gemm (1.4s)
+✔ [30261/30312] Built NumLeanOpenCL.Data.Ring.Gemv (1.2s)
+✔ [30264/30312] Built NumLeanOpenCL.Data.Ring.Instances (1.0s)
+✔ [30266/30312] Built NumLeanOpenCL.Kernel.Plan (2.3s)
+✔ [30270/30312] Built NumLeanOpenCL.Data.Ring.Laws (1.1s)
+✔ [30273/30312] Built NumLeanOpenCL.Data.Ring.Rounding (1.3s)
+✔ [30276/30312] Built NumLeanOpenCL.Kernel.Internal.Launch (1.3s)
+✔ [30279/30312] Built NumLeanOpenCL.Data.Ring.LawsReduce (993ms)
+✔ [30282/30312] Built NumLeanOpenCL.Kernel.Run (1.0s)
+✔ [30285/30312] Built NumLeanOpenCL.Data.Ring (902ms)
+✔ [30288/30312] Built NumLeanOpenCL.Kernel.Ring (876ms)
+✔ [30291/30312] Built NumLeanOpenCL.Kernel.Complex (1.2s)
+✔ [30294/30312] Built NumLeanOpenCL.Data.Kernel.Map (1.2s)
+✔ [30297/30312] Built NumLeanOpenCL.Kernel (820ms)
+✔ [30300/30312] Built NumLeanOpenCL.Data.Kernel.ComplexMap (1.2s)
+✔ [30303/30312] Built NumLeanOpenCL.Data.Kernel (780ms)
+✔ [30306/30312] Built NumLeanOpenCL (781ms)
+✔ [30309/30312] Built Benchmarks.RingBenchmark (2.6s)
+✔ [30312/30312] Built ringBenchmark:exe (662ms)
+platform: NVIDIA CUDA
+device: NVIDIA GeForce RTX 5070 Ti
+version: OpenCL 3.0 CUDA
+fp32 correctly rounded divide/sqrt: yes
+fp64 (double precision): yes
+compute units: 70
+max work-group size: 1024
+local memory: 49152 bytes
+max allocation: 4143513600 bytes
+base address alignment: 4096 bits
+fma in reductions: on
+transfer queue: off
+queue profiling: on
+profiling timer resolution: 1000 ns
+RESULT Float32 axpy 1000 handfma 8.736578 3.652928 -2.379641
+RESULT Float32 scal 1000 handfma 7.263574 3.695632 -0.122818
+RESULT Float32 dot 1000 handfma 14.799729 7.624800 129.875153
+RESULT Float32 sum 1000 handfma 14.579733 7.615984 -15.648438
+RESULT Float32 axpy 10000 handfma 7.470345 2.586752 -4.564300
+RESULT Float32 scal 10000 handfma 7.331674 3.528960 -0.575892
+RESULT Float32 dot 10000 handfma 14.794960 7.364352 1279.778809
+RESULT Float32 sum 10000 handfma 14.649598 7.891920 -9.859375
+RESULT Float32 axpy 100000 handfma 7.486355 3.487632 -5.497295
+RESULT Float32 scal 100000 handfma 7.248339 3.534512 -0.394328
+RESULT Float32 dot 100000 handfma 14.838529 9.164304 12795.804688
+RESULT Float32 sum 100000 handfma 14.652068 9.022432 -106.093750
+RESULT Float32 axpy 1000000 handfma 8.303435 7.235536 3.173231
+RESULT Float32 scal 1000000 handfma 7.064417 6.105120 0.252812
+RESULT Float32 dot 1000000 handfma 14.659683 11.816256 127924.140625
+RESULT Float32 sum 1000000 handfma 14.383977 11.424704 -990.937500
+RESULT Float32 axpy 10000000 handfma 152.767331 151.479579 1.821999
+RESULT Float32 scal 10000000 handfma 50.336836 49.411044 0.435091
+RESULT Float32 dot 10000000 handfma 105.642753 103.999594 1279222.500000
+RESULT Float32 sum 10000000 handfma 27.234721 25.766260 -9779.375000
+RESULT Float32 gemv 64 handfma 8.936109 5.171264 0.212396
+RESULT Float32 ger 64 handfma 7.910378 3.403152 -0.003030
+RESULT Float32 gemv 128 handfma 8.507487 4.299376 0.416824
+RESULT Float32 ger 128 handfma 7.867678 3.718912 -0.000566
+RESULT Float32 gemv 256 handfma 8.355640 4.465696 0.806540
+RESULT Float32 ger 256 handfma 7.803408 3.486608 -0.000811
+RESULT Float32 gemv 512 handfma 8.545972 5.876656 1.541604
+RESULT Float32 ger 512 handfma 7.866697 5.340384 0.004748
+RESULT Float32 gemv 1024 handfma 8.351050 7.507888 3.078676
+RESULT Float32 ger 1024 handfma 10.476394 9.595808 0.003767
+RESULT Float32 gemv 2048 handfma 13.018289 12.117344 6.157353
+RESULT Float32 ger 2048 handfma 29.080538 28.232761 -0.001769
+RESULT Float32 gemv 4096 handfma 84.824815 83.920109 12.314706
+RESULT Float32 ger 4096 handfma 191.437732 190.539704 0.003102
+RESULT Float32 gemm 64 handfma 9.207401 7.908480 -0.000094
+RESULT Float32 gemm 128 handfma 11.693255 10.636704 0.000048
+RESULT Float32 gemm 256 handfma 17.708342 16.658912 -0.000225
+RESULT Float32 gemm 512 handfma 31.097088 30.104373 0.000745
+RESULT Float32 gemm 1024 handfma 79.045286 77.793176 -0.000071
+RESULT Float32 gemm 2048 handfma 599.344095 597.644571 -0.000007
+RESULT Float32 gemm 4096 handfma 4611.957900 4602.243200 -0.000285
+RESULT Float64 axpy 1000 handfma 7.482925 2.818880 -4.617934
+RESULT Float64 scal 1000 handfma 7.371395 3.713344 -0.150031
+RESULT Float64 dot 1000 handfma 15.017291 7.844272 129.875153
+RESULT Float64 sum 1000 handfma 14.713383 7.933520 -15.648438
+RESULT Float64 axpy 10000 handfma 7.508940 3.322576 -12.236293
+RESULT Float64 scal 10000 handfma 7.339659 3.740656 -0.258771
+RESULT Float64 dot 10000 handfma 14.809014 8.048480 1279.778870
+RESULT Float64 sum 10000 handfma 14.513513 7.651024 -9.859375
+RESULT Float64 axpy 100000 handfma 7.502580 4.127632 -8.771168
+RESULT Float64 scal 100000 handfma 7.247079 3.793088 -0.264347
+RESULT Float64 dot 100000 handfma 14.803370 9.627248 12795.804321
+RESULT Float64 sum 100000 handfma 14.517268 9.534848 -106.093750
+RESULT Float64 axpy 1000000 handfma 10.644654 9.594000 4.348832
+RESULT Float64 scal 1000000 handfma 9.522263 8.707152 0.460744
+RESULT Float64 dot 1000000 handfma 14.698969 12.845392 127924.140869
+RESULT Float64 sum 1000000 handfma 14.342766 11.971344 -990.937500
+RESULT Float64 axpy 10000000 handfma 307.995044 306.890800 1.252885
+RESULT Float64 scal 10000000 handfma 211.775399 210.801167 0.654300
+RESULT Float64 dot 10000000 handfma 203.317435 201.653290 1279222.498535
+RESULT Float64 sum 10000000 handfma 106.172337 104.790780 -9779.375000
+RESULT Float64 gemv 64 handfma 8.988319 7.175520 0.212396
+RESULT Float64 ger 64 handfma 8.007338 3.775312 -0.003080
+RESULT Float64 gemv 128 handfma 8.479831 4.675488 0.416824
+RESULT Float64 ger 128 handfma 7.894958 3.537840 0.001022
+RESULT Float64 gemv 256 handfma 8.459121 5.035920 0.806540
+RESULT Float64 ger 256 handfma 7.890142 4.193328 -0.001286
+RESULT Float64 gemv 512 handfma 8.366421 6.491232 1.541604
+RESULT Float64 ger 512 handfma 7.998358 5.993136 0.004098
+RESULT Float64 gemv 1024 handfma 10.471598 9.608560 3.078676
+RESULT Float64 ger 1024 handfma 13.135394 12.278608 0.003667
+RESULT Float64 gemv 2048 handfma 20.968306 20.028160 6.157353
+RESULT Float64 ger 2048 handfma 43.032662 42.151905 -0.002220
+RESULT Float64 gemv 4096 handfma 164.766871 163.793637 12.314706
+RESULT Float64 ger 4096 handfma 355.707252 354.709180 0.003158
+RESULT Float64 gemm 64 handfma 9.148325 7.836080 -0.000094
+RESULT Float64 gemm 128 handfma 12.576126 11.504304 0.000048
+RESULT Float64 gemm 256 handfma 54.197150 52.976140 -0.000225
+RESULT Float64 gemm 512 handfma 364.834126 363.495348 0.000745
+RESULT Float64 gemm 1024 handfma 2802.240412 2800.666353 -0.000071
+RESULT Float64 gemm 2048 handfma 22184.446667 22169.920000 -0.000007
+RESULT Float64 gemm 4096 handfma 180109.181000 180066.112000 -0.000285
+RESULT Complex32 axpy 1000 handfma 7.541150 3.770240 -6.057265
+RESULT Complex32 scal 1000 handfma 7.351234 3.801248 0.020393
+RESULT Complex32 dot 1000 handfma 14.976309 7.777328 280.069641
+RESULT Complex32 sum 1000 handfma 14.765903 7.696096 -16.503906
+RESULT Complex32 axpy 10000 handfma 7.657426 3.820832 -10.583644
+RESULT Complex32 scal 10000 handfma 7.315459 3.772496 -0.064536
+RESULT Complex32 dot 10000 handfma 14.909148 7.825056 2775.814819
+RESULT Complex32 sum 10000 handfma 14.700373 7.735152 -14.476562
+RESULT Complex32 axpy 100000 handfma 8.215019 4.017072 -6.779674
+RESULT Complex32 scal 100000 handfma 7.306928 3.944976 -0.203473
+RESULT Complex32 dot 100000 handfma 14.984484 9.627680 27776.626221
+RESULT Complex32 sum 100000 handfma 14.387765 9.340784 -155.515625
+RESULT Complex32 axpy 1000000 handfma 10.622633 9.479792 9.696349
+RESULT Complex32 scal 1000000 handfma 9.249445 8.385856 0.176274
+RESULT Complex32 dot 1000000 handfma 14.643347 12.215248 277744.812500
+RESULT Complex32 sum 1000000 handfma 14.372021 11.751088 -1479.156250
+RESULT Complex32 axpy 10000000 handfma 308.226203 307.063494 1.619186
+RESULT Complex32 scal 10000000 handfma 212.085435 210.978783 0.730196
+RESULT Complex32 dot 10000000 handfma 199.753552 197.531618 2777479.171875
+RESULT Complex32 sum 10000000 handfma 105.278985 103.760538 -14660.562500
+RESULT Complex32 gemv 64 handfma 9.986539 6.443616 0.123888
+RESULT Complex32 ger 64 handfma 7.867872 3.398960 -0.002718
+RESULT Complex32 gemv 128 handfma 10.107645 4.389232 0.189598
+RESULT Complex32 ger 128 handfma 9.762663 3.937376 -0.006685
+RESULT Complex32 gemv 256 handfma 10.286022 4.894640 0.281789
+RESULT Complex32 ger 256 handfma 9.825823 3.915792 -0.002839
+RESULT Complex32 gemv 512 handfma 8.856257 5.641488 0.457769
+RESULT Complex32 ger 512 handfma 7.979782 5.901280 0.005005
+RESULT Complex32 gemv 1024 handfma 9.075774 7.676880 0.887097
+RESULT Complex32 ger 1024 handfma 10.516663 9.623536 0.002245
+RESULT Complex32 gemv 2048 handfma 16.613784 15.782560 1.774194
+RESULT Complex32 ger 2048 handfma 32.806694 31.912290 -0.008881
+RESULT Complex32 gemv 4096 handfma 164.857714 163.751510 3.548388
+RESULT Complex32 ger 4096 handfma 355.637079 354.335770 -0.001572
+RESULT Complex32 gemm 64 handfma 9.317486 5.898336 0.000036
+RESULT Complex32 gemm 128 handfma 9.405596 8.008496 0.000294
+RESULT Complex32 gemm 256 handfma 20.948700 19.684608 0.001078
+RESULT Complex32 gemm 512 handfma 122.269377 120.803373 0.000931
+RESULT Complex32 gemm 1024 handfma 403.864197 401.867016 -0.000131
+RESULT Complex32 gemm 2048 handfma 3254.985933 3252.277333 -0.000062
+RESULT Complex32 gemm 4096 handfma 28072.943000 28057.333333 -0.000523
+RESULT Complex64 axpy 1000 handfma 7.511010 3.746272 -4.257769
+RESULT Complex64 scal 1000 handfma 7.380928 3.302624 0.020396
+RESULT Complex64 dot 1000 handfma 14.955794 8.799152 280.069641
+RESULT Complex64 sum 1000 handfma 14.928703 8.731456 -16.503906
+RESULT Complex64 axpy 10000 handfma 7.697745 4.007936 -10.583452
+RESULT Complex64 scal 10000 handfma 7.338953 3.837584 -0.466969
+RESULT Complex64 dot 10000 handfma 14.786882 9.002384 2775.814819
+RESULT Complex64 sum 10000 handfma 14.667972 8.767856 -14.476562
+RESULT Complex64 axpy 100000 handfma 8.494975 6.508096 -12.911970
+RESULT Complex64 scal 100000 handfma 8.115828 6.038752 -0.300885
+RESULT Complex64 dot 100000 handfma 16.609634 11.086944 27776.625732
+RESULT Complex64 sum 100000 handfma 16.410357 10.356432 -155.515625
+RESULT Complex64 axpy 1000000 handfma 29.242296 27.916725 4.145383
+RESULT Complex64 scal 1000000 handfma 22.911191 22.049520 0.202926
+RESULT Complex64 dot 1000000 handfma 20.852028 19.232048 277744.827637
+RESULT Complex64 sum 1000000 handfma 16.522178 14.638224 -1479.156250
+RESULT Complex64 axpy 10000000 handfma 617.735824 615.116973 1.636277
+RESULT Complex64 scal 10000000 handfma 428.372184 426.528281 0.793855
+RESULT Complex64 dot 10000000 handfma 391.685407 389.441821 2777479.315430
+RESULT Complex64 sum 10000000 handfma 202.715868 200.867570 -14660.562500
+RESULT Complex64 gemv 64 handfma 12.958717 11.982336 0.123888
+RESULT Complex64 ger 64 handfma 8.294074 4.738096 -0.004538
+RESULT Complex64 gemv 128 handfma 10.397166 5.804320 0.189598
+RESULT Complex64 ger 128 handfma 10.139870 4.679264 -0.001977
+RESULT Complex64 gemv 256 handfma 10.450541 5.943712 0.281789
+RESULT Complex64 ger 256 handfma 8.268114 6.689104 -0.002594
+RESULT Complex64 gemv 512 handfma 10.402182 9.454288 0.457769
+RESULT Complex64 ger 512 handfma 14.760578 13.916672 0.002859
+RESULT Complex64 gemv 1024 handfma 19.314914 18.240864 0.887097
+RESULT Complex64 ger 1024 handfma 48.766790 47.818173 0.000415
+RESULT Complex64 gemv 2048 handfma 90.494026 89.492049 1.774194
+RESULT Complex64 ger 2048 handfma 181.309742 180.339355 -0.008234
+RESULT Complex64 gemv 4096 handfma 331.975074 330.904865 3.548388
+RESULT Complex64 ger 4096 handfma 742.333493 740.547821 -0.001605
+RESULT Complex64 gemm 64 handfma 17.018580 15.980912 0.000036
+RESULT Complex64 gemm 128 handfma 31.134271 29.969242 0.000294
+RESULT Complex64 gemm 256 handfma 197.047125 195.961867 0.001078
+RESULT Complex64 gemm 512 handfma 1435.330000 1432.306424 0.000931
+RESULT Complex64 gemm 1024 handfma 10982.889750 10974.736000 -0.000131
+RESULT Complex64 gemm 2048 handfma 88469.997000 88455.808000 -0.000062
+RESULT Complex64 gemm 4096 handfma 709220.979000 708565.792000 -0.000523

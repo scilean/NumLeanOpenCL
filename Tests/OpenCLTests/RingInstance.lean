@@ -40,11 +40,15 @@ def checkSelectedAs (ty : Term) (want : Name) : CommandElabM Unit := liftTermEla
   unless head == want do
     throwError "{ty} resolves to {head}, not {want}"
 
-run_cmd checkSelectedAs (← `(NumLean.TensorRingOps (NumLean.CLBuffer Float32) NumLean.CLFloat32)) (``NumLean.instTensorRingOpsCLBuffer)
+-- the library's instance of a real scalar: the hand-written kernels with the reductions by generated kernels
+-- (`Kernel/RingInstance.lean`, 2026-11-22; before, `instTensorRingOpsCLBuffer`)
+run_cmd checkSelectedAs (← `(NumLean.TensorRingOps (NumLean.CLBuffer Float32) NumLean.CLFloat32)) (``NumLean.KernelLang.instTensorRingOpsCLFloat32)
 run_cmd checkSelectedAs (← `(NumLean.TensorRingOps (NumLean.CLBuffer NumLean.Complex32) NumLean.CLComplex32)) (``NumLean.instTensorRingOpsCLBuffer)
 run_cmd checkSelectedAs (← `(NumLean.TensorScatterAddOps (NumLean.CLBuffer Float32) NumLean.CLFloat32)) (``NumLean.instTensorScatterAddOpsCLBuffer)
 run_cmd checkSelectedAs (← `(NumLean.TensorScatterAddOps (NumLean.CLBuffer NumLean.Complex32) NumLean.CLComplex32)) (``NumLean.instTensorScatterAddOpsCLBuffer)
-run_cmd checkSelectedAs (← `(NumLean.TensorRingOps (NumLean.CLBuffer NumLean.Float64) NumLean.CLFloat64)) (``NumLean.instTensorRingOpsCLBuffer)
+-- the library's instance of a real scalar: the hand-written kernels with the reductions by generated kernels
+-- (`Kernel/RingInstance.lean`, 2026-11-22; before, `instTensorRingOpsCLBuffer`)
+run_cmd checkSelectedAs (← `(NumLean.TensorRingOps (NumLean.CLBuffer NumLean.Float64) NumLean.CLFloat64)) (``NumLean.KernelLang.instTensorRingOpsCLFloat64)
 run_cmd checkSelectedAs (← `(NumLean.TensorRingOps (NumLean.CLBuffer NumLean.Complex64) NumLean.CLComplex64)) (``NumLean.instTensorRingOpsCLBuffer)
 run_cmd checkSelectedAs (← `(NumLean.TensorScatterAddOps (NumLean.CLBuffer NumLean.Float64) NumLean.CLFloat64)) (``NumLean.instTensorScatterAddOpsCLBuffer)
 run_cmd checkSelectedAs (← `(NumLean.TensorScatterAddOps (NumLean.CLBuffer NumLean.Complex64) NumLean.CLComplex64)) (``NumLean.instTensorScatterAddOpsCLBuffer)
@@ -58,7 +62,9 @@ run_cmd liftTermElabM do
   if h != ``NumLean.KernelLang.Host.tensorRingOpsAuto32 then throwError "unexpected generic instance {h}"
   let h ← instanceHead (← `(NumLean.TensorScatterAddOps (NumLean.Buffer Float32) Float32))
   if h == ``NumLean.instTensorScatterAddOpsCLBuffer then throwError "the check cannot tell the instances apart"
-  if h != ``NumLean.instTensorScatterAddOpsOfArrayType then throwError "unexpected generic instance {h}"
+  -- NumLean's instance for `Float32` on host buffers is the named compiled scatter-add since NumLean `be9f361a`;
+  -- before, the generic `instTensorScatterAddOpsOfArrayType`
+  if h != ``NumLean.instTensorScatterAddOpsBufferFloat32 then throwError "unexpected generic instance {h}"
 
 #synth NumLean.TensorRingOps (NumLean.CLBuffer Float32) NumLean.CLFloat32
 #synth NumLean.TensorRingOps (NumLean.CLBuffer NumLean.Complex32) NumLean.CLComplex32

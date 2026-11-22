@@ -4,7 +4,32 @@ The hand-written OpenCL kernels of this library (`opencl/*.cl`, launched by `c/n
 of NumLean's kernel language (`NumLean/Kernel/Lib/`, `Ops/`, `Ring/`, `Complex/`) that compute the same
 operations through the driver `NumLeanOpenCL/Kernel/`.
 
-## State (2026-11-21, second pass; NumLean `b4fe5204`)
+## State (2026-11-22, third pass; NumLean `557b5448`)
+
+**The generated tensor algebra of the real scalars is one launch per method and at parity with the hand-written
+kernels for axpy, scal, dot, sum, gemv, ger (`Float64`) and gemm (`Float64` from 512)**; the measurements per
+size are in `ai/notes/kernel_benchmarks.md` (2026-11-22), the NumLean side in NumLean's
+`ai/notes/kernel_device_parity.md`.
+
+**The instance of the library for `CL Float32` and `CL Float64`** is now `instTensorRingOpsCLFloat32/64`
+(`NumLeanOpenCL/Kernel/RingInstance.lean`): the hand-written kernels with **`tensorSum` and `tensorDot` by the
+generated reductions** (one launch below 2^14 entries: half the time of the hand-written two launches; parity
+above), with `lawfulRoundingCLFloat32/64` (the reductions' fields from `lawfulRounding_deviceRingOps32/64`, the
+others from the hand-written law). The complex scalars keep `instTensorRingOpsCLBuffer`.
+
+What stays hand-written, and why:
+
+| methods | why |
+|---|---|
+| axpy, axpySelf, scal, mul | at parity (0.92–1.04x), but the hand-written kernels add in NumLean's generic order bit for bit and the generated ones fuse (`fma`): the switch changes the bits of every elementwise result that the tests pin against NumLean's generic loop; on floats only the rounding law is promised, so it is a decision for the owner, not a measurement |
+| gemv | at parity; for rows below 128 terms the hand-written kernel is NumLean's order bit for bit (pinned by `EndToEndMatrix`), the generated lanes are not |
+| ger | `Float32` 1.08–1.10x at 2048 (the per-entry kernel `gerS` divides by `J`) |
+| gemm | `Float32`: 1.3–1.7x of the fused kernel at 64–128 (the fill of the fresh output: `Kernel.runNew` does not carry the coverage proof), 1.08–1.27x from 1024 (27.9 against 29.8 TFLOP/s); `Float64`: parity from 512, 1.08–1.65x below |
+| everything complex | `Cx.tensorRingOps` is serial in the reductions and gathers in gemv, ger, gemm; NumLean's `Cx.tensorRingOpsLanes` is not yet the device structure |
+
+**No hand-written family is deleted**: every family serves the complex scalars too (`reduce.cl` included).
+
+## State (2026-11-21, second pass, archived; NumLean `b4fe5204`)
 
 **The generated tensor algebra exists on the device for the four scalars, tested and lawful; no hand-written
 family was removed**, because no operation is at parity with its hand-written kernel at every size
