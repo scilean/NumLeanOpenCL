@@ -68,7 +68,7 @@ structure DevPlan where
   outWidths : Array Nat
   /-- The conditions on the numbers of a launch under which every load and store is inside its buffer
   (`Kernel.boundsWhen` with lazy guards); `none`: the launch keeps its bounds tests. -/
-  conds : Option (List SBound.Cond)
+  conds : Option (List InBounds.Cond)
   /-- The kernel of the device text without bounds tests, when the text has two (`LaunchSig.deviceNameIn`). -/
   entryIn : Option String
   /-- For every output: the work item `0` of every group stores to it at the position of the group
