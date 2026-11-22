@@ -9,9 +9,8 @@ package NumLeanOpenCL where
   -- NumLean's generic code specialised here calls `fma` (`NumLean/Interfaces/README.md`)
   moreLeancArgs := #["-mfma", "-ffp-contract=off"]
 
--- A path dependency on a checkout of NumLean's branch `kernel-port` (a sibling directory of this one). The pin to a
--- commit of that branch (`require NumLean from git … @ "<rev>"`) returns when the branch is merged.
-require NumLean from "../NumLean-kp-stable"
+-- NumLean's `master` at c4273047.
+require NumLean from git "git@github.com:scilean/NumLean.git" @ "c427304797efd63a029b1798cdac975f32d7c7cf"
 
 def hexByte (b : UInt8) : String :=
   let h := Nat.toDigits 16 b.toNat
