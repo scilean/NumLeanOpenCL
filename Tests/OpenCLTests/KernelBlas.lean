@@ -1,11 +1,12 @@
 import OpenCLTests.KernelOpsUtil
+import OpenCLTests.KernelExamplesLib
 
 /-!
 # The vector and matrix kernels of the kernel library, on the device
 
 The device half of NumLean's `Tests/Kernel/Lib/BlasTheorems.lean`. The kernels are the per-element kernels of
-`NumLean/Kernel/Lib/Blas.lean`: `vecMat`, `outerK` (launched over the grid of its entries: two axes), `axpyK`,
-`addK`, `subK`, `negK`, `scalK`. At `Float32` and `Float64`, **bit for bit**:
+NumLean's `Tests/Kernel/Lib/Examples/Blas.lean` (copied to `KernelExamplesLib.lean`): `vecMat`, `outerK` (launched
+over the grid of its entries: two axes), `axpyK`, `addK`, `subK`, `negK`, `scalK`. At `Float32` and `Float64`, **bit for bit**:
 
 * one launch of each on device tensors against the interpreter on host tensors;
 * the instance: `vecMatT`, `outerT`, `axpyT`, `addT`, `subT`, `negT`, `scalT` (`ElemKernel.run`, from NumLean's
@@ -16,7 +17,7 @@ The source test ran `vecMatT`, `outerT` and `axpyT` on the device; the other fou
 -/
 
 open NumLean NumLean.KernelLang NumLean.Tensor
-open OpenCLTests.KernelUtil OpenCLTests.KernelOpsUtil
+open OpenCLTests.KernelUtil OpenCLTests.KernelOpsUtil OpenCLTests.KernelExamplesLib
 
 namespace OpenCLTests.KernelBlas
 

@@ -1,5 +1,17 @@
 # Generated kernels in place of the hand-written ones
 
+> **Names (NumLean `24e9661f`, kernel clean-up 2a to 2c).** The text below records the state when it was written
+> and keeps the names of then. The public operations of `NumLean.KernelLang.Ops` are now: `axpyD` → `axpy`,
+> `scalD` → `scal`, `mulD` → `mul`, `axpySelfD` → `axpySelf`, `sumD`/`dotD` → `sumByLanes`/`dotByLanes`,
+> `sumC`/`dotC` → `sumByChunks`/`dotByChunks`, `gemvNewD`/`gemvD` → `gemvNewByLanes`/`gemvByLanes`,
+> `gemvNewM`/`gemvM` → `gemvNewByChunks`/`gemvByChunks`, `gerDE`/`gerD`/`gerR` → `gerByEntry`/`gerByRows`/
+> `gerGathered`, `gemmNewD`/`gemmD` → `gemmNew`/`gemm`. The reference forms are `…Ref` (`axpyR` → `axpyRef`,
+> `sumR` → `sumRef`, `dotR` → `dotRef`, `gemvRows`/`gemvNewR`/`gemvR` → `gemvRowsRef`/`gemvNewRef`/`gemvRef`,
+> `gemmNewR`/`gemmR` → `gemmNewRef`/`gemmRef`, …). Deleted: the host chain of the product (`gemmReg`,
+> `gemmRegStd`, `gemmNewFast`, `gemmNewLoop`, `gemmPart`, `gemmLoopWorth`, the former `gemmNew`; the device
+> product is `gemmRegB`), the contiguous dot reductions (`dotLanes`, `dotPartials`, `dotT`, `sumT`, …) and
+> `gemmTile`; `tensorRingOpsOfKernelsW w` is `tensorRingOpsOfKernels w`.
+
 The hand-written OpenCL kernels of this library (`opencl/*.cl`, launched by `c/numleanopencl_*.c`) and the kernels
 of NumLean's kernel language (`NumLean/Kernel/Lib/`, `Ops/`, `Ring/`, `Complex/`) that compute the same
 operations through the driver `NumLeanOpenCL/Kernel/`.

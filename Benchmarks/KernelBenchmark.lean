@@ -9,19 +9,20 @@ import NumLeanOpenCL
 each computed twice on the same device data:
 
 * **hand-written**: NumLean's normal API on device tensors (`Axpy.axpy`, `inner`, `Tensor.sum`,
-  `Tensor.matVecMul`, `Tensor.matMul`), which runs the kernels of `opencl/ring.cl`, `reduce.cl`, `gemv.cl`,
-  `gemm.cl` through the instance `TensorRingOps (CLBuffer K) (CL K)` of this library;
+  `Tensor.matVecMul`, `Tensor.matMul`) with the hand-written structure `HandWritten.tensorRingOps` as the instance
+  (a local instance in `main`: the instance of the library is the generated `deviceRingOps32`/`64` since
+  2026-11-22), which runs the kernels of `opencl/ring.cl`, `reduce.cl`, `gemv.cl`, `gemm.cl`;
 * **generated**: the kernels of NumLean's kernel language (`NumLean/Kernel/Lib/`, `Ops/`) through the driver of
-  `NumLeanOpenCL/Kernel/` (the instance `KernelOps (CL K)`): `Ops.axpyR` (the store kernel `axpyN`, in place),
-  `Ops.dotR` and `Ops.sumR` (`dotLanesN8`, `sumLanesN8`: 256 lanes per group, then one group over the partial
-  sums), the rows of `A x` by `gemvLanesN8` (one group of 256 lanes per row) and the product by the
-  register-blocked `gemmRegStd`. The outputs that a launch stores into are made by `Tensor.replicate 0` (one
-  allocation and one fill launch), which is part of the time of the generated side.
+  `NumLeanOpenCL/Kernel/` (the instance `KernelOps (CL K)`): `Ops.axpy` (the store kernel `axpyN`, in place),
+  `Ops.dotByLanes` and `Ops.sumByLanes` (`dotLanesN8`, `sumLanesN8`: 256 lanes per group, then one group over the
+  partial sums; one launch below `2 ^ 14` entries), the rows of `A x` by `gemvLanesN8` (one group of 256 lanes per
+  row; the outputs it stores into are made by `Tensor.replicate 0`, one allocation and one fill launch, which is
+  part of the time of the generated side) and the product by `Ops.gemmNew` (one launch of the register-blocked
+  `gemmRegB` with the tile for the size, the plain row-major operands read as they are, `alpha = 1` in the
+  kernel, a fresh output that is not filled).
 
-The generated gemv and gemm are launched on row-major operands directly, without the gather of the operands that
-`Ops.gemvNewR` and `Ops.gemmNew` do first: that gather is `ElemKernel.run`, which today makes its output by
-`Tensor.ofFn fun _ => 0`, one device push per element on device tensors (the row `zeros by ofFn` shows its cost).
-See `ai/notes/generated_kernels_migration.md`.
+The generated gemv is launched on row-major operands directly, without the scaling by `alpha` of
+`Ops.gemvNewByLanes`. See `ai/notes/generated_kernels_migration.md`.
 
 **Method.** `IO.monoNanosNow` around a trial: `reps` calls enqueued one after the other (axpy is threaded on its
 output, so it runs in place; the others make a fresh result per call), then one blocking read of one element of
@@ -109,31 +110,30 @@ def peek (toFloat : K → Float) {n : Nat} (x : KCL^[n]) (i : Nat) : Float :=
 
 /-- `y := a x + y` by the generated store kernel, in place. -/
 def genAxpy {n : Nat} (a : KCL) (x y : KCL^[n]) : KCL^[n] :=
-  Ops.axpyR a x (Layout.id h(n)) y (Layout.id h(n)) (Layout.Lemmas.injective_id _)
+  Ops.axpy a x (Layout.id h(n)) y (Layout.id h(n)) (Layout.Lemmas.injective_id _)
 
 /-- The dot product by the generated lane kernels: the partial products of `reduceGroups n` groups, then their
-sum. -/
+sum (one launch for one group). -/
 def genDot {n : Nat} (x y : KCL^[n]) : KCL^[1] :=
-  Ops.dotR (reduceGroups n) x (Layout.id h(n)) y (Layout.id h(n)) (Tensor.replicate 0) (Tensor.replicate 0)
+  Ops.dotByLanes (reduceGroups n) x (Layout.id h(n)) y (Layout.id h(n))
 
 /-- The sum by the generated lane kernels. -/
 def genSum {n : Nat} (x : KCL^[n]) : KCL^[1] :=
-  Ops.sumR (reduceGroups n) x (Layout.id h(n)) (Tensor.replicate 0) (Tensor.replicate 0)
+  Ops.sumByLanes (reduceGroups n) x (Layout.id h(n))
 
-/-- The rows of `A x` for a row-major `m x m` matrix by the generated lane kernel: `Ops.gemvRows` without the
-gather of `x`. -/
+/-- The rows of `A x` for a row-major `m x m` matrix by the generated lane kernel `gemvLanesN8` (a group of 256 lanes
+per row), into a filled tensor of zeros: `Ops.gemvNewByLanes` without `alpha`, by the lane kernel of the rows. -/
 def genGemv {m : Nat} (A : KCL^[m * m]) (x : KCL^[m]) : KCL^[m] :=
   let amap : Layout (.prod h(m) h(m)) h(m * m) := (Layout.rowMajor h(m, m)).cast _ _
   (gemvLanesN8 (Layout.dims1 amap).length).run ((m : Int), Env.ints (Layout.ints1 amap) _)
     (AnyBuf.ofTensor A, (AnyBuf.ofTensor x, ())) [m] (Tensor.replicate 0)
     (Reduce.Lemmas.gemvN_independent 8 _ _ _ _ _ m m)
 
-/-- The product of two row-major `m x m` matrices by the generated register-blocked kernel: `Ops.gemmNewFast`
-without the gathers of the operands and without the scaling by `alpha`. -/
-def genGemm {m : Nat} (A B : KCL^[m * m]) : KCL^[m * m] :=
-  Ops.gemmRegStd.run ((m : Int), ((m : Int), ((m : Int), ()))) (AnyBuf.ofTensor A, (AnyBuf.ofTensor B, ()))
-    [(m + 128 - 1) / 128, (m + 128 - 1) / 128] (Tensor.replicate 0)
-    (Gemm.Lemmas.reg_independent 16 16 2 2 4 4 (by decide) (by decide) _ _ _ _ _ _ _ _)
+/-- The product of two row-major `m x m` matrices by the generated register-blocked kernel: `Ops.gemmNew` with a
+batch of one (`unitBatch`) and `alpha = one`; the operands are plain, so nothing is gathered. -/
+def genGemm {m : Nat} (one : KCL) (A B : KCL^[m * m]) : KCL^[m * m] :=
+  let l : Layout (.prod h(m) h(m)) h(m * m) := (Layout.rowMajor h(m, m)).cast _ _
+  (Ops.gemmNew one A l.unitBatch B l.unitBatch).reindex (by simp)
 
 end
 
@@ -148,6 +148,7 @@ def bench (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLTyp
   IO.println "| operation | hand-written wall µs | generated wall µs | ratio | hand-written device µs | generated device µs | ratio |"
   IO.println "|---|---|---|---|---|---|---|"
   let a : KCL := OpenCLType.toDevice (ofFloat 0.001)
+  let one : KCL := OpenCLType.toDevice (ofFloat 1)
   for n in (if quick then [4096] else [4096, 1000000, 10000000]) do
     let xH : K^[n] := Tensor.ofFn fun i => ofFloat (value i.val)
     let x : KCL^[n] := Tensor.ofHost xH
@@ -180,7 +181,7 @@ def bench (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLTyp
       let r ← IO.mkRef A
       timeIt quick (do r.set (← inside f A)) (do return peek K toFloat (← r.get) (m * m / 2 + m / 3))
     row s!"gemm {m}x{m}x{m}" (← run fun B => (Tensor.matMul A2 (B.reindex (J := Fin m × Fin m) (by simp))).reindex (by simp))
-      (← run fun B => genGemm K A B)
+      (← run fun B => genGemm K one A B)
   -- what `ElemKernel.run` and `zeros` of NumLean's kernel ring pay today for their initial output
   for n in (if quick then [1000] else [1000, 100000]) do
     let t ← timeIt true (do let _ ← inside (fun (_ : Unit) => (Tensor.ofFn fun _ => 0 : KCL^[n])) ()) (pure 0)
@@ -191,6 +192,9 @@ def main (args : List String) : IO UInt32 := do
   let quick := args.contains "--quick"
   OpenCL.enableProfiling
   IO.println s!"{← OpenCL.deviceInfo}"
+  -- the hand-written side: the hand-written structure, not the instance of the library (the generated kernels)
+  letI : TensorRingOps (CLBuffer Float32) CLFloat32 := HandWritten.tensorRingOps
+  letI : TensorRingOps (CLBuffer Float64) CLFloat64 := HandWritten.tensorRingOps
   bench Float32 "Float32" (fun x => x.toFloat32) (fun x => x.toFloat) quick (if quick then [256] else [256, 1024, 2048])
   if ((← OpenCL.deviceInfo).splitOn "fp64 (double precision): yes").length > 1 then
     bench Float64 "Float64" (fun x => x) (fun x => x) quick (if quick then [256] else [256, 1024])

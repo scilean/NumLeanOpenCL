@@ -12,7 +12,7 @@ NumLean's kernel language** launched by this library's driver (`Kernel/Run.lean`
 | scalar | instance | structure |
 |---|---|---|
 | `CL Float32` | `instTensorRingOpsCLFloat32` | `deviceRingOps32` (`tensorRingOpsOfKernels`) |
-| `CL Float64` | `instTensorRingOpsCLFloat64` | `deviceRingOps64` (`tensorRingOpsOfKernelsW true`) |
+| `CL Float64` | `instTensorRingOpsCLFloat64` | `deviceRingOps64` (`tensorRingOpsOfKernels true`) |
 | `CL Complex32` | `instTensorRingOpsCLComplex32` | `deviceCxLanes32` (`Cx.tensorRingOpsLanes`) |
 | `CL Complex64` | `instTensorRingOpsCLComplex64` | `deviceCxLanes64` (`Cx.tensorRingOpsLanes`) |
 

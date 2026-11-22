@@ -1,5 +1,17 @@
 # The tensor algebra on the device: generated kernels, hand-written kernels, cuBLAS (2026-11-22)
 
+> **Names (NumLean `24e9661f`, kernel clean-up 2a to 2c).** The text below records the state when it was written
+> and keeps the names of then. The public operations of `NumLean.KernelLang.Ops` are now: `axpyD` → `axpy`,
+> `scalD` → `scal`, `mulD` → `mul`, `axpySelfD` → `axpySelf`, `sumD`/`dotD` → `sumByLanes`/`dotByLanes`,
+> `sumC`/`dotC` → `sumByChunks`/`dotByChunks`, `gemvNewD`/`gemvD` → `gemvNewByLanes`/`gemvByLanes`,
+> `gemvNewM`/`gemvM` → `gemvNewByChunks`/`gemvByChunks`, `gerDE`/`gerD`/`gerR` → `gerByEntry`/`gerByRows`/
+> `gerGathered`, `gemmNewD`/`gemmD` → `gemmNew`/`gemm`. The reference forms are `…Ref` (`axpyR` → `axpyRef`,
+> `sumR` → `sumRef`, `dotR` → `dotRef`, `gemvRows`/`gemvNewR`/`gemvR` → `gemvRowsRef`/`gemvNewRef`/`gemvRef`,
+> `gemmNewR`/`gemmR` → `gemmNewRef`/`gemmRef`, …). Deleted: the host chain of the product (`gemmReg`,
+> `gemmRegStd`, `gemmNewFast`, `gemmNewLoop`, `gemmPart`, `gemmLoopWorth`, the former `gemmNew`; the device
+> product is `gemmRegB`), the contiguous dot reductions (`dotLanes`, `dotPartials`, `dotT`, `sumT`, …) and
+> `gemmTile`; `tensorRingOpsOfKernelsW w` is `tensorRingOpsOfKernels w`.
+
 Timings of axpy, scal, dot, sum, gemv, ger and gemm on device tensors of `CL Float32`, `CL Float64`,
 `CL Complex32` and `CL Complex64`, for
 

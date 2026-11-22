@@ -221,7 +221,7 @@ original is unchanged), `n > 0`; all have 0 syncs, 0 bytes down and 0 scalar tra
 | `RNorm.rnorm x` | 2 | 1 | `sqrt` of the pending dot, in place |
 | `(inner x y) • z + w` / `Axpy.axpy (inner x y) x y` | 3 / 2 | 1 / 1 | the scalar never reaches the host: a pending `real` parameter of a generated kernel is read on the device |
 | `(RNorm.rnorm x)⁻¹ • x` | 4 | 1 | normalization on the device |
-| `Tensor.matVecMul`, `vecMatMul`, `matMul` | 1 | 1 | one launch into a fresh output that it stores entirely (`Ops.gemvNewD`, `Ops.gemmNewD`: operands read through their layouts, nothing gathered or filled) |
+| `Tensor.matVecMul`, `vecMatMul`, `matMul` | 1 | 1 | one launch into a fresh output that it stores entirely (`Ops.gemvNewByLanes`, `Ops.gemmNew`: operands read through their layouts, nothing gathered or filled) |
 | `TensorRingOps.tensorGemm` with a batch | 2 | 1 | the fresh product of the whole batch (one launch of `gemmRegB`), then its update into `C` |
 | `x.map f`, `Tensor.zipWith f x y` (and `cmap`, `czipWith`) | 1 | 0 | one kernel printed from `f`'s `MapExpr` |
 | `x.mapMax f`, `x.mapSum f` (and `cmapMax`, `cmapSum`) | 2 | 2 | the partials and the pending result |

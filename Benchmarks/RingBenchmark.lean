@@ -17,7 +17,7 @@ import NumLeanOpenCL
 * `built` (only with `--sides built`, `Float32`, the vector rows): `gen` with `tensorAxpy` launched by the
   kernel object built once (`axpyN.built`), to measure what the kernel object built per launch costs.
 
-`--micro` prints the host time of the parts of one generated launch of `Ops.axpyR` (the normalised axes and the
+`--micro` prints the host time of the parts of one generated launch of `Ops.axpy` (the normalised axes and the
 parameters, the plan, the decisions, the source and the arguments).
 
 Every operation is the method of the class with row-major layouts, as NumLean's API calls it (`Axpy.axpy`,
@@ -206,7 +206,7 @@ def bench (S : Scalar K) (side : String) (T : TensorRingOps (CLBuffer K) KCL) (q
 
 end
 
-/-- `--gemm-tiles`: the product of row-major `m x m` matrices by one launch of each tile of `Ops.gemmNewD`
+/-- `--gemm-tiles`: the product of row-major `m x m` matrices by one launch of each tile of `Ops.gemmNew`
 (`Ops.gemmRunD`, the aligned loads when `m` is a multiple of `4`), to choose the tile by the size
 (`Ops.gemmTileD`; rows `RESULT <scalar> gemm<tile> <m> gen …`). -/
 def gemmTiles {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL] [CLScalar K (CL K)]
@@ -255,7 +255,7 @@ variable {q : Rank} {shape : Shape q}
 variable {R Rs : Type} [ROps R] {Rt : {r : Rank} → Shape r → Type} [SmallTensorOps R Rt] [HasDefaultFlatRepr R Rs]
   [ArrayType Rs R] [KernelOps R]
 
-/-- `Ops.axpyR` with the kernel object built once (`axpyN.built`): the same launch by definition. -/
+/-- `Ops.axpy` with the kernel object built once (`axpyN.built`): the same launch by definition. -/
 def axpyRW {n m : Nat} (a : R) (xs : R^[n]) (xmap : Layout shape h(n)) (ys : R^[m]) (ymap : Layout shape h(m))
     (hymap : ymap.Injective) : R^[m] :=
   (axpyN (axpyGrid xmap ymap).dims.length).runInPlaceWith (axpyN.built (axpyGrid xmap ymap).dims.length) rfl
@@ -273,7 +273,7 @@ def axpyRW {n m : Nat} (a : R) (xs : R^[n]) (xmap : Layout shape h(n)) (ys : R^[
 /-- A value the compiler cannot see through. -/
 @[noinline] def blackBox {α : Type} (a : α) : IO α := pure a
 
-/-- The host time of the parts of one launch of `Ops.axpyR` on device tensors (rank 1, `n = 1000`, `Float32`),
+/-- The host time of the parts of one launch of `Ops.axpy` on device tensors (rank 1, `n = 1000`, `Float32`),
 µs per repetition: the driver's own functions, called without the launch. -/
 unsafe def microImpl : IO Unit := do
   let n := 1000

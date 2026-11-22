@@ -12,12 +12,12 @@ theorem `halves_disjoint` is copied.
 For shapes of ranks 1 to 5 and the row-major, the column-major and (rank 1) strided layouts, at `Float32` and
 `Float64`:
 
-* **the instance**: `Ops.axpyR`, `scalR`, `mulR`, `axpySelfR`, `gerR`, `scatterR`, `scatterAddR`, `scatterOp`
-  (`axpy`, `mul`, `scal`) at the host scalar on host tensors and at the device scalar on device tensors,
+* **the instance**: `Ops.axpy`, `scal`, `mul`, `axpySelf`, `gerGathered`, `gerByEntry`, `scatterR`, `scatterAddR`,
+  `scatterOp` (`axpy`, `mul`, `scal`) at the host scalar on host tensors and at the device scalar on device tensors,
   **bit for bit**, on rounded data;
 * on data on which the arithmetic is exact (small integers), the device also against NumLean's `tensorAxpy`,
   `tensorScal`, `tensorMul`, `tensorAxpySelf`, `tensorGer` on the host, bit for bit (what the old tests compared);
-* **the launches**: the kernels of `axpyR`, `mulR`, `scatterOp`, `scatterR`, `scatterAddR` and `gerR` with the
+* **the launches**: the kernels of `axpy`, `mul`, `scatterOp`, `scatterR`, `scatterAddR` and `gerGathered` with the
   parameters and the normalised grid the operations give them, as one launch against the interpreter
   (`checkLaunch`, and `checkInPlace` for the updates: no allocation), each asserted to be generated code with
   32-bit integers;
@@ -85,7 +85,7 @@ def same3 (tag : String) {m : Nat} (host : Tensor K (Fin m)) (dev : Tensor KCL (
 
 variable (K)
 
-/-- The operations with one or two layouts of a shape into `N` entries: `axpyR`, `scalR`, `mulR`, `scatterR`,
+/-- The operations with one or two layouts of a shape into `N` entries: `axpy`, `scal`, `mul`, `scatterR`,
 `scatterAddR`, `scatterOp`. -/
 def testLayouts {q : Rank} {shape : Shape q} {N : Nat} (xmap ymap : Layout shape h(N)) (hy : ymap.Injective)
     (name : String) : IO Unit := do
@@ -99,17 +99,17 @@ def testLayouts {q : Rank} {shape : Shape q} {N : Nat} (xmap ymap : Layout shape
   let ad : KCL := OpenCLType.toDevice a
   let two : K := TestReal.ofFloat 2
   let twoD : KCL := OpenCLType.toDevice two
-  -- `axpyR`
-  same s!"axpyR {name}" (axpyR a xr xmap yr ymap hy) (axpyR ad (up xr) xmap (up yr) ymap hy)
-  same3 s!"axpyR {name}, exact data" (axpyR two xe xmap ye ymap hy) (axpyR twoD (up xe) xmap (up ye) ymap hy)
+  -- `axpy`
+  same s!"axpy {name}" (axpy a xr xmap yr ymap hy) (axpy ad (up xr) xmap (up yr) ymap hy)
+  same3 s!"axpy {name}, exact data" (axpy two xe xmap ye ymap hy) (axpy twoD (up xe) xmap (up ye) ymap hy)
     (TensorRingOps.tensorAxpy two xe xmap ye ymap hy)
-  -- `scalR`
-  same s!"scalR {name}" (scalR a yr ymap hy) (scalR ad (up yr) ymap hy)
-  same3 s!"scalR {name}, exact data" (scalR two ye ymap hy) (scalR twoD (up ye) ymap hy)
+  -- `scal`
+  same s!"scal {name}" (scal a yr ymap hy) (scal ad (up yr) ymap hy)
+  same3 s!"scal {name}, exact data" (scal two ye ymap hy) (scal twoD (up ye) ymap hy)
     (TensorRingOps.tensorScal two ye ymap hy)
-  -- `mulR`
-  same s!"mulR {name}" (mulR xr xmap yr ymap hy) (mulR (up xr) xmap (up yr) ymap hy)
-  same3 s!"mulR {name}, exact data" (mulR xe xmap ye ymap hy) (mulR (up xe) xmap (up ye) ymap hy)
+  -- `mul`
+  same s!"mul {name}" (mul xr xmap yr ymap hy) (mul (up xr) xmap (up yr) ymap hy)
+  same3 s!"mul {name}, exact data" (mul xe xmap ye ymap hy) (mul (up xe) xmap (up ye) ymap hy)
     (TensorRingOps.tensorMul xe xmap ye ymap hy)
   -- a row-major tensor into the destination layout: `scatterR`, `scatterAddR`, `scatterOpt`, `scatterOp`
   same s!"scatterR {name}" (scatterR pr yr ymap hy) (scatterR (up pr) (up yr) ymap hy)
@@ -118,7 +118,7 @@ def testLayouts {q : Rank} {shape : Shape q} {N : Nat} (xmap ymap : Layout shape
   same s!"scatterOpt some {name}" (scatterOpt (some a) pr yr ymap hy) (scatterOpt (some ad) (up pr) (up yr) ymap hy)
   for op in [Update.Op.axpy, .mul, .scal] do
     same s!"scatterOp {repr op} {name}" (scatterOp op a pr yr ymap hy) (scatterOp op ad (up pr) (up yr) ymap hy)
-  IO.println s!"Kernel: {name} {TestReal.name K}: axpyR, scalR, mulR, scatterR, scatterAddR, scatterOpt, scatterOp \
+  IO.println s!"Kernel: {name} {TestReal.name K}: axpy, scal, mul, scatterR, scatterAddR, scatterOpt, scatterOp \
     (axpy, mul, scal) through the instance: device = host, bit for bit; on exact data = NumLean's tensorAxpy, \
     tensorScal, tensorMul"
   -- the kernels of these operations as one launch, with the parameters and the grid the operations give them
@@ -157,7 +157,7 @@ def testStrided (len n : Nat) (xo xs yo ys : Nat) (hx : xo + len * xs ≤ n ∧ 
   testLayouts K (FinHTupleMap.strided1D (len := len) (n := n) xo xs hx) (FinHTupleMap.strided1D yo ys hy)
     (FinHTupleMap.Lemmas.injective_strided1D yo ys hy) s!"h({len}) strided {xo}+{xs}i/{yo}+{ys}i in {n}"
 
-/-- `axpySelfR`: the second half of a tensor gets `a` times the first half, through two contiguous layouts of one
+/-- `axpySelf`: the second half of a tensor gets `a` times the first half, through two contiguous layouts of one
 buffer. -/
 def testSelf (len : Nat) : IO Unit := do
   let n := 2 * len
@@ -168,14 +168,16 @@ def testSelf (len : Nat) : IO Unit := do
   let de : Tensor K (Fin n) := exact K n 7 3 13 6
   let a : K := TestReal.ofFloat 0.7310
   let m2 : K := TestReal.ofFloat (-2)
-  same s!"axpySelfR ({len})" (axpySelfR a dr src dst hd) (axpySelfR (OpenCLType.toDevice a : KCL) (up dr) src dst hd)
-  same3 s!"axpySelfR ({len}), exact data" (axpySelfR m2 de src dst hd)
-    (axpySelfR (OpenCLType.toDevice m2 : KCL) (up de) src dst hd)
+  have hdisj := halves_disjoint len
+  same s!"axpySelf ({len})" (axpySelf a dr src dst hd hdisj)
+    (axpySelf (OpenCLType.toDevice a : KCL) (up dr) src dst hd hdisj)
+  same3 s!"axpySelf ({len}), exact data" (axpySelf m2 de src dst hd hdisj)
+    (axpySelf (OpenCLType.toDevice m2 : KCL) (up de) src dst hd hdisj)
     (TensorRingOps.tensorAxpySelf m2 de src dst hd (halves_disjoint len))
-  IO.println s!"Kernel: axpySelfR ({len}) {TestReal.name K} through the instance (a gather and an update in place): \
-    device = host, bit for bit; on exact data = NumLean's tensorAxpySelf"
+  IO.println s!"Kernel: axpySelf ({len}) {TestReal.name K} through the instance (one update in place, nothing \
+    gathered): device = host, bit for bit; on exact data = NumLean's tensorAxpySelf"
 
-/-- `gerR` for two shapes, with the row-major and the column-major layouts. -/
+/-- `gerGathered` and `gerByEntry` for two shapes, with the row-major and the column-major layouts. -/
 def testGer {rr rc : Rank} (rows : Shape rr) (cols : Shape rc) (name : String) : IO Unit := do
   let xn := rows.numel
   let yn := cols.numel
@@ -190,13 +192,19 @@ def testGer {rr rc : Rank} (rows : Shape rr) (cols : Shape rc) (name : String) :
   let two : K := TestReal.ofFloat 2
   let one (xmap : Layout rows h(xn)) (ymap : Layout cols h(yn)) (amap : Layout (rows.prod cols) h(an))
       (ha : amap.Injective) (lname : String) : IO Unit := do
-    same s!"gerR {name}, {lname}" (gerR alpha xr xmap yr ymap Ar amap ha)
-      (gerR (OpenCLType.toDevice alpha : KCL) (up xr) xmap (up yr) ymap (up Ar) amap ha)
-    same3 s!"gerR {name}, {lname}, exact data" (gerR two xe xmap ye ymap Ae amap ha)
-      (gerR (OpenCLType.toDevice two : KCL) (up xe) xmap (up ye) ymap (up Ae) amap ha)
+    same s!"gerGathered {name}, {lname}" (gerGathered alpha xr xmap yr ymap Ar amap ha)
+      (gerGathered (OpenCLType.toDevice alpha : KCL) (up xr) xmap (up yr) ymap (up Ar) amap ha)
+    same3 s!"gerGathered {name}, {lname}, exact data" (gerGathered two xe xmap ye ymap Ae amap ha)
+      (gerGathered (OpenCLType.toDevice two : KCL) (up xe) xmap (up ye) ymap (up Ae) amap ha)
       (TensorRingOps.tensorGer two xe xmap ye ymap Ae amap ha)
-    IO.println s!"Kernel: gerR {name}, {lname} {TestReal.name K} through the instance (two gathers and an update in \
-      place): device = host, bit for bit; on exact data = NumLean's tensorGer"
+    -- `gerByEntry`: a work item per entry of a matrix (`gerGathered` otherwise)
+    same s!"gerByEntry {name}, {lname}" (gerByEntry alpha xr xmap yr ymap Ar amap ha)
+      (gerByEntry (OpenCLType.toDevice alpha : KCL) (up xr) xmap (up yr) ymap (up Ar) amap ha)
+    same3 s!"gerByEntry {name}, {lname}, exact data" (gerByEntry two xe xmap ye ymap Ae amap ha)
+      (gerByEntry (OpenCLType.toDevice two : KCL) (up xe) xmap (up ye) ymap (up Ae) amap ha)
+      (TensorRingOps.tensorGer two xe xmap ye ymap Ae amap ha)
+    IO.println s!"Kernel: gerGathered {name}, {lname} {TestReal.name K} through the instance (two gathers and an update in \
+      place) and gerByEntry: device = host, bit for bit; on exact data = NumLean's tensorGer"
     -- the kernel of the update as one launch, on the gathered vectors
     let r := (Layout.grid1 amap).dims.length
     checkLaunch s!"gerK {r} {name}, {lname}" (gerK r).toKernel (alpha, Env.ints (gerInts amap) _)
@@ -238,8 +246,8 @@ def counts (strict : Bool) : IO Unit := do
     IO.println s!"Kernel: {tag} {TestReal.name K} on an exclusive destination: {c.kernelLaunches} launch, \
       {c.allocations} allocations, {c.bytesUp} bytes up, {c.hostSyncs} syncs"
   if !strict then
-    one "axpyR h(5, 3, 4) row/col" true (fun y => axpyR a xr row y col hcol) (fun y => axpyR ad xd row y col hcol)
-    one "mulR h(5, 3, 4) row/col" true (fun y => mulR xr row y col hcol) (fun y => mulR xd row y col hcol)
+    one "axpy h(5, 3, 4) row/col" true (fun y => axpy a xr row y col hcol) (fun y => axpy ad xd row y col hcol)
+    one "mul h(5, 3, 4) row/col" true (fun y => mul xr row y col hcol) (fun y => mul xd row y col hcol)
     one "scatterAddR h(5, 3, 4) col" true (fun y => scatterAddR a xr y col hcol) (fun y => scatterAddR ad xd y col hcol)
     one "scatterOp axpy h(5, 3, 4) col" true (fun y => scatterOp .axpy a xr y col hcol)
       (fun y => scatterOp .axpy ad xd y col hcol)

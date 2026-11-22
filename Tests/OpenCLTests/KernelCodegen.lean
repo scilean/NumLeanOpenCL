@@ -1,11 +1,13 @@
 import OpenCLTests.KernelUtil
+import OpenCLTests.KernelExamplesLib
 
 /-!
 # The generated OpenCL of every construct, on the device against the interpreter
 
 The device half of NumLean's `Tests/Kernel/Codegen/HostCheck.lean`: the same launches (the kernels of NumLean's
-`Tests/Kernel/Codegen/Kernels.lean`, copied here because NumLean's tests cannot be imported, and kernels of
-`NumLean/Kernel/Lib/`), each run by the driver on the device and by the interpreter on the host, **bit for bit**,
+`Tests/Kernel/Codegen/Kernels.lean`, copied here because NumLean's tests cannot be imported, the kernels `axpyK`,
+`axpyS`, `gemmReg`, `outerK` of NumLean's `Tests/Kernel/Lib/Examples/`, copied to `KernelExamplesLib.lean`, and
+kernels of `NumLean/Kernel/Lib/`), each run by the driver on the device and by the interpreter on the host, **bit for bit**,
 at `Float32` and `Float64`:
 
 * per-element kernels inside their buffers and with work items, loads and stores beyond them;
@@ -23,7 +25,7 @@ host's (`zooReal`).
 -/
 
 open NumLean NumLean.KernelLang NumLean.Tensor
-open OpenCLTests.KernelUtil
+open OpenCLTests.KernelUtil OpenCLTests.KernelExamplesLib
 
 namespace OpenCLTests.KernelCodegen
 

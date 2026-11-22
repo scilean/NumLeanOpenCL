@@ -5,8 +5,10 @@ import OpenCLTests.KernelUtil
 
 The device half of NumLean's `Tests/Kernel/Scatter/Relations.lean`, `RelationTheorems.lean` (`runPair`),
 `TableTheorems.lean` (`runTablePair`) and `GridTheorems.lean` (`runGridPair`). The kernels and the references in
-plain Lean are copied from there (NumLean's tests cannot be imported); the relations themselves (`Rel.shiftPt`,
-`Table.transpose`, `Table.check`, the buffers of a table) are the library's (`NumLean/Kernel/Scatter/Relation.lean`).
+plain Lean are copied from there (NumLean's tests cannot be imported), with the specification side of the grid
+shift on two axes (`shiftPt`, which NumLean moved from the library into that test); the relations themselves
+(`Rel.shiftFlat`, `Table.transpose`, `Table.check`, the buffers of a table) are the library's
+(`NumLean/Kernel/Scatter/Relation.lean`).
 
 Every kernel is per-element; an adjoint is a gather over the backward enumeration of the relation its primal reads
 through. At `Float32` and at `Float64`:
@@ -23,7 +25,7 @@ through. At `Float32` and at `Float64`:
   host;
 * **the pairs** `shiftMul`/`shiftMulAdj`, `gridMul`/`gridMulAdj` (6 offsets) and `tableMul`/`tableMulAdj`
   (`back : rel[s]` with `s` a Lean variable, a seventh of the table nothing): the device against the host and
-  against the specification side (`Rel.shiftPt`, loops over the table), bit for bit.
+  against the specification side (`shiftPt`, loops over the table), bit for bit.
 
 At `Float64` also what the old test compared on the device results: the mirrors in plain Lean bit for bit, the
 textbook and scatter-add loops within rounding, and the transpose identities `⟨J v, w⟩ = ⟨v, Jᵀ w⟩`.
@@ -33,6 +35,16 @@ open NumLean NumLean.KernelLang NumLean.Tensor
 open OpenCLTests.KernelUtil
 
 namespace OpenCLTests.KernelRelations
+
+/-! ### The grid shift with two axes on points (copied from NumLean's `Tests/Kernel/Scatter/Relations.lean`) -/
+
+/-- One axis: the index `i + off` of an axis with `m` points, or nothing outside. -/
+def shift1 (m : Nat) (off : Int) (i : Nat) : Option (Fin m) :=
+  if h : 0 ≤ (i : Int) + off ∧ (i : Int) + off < m then some ⟨((i : Int) + off).toNat, by omega⟩ else none
+
+/-- Two axes: the point `(iy + dy, ix + dx)` of the grid `my x mx`, or nothing outside. -/
+def shiftPt (my mx : Nat) (dy dx : Int) (iy ix : Nat) : Option (Fin my × Fin mx) :=
+  (shift1 my dy iy).bind fun jy => (shift1 mx dx ix).map fun jx => (jy, jx)
 
 /-! ### The grid kernels -/
 
@@ -575,7 +587,7 @@ def meshTest (nx ny : Nat) : IO (MeshOut K) := do
 def offsets : List (Int × Int) := [(0, 0), (1, -2), (-3, 4), (0, 5), (-12, 1), (2, 2)]
 
 /-- **A pair on a grid**: `fwd` over the nodes `ny x nx` reads sources `my x mx`, `adj` is its adjoint; the
-device against the host and against the specification side (`Rel.shiftPt`), bit for bit. Where the shifted
+device against the host and against the specification side (`shiftPt`), bit for bit. Where the shifted
 point is outside the grid of the sources, `shiftMul` multiplies by the zero it loads (`timesZero`: the result has
 the sign of `-0` for a negative weight) and `gridMul` adds nothing. -/
 def pairTest (name : String) (timesZero : Bool)
@@ -604,7 +616,7 @@ def pairTest (name : String) (timesZero : Bool)
     let yD : Tensor KCL (Fin ny × Fin nx) := fwd dy dx aD uD
     let y : Array K := downI yD
     let yS : Tensor K (Fin ny × Fin nx) := Tensor.ofFn fun i =>
-      match Rel.shiftPt my mx dy dx i.1.val i.2.val with
+      match shiftPt my mx dy dx i.1.val i.2.val with
       | some j => a[i] * u[j]
       | none => if timesZero then a[i] * 0 else 0
     sameA s!"{name} ({dy}, {dx}): host and device" yH.data.toArray y
@@ -613,14 +625,14 @@ def pairTest (name : String) (timesZero : Bool)
     let bD : Tensor KCL (Fin my × Fin mx) := adj my mx dy dx aD wD
     let b : Array K := downI bD
     let bS : Tensor K (Fin my × Fin mx) := Tensor.ofFn fun j =>
-      match Rel.shiftPt ny nx (-dy) (-dx) j.1.val j.2.val with
+      match shiftPt ny nx (-dy) (-dx) j.1.val j.2.val with
       | some i => a[i] * w[i]
       | none => 0
     sameA s!"{name}Adj ({dy}, {dx}): host and device" bH.data.toArray b
     sameA s!"{name}Adj ({dy}, {dx}): the device and the specification" bS.data.toArray b
     res := res.push (y, b)
   IO.println s!"Kernel: {name} / {name}Adj {TestReal.name K} ({ny}x{nx} from {my}x{mx}, {offsets.length} offsets) \
-    through the instance: device = host = the specification side (Rel.shiftPt), bit for bit"
+    through the instance: device = host = the specification side (shiftPt), bit for bit"
   return { u := u.data.toArray, w := w.data.toArray, res }
 
 /-- **The pair of a table**: `m` rows of `s` slots into `n` sources, a seventh of its entries nothing, its

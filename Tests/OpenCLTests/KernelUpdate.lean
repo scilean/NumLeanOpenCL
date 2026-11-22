@@ -1,4 +1,5 @@
 import OpenCLTests.KernelUtil
+import OpenCLTests.KernelExamplesLib
 
 /-!
 # Updates in place through strided layouts, on the device
@@ -7,7 +8,9 @@ The device half of NumLean's `Tests/Kernel/Lib/Update.lean` and `Tests/Kernel/Li
 functions `axpyT`, …, `gerT`, `axpyL` and the proofs they need are copied from there, because NumLean's tests
 cannot be imported).
 
-* The store kernels `axpyS`, `scalS`, `mulS`, `axpySelfS`, `gemvS`, `gerS` (`NumLean/Kernel/Lib/Update.lean`) as
+* The store kernels `axpyS`, `scalS`, `mulS`, `axpySelfS`, `gemvS`, `gerS` (`scalS`, `gerS`:
+  `NumLean/Kernel/Lib/Update.lean`; the others: NumLean's `Tests/Kernel/Lib/Examples/Update.lean`, copied to
+  `KernelExamplesLib.lean`) as
   one launch of their `StoreKernel.toKernel`: into a buffer of its own (`checkLaunch`) and into their first input
   (`checkInPlace`: no allocation), also with destinations and loads outside the buffers, against the interpreter
   on host tensors, **bit for bit**, at `Float32` and `Float64`. Each must run as generated code with 32-bit
@@ -23,7 +26,7 @@ cannot be imported).
 -/
 
 open NumLean NumLean.KernelLang NumLean.Tensor
-open OpenCLTests.KernelUtil
+open OpenCLTests.KernelUtil OpenCLTests.KernelExamplesLib
 
 namespace OpenCLTests.KernelUpdate
 

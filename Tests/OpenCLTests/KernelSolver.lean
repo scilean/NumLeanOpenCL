@@ -9,8 +9,8 @@ gradients in which every operation is a kernel:
 
 * the matrix-free operator `u ↦ -Δu` is the Laplacian kernel (per-element, a stencil);
 * the updates `u += α p`, `r -= α Ap`, `p = r + β p` are the `axpy` kernel;
-* the inner products are the dot product of the library (`dotT`, `Lib/ReduceRun.lean`: the lane dot products of
-  a work-group program, then their sum; a fixed tree). The source test used a program of group kernels
+* the inner products are the dot product of the library (`Ops.dotByLanes 1`, `Ops/Reduce.lean`: the lane dot
+  products of one work-group program and its halving tree; a fixed tree). The source test used a program of group kernels
   (`Groups.dotProgram`), which NumLean did not port.
 
 `cg` is written once for every scalar `R` with `[KernelOps R]`. On host tensors it is interpreted; on device
@@ -42,9 +42,10 @@ section
 variable {R Rs : Type} [ROps R] {Rt : {r : Rank} → Shape r → Type} [SmallTensorOps R Rt] [HasDefaultFlatRepr R Rs]
   [ArrayType Rs R] [KernelOps R]
 
-/-- The inner product of two tensors: two launches of work-group kernels (`dotT`), as a scalar. -/
+/-- The inner product of two tensors: one launch of a work-group kernel (`Ops.dotByLanes` with one group, through
+the row-major layout), as a scalar. -/
 def inner' {n : Nat} (x y : R^[n]) : R :=
-  (dotT 1 x y (Tensor.replicate 0) (Tensor.replicate 0))[(0 : Fin 1)]
+  (Ops.dotByLanes 1 x (Layout.rowMajor h(n)) y (Layout.rowMajor h(n)))[(0 : Fin 1)]
 
 /-- `-Δu` on a grid of width `w` with spacing `1` and zero values outside. -/
 def applyA {n : Nat} (w : Nat) (u : R^[n]) : R^[n] :=

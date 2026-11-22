@@ -1,12 +1,13 @@
 import OpenCLTests.KernelOpsUtil
+import OpenCLTests.KernelExamplesLib
 
 /-!
 # The matrix-vector products of the kernel library, on the device
 
 The device half of NumLean's `Tests/Kernel/Ops/GemvRank.lean` and `Tests/Kernel/Lib/GemvTheorems.lean`. The
-kernels are library kernels (`NumLean/Kernel/Lib/Gemv.lean`: `gemv`; `Lib/ReduceN.lean`: `gemvLanesN8`,
-`dotLanesN8`; `Ops/Gemv.lean`: `gemvRows`, `gemvNewR`, `gemvR`, `dotR`). At `Float32` and `Float64`, **bit for
-bit**:
+kernels are `gemv` (NumLean's `Tests/Kernel/Lib/Examples/Gemv.lean`, copied to `KernelExamplesLib.lean`) and
+library kernels (`Lib/ReduceN.lean`: `gemvLanesN8`, `dotLanesN8`; `Ops/Gemv.lean`: `gemvByLanes`;
+`Ops/Reduce.lean`: `dotByLanes`). At `Float32` and `Float64`, **bit for bit**:
 
 * one launch of `gemv` (a per-element kernel: a row per work item, the terms added without fusing) and of
   `gemvLanesN8 r` (a work-group per row: 256 lanes of fused terms and a halving tree) on device tensors against
@@ -14,13 +15,14 @@ bit**:
 * the instance: `gemvT` (`ElemKernel.run`, from NumLean's `Tests/Kernel/Lib/GemvTheorems.lean`) on device tensors
   against host tensors and against the fold over `k` in plain Lean (`acc + A[i, k] * x[k]`, two roundings per
   term); 1 launch, 0 syncs;
-* the instance: `gemvR` for two groups of axes (ranks 1 and 2) through row-major and column-major layouts of `A`,
-  `x` and `y`, with and without `beta`, and `dotR` of two tensors over `rows x cols`: the device against the
-  host, and with small integers (the arithmetic is exact) both against NumLean's `tensorGemv` and `tensorDot`.
+* the instance: `gemvByLanes` (the operation of the device: one launch of `gemvLanesAN8` into a fresh output, one
+  into `y`) for two groups of axes (ranks 1 and 2) through row-major and column-major layouts of `A`, `x` and `y`,
+  with and without `beta`, and `dotByLanes` of two tensors over `rows x cols`: the device against the host, and
+  with small integers (the arithmetic is exact) both against NumLean's `tensorGemv` and `tensorDot`.
 -/
 
 open NumLean NumLean.KernelLang NumLean.KernelLang.Ops NumLean.Tensor
-open OpenCLTests.KernelUtil OpenCLTests.KernelOpsUtil
+open OpenCLTests.KernelUtil OpenCLTests.KernelOpsUtil OpenCLTests.KernelExamplesLib
 
 namespace OpenCLTests.KernelGemv
 
@@ -71,7 +73,7 @@ def gemvTest (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCL
   IO.println s!"Kernel: {tag}: gemvT through the instance: device = host = the fold over k in plain Lean, bit for \
     bit; 1 launch, 0 syncs"
 
-/-- `gemvLanesN8` (one launch), `gemvR` and `dotR` (the instance) for two shapes with row- and column-major
+/-- `gemvLanesN8` (one launch), `gemvByLanes` and `dotByLanes` (the instance) for two shapes with row- and column-major
 layouts. -/
 def testShapes (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLType K KCL] [CLScalar K (CL K)]
     [CLReal K] [ROps K] [ROps KCL] {Kt KCLt : {r : Rank} → Shape r → Type} [SmallTensorOps K Kt]
@@ -100,21 +102,22 @@ def testShapes (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [Open
     let alphaD : KCL := OpenCLType.toDevice alpha
     let betaD : Option KCL := beta.map OpenCLType.toDevice
     for (A, x, y, exact) in [(Ar, xr, yr, false), (Ae, xe, ye, true)] do
-      let host := (gemvR alpha beta A amap x xmap y ymap hy (zeros K yn)).data.toArray
+      let host := (gemvByLanes alpha beta A amap x xmap y ymap hy).data.toArray
       let Ad : Tensor KCL (Fin an) ← up A
       let xd : Tensor KCL (Fin xn) ← up x
-      let (devT, c) ← counted2 (fun (y : Tensor KCL (Fin yn)) (z : Tensor KCL (Fin yn)) =>
-        gemvR alphaD betaD Ad amap xd xmap y ymap hy z) (← up y) (← zd yn)
-      check (c.kernelLaunches == 4 && c.hostSyncs == 0)
-        s!"{tag}, {lname}: gemvR: {c.kernelLaunches} launches, {c.hostSyncs} syncs, expected 4 (the gather of x, \
-          the rows, the scaling, the scatter) and 0"
+      let (devT, c) ← counted (fun (y : Tensor KCL (Fin yn)) =>
+        gemvByLanes alphaD betaD Ad amap xd xmap y ymap hy) (← up y)
+      check (c.kernelLaunches == 2 && c.hostSyncs == 0)
+        s!"{tag}, {lname}: gemvByLanes: {c.kernelLaunches} launches, {c.hostSyncs} syncs, expected 2 (the rows into \
+          a fresh output, the scatter) and 0"
       let dev := down devT
       check (mism host dev == 0)
-        s!"{tag}, {lname}: gemvR: device differs from host: {mism host dev} of {yn} ({firstDiff host dev})"
+        s!"{tag}, {lname}: gemvByLanes: device differs from host: {mism host dev} of {yn} ({firstDiff host dev})"
       if exact then
         let nl : Tensor K (Fin yn) := TensorRingOps.tensorGemv false alpha beta A amap x xmap y ymap hy
         check (mism nl.data.toArray dev == 0)
-          s!"{tag}, {lname}: gemvR on the device differs from NumLean's tensorGemv ({firstDiff nl.data.toArray dev})"
+          s!"{tag}, {lname}: gemvByLanes on the device differs from NumLean's tensorGemv \
+            ({firstDiff nl.data.toArray dev})"
   one (Layout.rowMajor _) (Layout.rowMajor _) (Layout.rowMajor _) (FinHTupleMap.Lemmas.injective_rowMajorMap _) none
     "row-major, no beta"
   one (Layout.colMajor _) (Layout.colMajor _) (Layout.colMajor _) (FinHTupleMap.Lemmas.bijective_colMajorMap _).1
@@ -126,19 +129,21 @@ def testShapes (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [Open
     let amap : Layout (rows.prod cols) h(an) := Layout.colMajor _
     let bmap : Layout (rows.prod cols) h(an) := Layout.rowMajor _
     for (A, B, exact) in [(Ar, Br, false), (Ae, Be, true)] do
-      let host := (dotR G A amap B bmap (zeros K G) (zeros K 1)).data.toArray
+      let host := (dotByLanes G A amap B bmap).data.toArray
       let Ad : Tensor KCL (Fin an) ← up A
       let Bd : Tensor KCL (Fin an) ← up B
-      let (devT, c) ← counted2 (fun (z : Tensor KCL (Fin G)) (z1 : Tensor KCL (Fin 1)) => dotR G Ad amap Bd bmap z z1)
-        (← zd G) (← zd 1)
-      checkCounts false s!"{tag}, dotR, G={G}" c 2
+      let (devT, c) ← counted2 (fun (a : Tensor KCL (Fin an)) (b : Tensor KCL (Fin an)) => dotByLanes G a amap b bmap)
+        Ad Bd
+      -- one launch for one group; else the partial products and their sum
+      checkCounts false s!"{tag}, dotByLanes, G={G}" c (if G = 1 then 1 else 2)
       let dev := down devT
-      check (mism host dev == 0) s!"{tag}, dotR, G={G}: device differs from host ({firstDiff host dev})"
+      check (mism host dev == 0) s!"{tag}, dotByLanes, G={G}: device differs from host ({firstDiff host dev})"
       if exact then
         let nl : K := TensorRingOps.tensorDot A amap B bmap
-        check (mism #[nl] dev == 0) s!"{tag}, dotR, G={G}: device differs from NumLean's tensorDot ({firstDiff #[nl] dev})"
-  IO.println s!"Kernel: {tag}: gemvR (row- and column-major layouts, with and without beta; 4 launches, 0 syncs) and \
-    dotR (2 launches, 0 syncs) through the instance: device = host bit for bit, = NumLean's tensorGemv and \
+        check (mism #[nl] dev == 0)
+          s!"{tag}, dotByLanes, G={G}: device differs from NumLean's tensorDot ({firstDiff #[nl] dev})"
+  IO.println s!"Kernel: {tag}: gemvByLanes (row- and column-major layouts, with and without beta; 2 launches, 0 \
+    syncs) and dotByLanes (1 launch for one group, 2 for three; 0 syncs) through the instance: device = host bit for bit, = NumLean's tensorGemv and \
     tensorDot on exact data"
 
 /-- **The checks**, at one precision. -/

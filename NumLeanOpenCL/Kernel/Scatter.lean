@@ -3,7 +3,7 @@ module
 public import NumLeanOpenCL.Kernel.Complex
 public import NumLeanOpenCL.Data.Ring.Scatter
 public import NumLean.Kernel.Ops.ScatterAddLemmas
-public import NumLean.Kernel.Host.ComplexScatterAddLemmas
+public import NumLean.Kernel.Host.Complex.ScatterAddLemmas
 
 /-!
 # The ordered scatter-add of the device scalars: NumLean's kernel language

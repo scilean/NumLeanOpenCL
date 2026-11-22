@@ -155,7 +155,7 @@ def colW (A x : Array Float32) (m n : Nat) : Array Float :=
 /-! ### `matVecMul`, `vecMatMul`, `matMul` -/
 
 /-- NumLean's `matVecMul`/`vecMatMul`/`matMul` write a fresh output (`tensorGemvNew`/`tensorGemmNew`): one launch
-into a fresh output that it stores entirely (`Ops.gemvNewD`, `Ops.gemmNewD`; the operands read through their
+into a fresh output that it stores entirely (`Ops.gemvNewByLanes`, `Ops.gemmNew`; the operands read through their
 layouts, nothing gathered, nothing filled). Re-pinned 2026-11-22 (the instance is NumLean's kernel language; the
 hand-written kernels split wide GEMVs and long GEMMs, `OpenCLTests.RingGemv.gemvSplitExtra`). -/
 def gemvCounters (m : Nat) : OpenCL.Counters :=

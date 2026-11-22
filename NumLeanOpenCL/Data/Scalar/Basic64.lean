@@ -3,7 +3,7 @@ module
 public import NumLeanOpenCL.Data.Scalar.Basic
 public import NumLean.Scalar.Float64
 public import NumLean.Scalar.Complex64
-public import NumLean.Interface.Host.ComplexTensorAlgebra
+public import NumLean.Interface.Host.Float
 public import NumLean.Interface.Host.Internal.Complex64.RealAction
 
 /-!

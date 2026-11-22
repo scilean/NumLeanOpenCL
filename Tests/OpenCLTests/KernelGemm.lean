@@ -1,35 +1,38 @@
 import OpenCLTests.KernelOpsUtil
+import OpenCLTests.KernelExamplesLib
 
 /-!
 # The matrix products of the kernel library, on the device
 
 The device half of NumLean's `Tests/Kernel/Ops/GemmRank.lean` and `Tests/Kernel/Lib/GemmTheorems.lean`. The
-kernels are library kernels (`NumLean/Kernel/Lib/Gemm.lean`: `gemmTiled`, `gemmReg`; `Lib/GemmBatch.lean`:
-`gemmBatch`; `Ops/Gemm.lean`: `gemmRegStd`, `gemmNewR`, `gemmNewFast`, `gemmNewLoop`, `gemmNew`, `gemmR`). At
-`Float32` and `Float64`, **bit for bit**:
+kernels are library kernels (`NumLean/Kernel/Lib/Gemm.lean`: `gemmTiled`; `Lib/GemmRegB.lean`: `gemmRegB`;
+`Lib/GemmBatch.lean`: `gemmBatch`; `Ops/Gemm.lean`: `gemmNew`, `gemm`; `Ops/Internal/Gemm.lean`: the reference
+form `gemmNewRef`) and the register-blocked product of one matrix `gemmReg` (NumLean's
+`Tests/Kernel/Lib/Examples/Gemm.lean`, copied to `KernelExamplesLib.lean`; `gemmRegStd` is its shape of blocks of
+`128 x 128`). At `Float32` and `Float64`, **bit for bit**:
 
 * one launch of `gemmTiled`, `gemmReg` (several shapes of the work-group and vector widths), `gemmRegStd` and
   `gemmBatch` on device tensors against the interpreter on host tensors: tile-aligned and not, `K` odd (scalar
   loads) and a multiple of the vector width (vector loads), a full and a partial last slice of `k`, batches;
-* the instance: `gemmTiledT`, `gemmRegT` (`Kernel.run` with the proof of independence, from NumLean's
-  `Tests/Kernel/Lib/GemmTheorems.lean`) on device tensors against the value the theorems state, `Gemm.entry` (the
-  fused fold over `k`) evaluated in plain Lean, and for small sizes against the same functions on host tensors;
-  1 launch, 0 syncs;
-* the instance: `gemmNewR` for the four groups of axes (ranks 1 and 2), with the row-major and the column-major
-  layouts of the operands (the transposed layouts), `gemmNew` (the dispatch), `gemmNewLoop` (the register-blocked
-  kernel per batch element) and `gemmR` (into a destination layout, with and without `beta`): the device against
-  the host for the small shapes, and for all shapes with small integers (the arithmetic is exact) against
-  NumLean's `tensorGemmNew` and `tensorGemm`; with rounding data on every shape `gemmNew` and
-  `gemmNewLoop` on the device against `gemmNewR` on the device, and `gemmNewR` with row-major operands against
-  `alpha` times `Gemm.entry` in plain Lean.
+* the instance: `gemmTiledT`, `gemmRegBT` (`Kernel.run` with the proof of independence; `gemmRegB` with
+  `al = false`, one product, `alpha = 1`, for the shapes of `gemmReg` above) on device tensors against the value
+  the theorems state, `Gemm.entry` (the fused fold over `k`) evaluated in plain Lean, and for small sizes against
+  the same functions on host tensors; 1 launch, 0 syncs;
+* the instance: `gemmNewRef` for the four groups of axes (ranks 1 and 2), with the row-major and the column-major
+  layouts of the operands (the transposed layouts), `gemmNew` (one launch of `gemmRegB`, with the tiles of a
+  4-byte and, `wide`, of an 8-byte scalar) and `gemm` (into a destination layout, with and without `beta`): the
+  device against the host for the small shapes, and for all shapes with small integers (the arithmetic is exact)
+  against NumLean's `tensorGemmNew` and `tensorGemm`; with rounding data on every shape `gemmNew` (both tilings)
+  on the device against `gemmNewRef` on the device, and `gemmNewRef` with row-major operands against `alpha` times
+  `Gemm.entry` in plain Lean.
 
-The initial output of `gemmNewR` and of `Layout.gather` is made by `Tensor.ofFn` (`ElemKernel.run`), which on
-device tensors is one push per element: the largest shape of the source test (`3 x 128 x 128`) is kept, and takes
-most of the time of this module.
+The initial output of `Layout.gather` is made by `Tensor.ofFn` (`ElemKernel.run`), which on device tensors is one
+push per element: the largest shape of the source test (`3 x 128 x 128`) is kept, and takes most of the time of
+this module.
 -/
 
 open NumLean NumLean.KernelLang NumLean.KernelLang.Ops NumLean.Tensor
-open OpenCLTests.KernelUtil OpenCLTests.KernelOpsUtil
+open OpenCLTests.KernelUtil OpenCLTests.KernelOpsUtil OpenCLTests.KernelExamplesLib
 
 namespace OpenCLTests.KernelGemm
 
@@ -38,13 +41,17 @@ section
 variable {R Rs : Type} [ROps R] {Rt : {r : Rank} → Shape r → Type} [SmallTensorOps R Rt] [HasDefaultFlatRepr R Rs]
   [ArrayType Rs R] [KernelOps R]
 
-/-- The register-blocked product on flat row-major tensors: one launch of `gemmReg` over the grid that covers the
-product, into `zero` (NumLean's test function `gemmRegT`, with flat operands). -/
-def gemmRegT (wy wx gm gn kv v : Nat) (hv : 0 < v) (hkv : 0 < kv) (I J K : Nat) {an bn : Nat} (A : R^[an])
+/-- The register-blocked product on flat row-major tensors: one launch of `gemmRegB` (one product, the loads of
+`al = false`, `alpha = 1`) over the grid that covers the product, into `zero`. (NumLean's former test function
+`gemmRegT` launched the kernel of one matrix, `gemmReg`, which has no proof of independence any more; `gemmRegB`
+is that kernel for a batch, with `alpha` in the kernel.) -/
+def gemmRegBT (wy wx gm gn kv v : Nat) (hv : 0 < v) (hkv : 0 < kv) (I J K : Nat) {an bn : Nat} (A : R^[an])
     (B : R^[bn]) (zero : R^[I * J]) : R^[I * J] :=
-  (gemmReg wy wx gm gn kv v).run ((I : Int), ((J : Int), ((K : Int), ()))) (AnyBuf.ofTensor A, (AnyBuf.ofTensor B, ()))
-    [(I + wy * (gm * v) - 1) / (wy * (gm * v)), (J + wx * (gn * v) - 1) / (wx * (gn * v))] zero
-    (Gemm.Lemmas.reg_independent wy wx gm gn kv v hv hkv I J K _ _ _ _ _)
+  let GY := (I + wy * (gm * v) - 1) / (wy * (gm * v))
+  (gemmRegB wy wx gm gn kv v false).run ((I : Int), ((J : Int), ((K : Int), ((GY : Int), ((1 : R), ())))))
+    (AnyBuf.ofTensor A, (AnyBuf.ofTensor B, ())) [GY, (J + wx * (gn * v) - 1) / (wx * (gn * v))] zero
+    (GemmB.Lemmas.regB_independent wy wx gm gn kv v false hv hkv I J K GY 1 _ _ (fun h => absurd h Bool.false_ne_true)
+      _ _ _)
 
 /-- The tiled product on flat row-major tensors: one launch of `gemmTiled` over the grid that covers the product,
 into `zero` (NumLean's test function `gemmTiledT`, with flat operands). -/
@@ -59,11 +66,15 @@ def gemmTiled16 : Kernel := gemmTiled 16
 
 def gemmTiled3 : Kernel := gemmTiled 3
 
-def gemmRegA : Kernel := gemmReg 1 2 1 1 2 2
+def gemmRegKA : Kernel := gemmReg 1 2 1 1 2 2
 
-def gemmRegB : Kernel := gemmReg 2 2 1 2 1 1
+def gemmRegKB : Kernel := gemmReg 2 2 1 2 1 1
 
-def gemmRegC : Kernel := gemmReg 4 4 2 1 2 4
+def gemmRegKC : Kernel := gemmReg 4 4 2 1 2 4
+
+/-- The register-blocked product of one matrix with blocks of `128 x 128`, `8 x 8` entries per work item, steps of
+`16` in `k`, vectors of `4` (NumLean's former `Ops.gemmRegStd`; the shape of `Ops.gemmRegB128`). -/
+def gemmRegStd : Kernel := gemmReg 16 16 2 2 4 4
 
 section
 
@@ -90,12 +101,12 @@ def lanes (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLTyp
   gemm "gemmTiled16" gemmTiled16 rfl rfl 16 16 17 5 21
   -- the register-blocked product: vector loads (`K`, `J` multiples of `v`) and scalar loads, full and partial
   -- slices of `k`
-  gemm "gemmReg 1 2 1 1 2 2" gemmRegA rfl rfl 2 4 5 6 7
-  gemm "gemmReg 1 2 1 1 2 2" gemmRegA rfl rfl 2 4 4 8 8
-  gemm "gemmReg 2 2 1 2 1 1" gemmRegB rfl rfl 2 4 3 5 4
-  gemm "gemmReg 4 4 2 1 2 4" gemmRegC rfl rfl 32 16 33 18 9
-  gemm "gemmReg 4 4 2 1 2 4" gemmRegC rfl rfl 32 16 32 32 16
-  gemm "gemmReg 4 4 2 1 2 4" gemmRegC rfl rfl 32 16 7 12 20
+  gemm "gemmReg 1 2 1 1 2 2" gemmRegKA rfl rfl 2 4 5 6 7
+  gemm "gemmReg 1 2 1 1 2 2" gemmRegKA rfl rfl 2 4 4 8 8
+  gemm "gemmReg 2 2 1 2 1 1" gemmRegKB rfl rfl 2 4 3 5 4
+  gemm "gemmReg 4 4 2 1 2 4" gemmRegKC rfl rfl 32 16 33 18 9
+  gemm "gemmReg 4 4 2 1 2 4" gemmRegKC rfl rfl 32 16 32 32 16
+  gemm "gemmReg 4 4 2 1 2 4" gemmRegKC rfl rfl 32 16 7 12 20
   gemm "gemmRegStd" gemmRegStd rfl rfl 128 128 3 5 4
   gemm "gemmRegStd" gemmRegStd rfl rfl 128 128 9 12 17
   gemm "gemmRegStd" gemmRegStd rfl rfl 128 128 8 8 32
@@ -118,7 +129,7 @@ def entries (I J KK : Nat) (A B : Array K) : Array K :=
   let bV : BufView K .real := { size := B.size, get := fun j => B.getD j 0 }
   Array.ofFn fun (p : Fin (I * J)) => Gemm.entry aV bV J KK (p.val / J) (p.val % J) KK
 
-/-- `gemmRegT` and `gemmTiledT` through the instance: the device against the fused fold over `k` and (for `host`)
+/-- `gemmRegBT` and `gemmTiledT` through the instance: the device against the fused fold over `k` and (for `host`)
 against the host. -/
 def products (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLType K KCL] [CLScalar K (CL K)]
     [CLReal K] [ROps K] [ROps KCL] {Kt KCLt : {r : Rank} → Shape r → Type} [SmallTensorOps K Kt]
@@ -140,19 +151,19 @@ def products (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCL
     if host then
       let cH := (fH (zeros K (I * J))).data.toArray
       check (mism cH got == 0) s!"{tag}: {name}: device differs from host: {mism cH got} of {I * J} ({firstDiff cH got})"
-  one "gemmRegStd" (gemmRegT 16 16 2 2 4 4 (by decide) (by decide) I J KK ad bd)
-    (gemmRegT 16 16 2 2 4 4 (by decide) (by decide) I J KK ah bh)
-  one "gemmReg 4 4 2 1 2 4" (gemmRegT 4 4 2 1 2 4 (by decide) (by decide) I J KK ad bd)
-    (gemmRegT 4 4 2 1 2 4 (by decide) (by decide) I J KK ah bh)
-  one "gemmReg 2 2 1 2 1 1" (gemmRegT 2 2 1 2 1 1 (by decide) (by decide) I J KK ad bd)
-    (gemmRegT 2 2 1 2 1 1 (by decide) (by decide) I J KK ah bh)
+  one "gemmRegB 16 16 2 2 4 4" (gemmRegBT 16 16 2 2 4 4 (by decide) (by decide) I J KK ad bd)
+    (gemmRegBT 16 16 2 2 4 4 (by decide) (by decide) I J KK ah bh)
+  one "gemmRegB 4 4 2 1 2 4" (gemmRegBT 4 4 2 1 2 4 (by decide) (by decide) I J KK ad bd)
+    (gemmRegBT 4 4 2 1 2 4 (by decide) (by decide) I J KK ah bh)
+  one "gemmRegB 2 2 1 2 1 1" (gemmRegBT 2 2 1 2 1 1 (by decide) (by decide) I J KK ad bd)
+    (gemmRegBT 2 2 1 2 1 1 (by decide) (by decide) I J KK ah bh)
   one "gemmTiled 16" (gemmTiledT 16 I J KK ad bd) (gemmTiledT 16 I J KK ah bh)
   one "gemmTiled 3" (gemmTiledT 3 I J KK ad bd) (gemmTiledT 3 I J KK ah bh)
-  IO.println (s!"Kernel: {tag}: gemmRegT (3 shapes of the work-group), gemmTiledT (tiles of 16 and 3) through the \
+  IO.println (s!"Kernel: {tag}: gemmRegBT (3 shapes of the work-group), gemmTiledT (tiles of 16 and 3) through the \
     instance: device = the fused fold over k" ++ (if host then " = host" else "") ++ ", bit for bit; 1 launch, 0 syncs" ++
     (if strict then ", 0 allocations" else ""))
 
-/-- `gemmNewR`, `gemmNew`, `gemmNewLoop`, `gemmR` for the four groups of axes, with the row-major and the
+/-- `gemmNewRef`, `gemmNew` (both tilings), `gemm` for the four groups of axes, with the row-major and the
 column-major layouts of the operands. `host`: also against the same functions on host tensors (the interpreter). -/
 def testShapes (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLType K KCL] [CLScalar K (CL K)]
     [CLReal K] [ROps K] [ROps KCL] {Kt KCLt : {r : Rank} → Shape r → Type} [SmallTensorOps K Kt]
@@ -179,16 +190,16 @@ def testShapes (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [Open
     let alphaD : KCL := OpenCLType.toDevice alpha
     -- rounding data: the three routes on the device give the same bits, and the bits of the host
     let c0 ← OpenCL.counters
-    let dev := down (gemmNewR alphaD Ard amap Brd bmap)
+    let dev := down (gemmNewRef alphaD Ard amap Brd bmap)
     let c := (← OpenCL.counters) - c0
     check (c.kernelLaunches == 3)
-      s!"{tag}, {lname}: gemmNewR: {c.kernelLaunches} launches, expected 3 (two gathers and the product)"
-    let devF := down (gemmNew alphaD Ard amap Brd bmap (← zd cn))
+      s!"{tag}, {lname}: gemmNewRef: {c.kernelLaunches} launches, expected 3 (two gathers and the product)"
+    let devF := down (gemmNew alphaD Ard amap Brd bmap)
     check (mism dev devF == 0)
-      s!"{tag}, {lname}: gemmNew on the device differs from gemmNewR on the device ({firstDiff dev devF})"
-    let devL := down (gemmNewLoop alphaD Ard amap Brd bmap (← zd cn))
-    check (mism dev devL == 0)
-      s!"{tag}, {lname}: gemmNewLoop on the device differs from gemmNewR on the device ({firstDiff dev devL})"
+      s!"{tag}, {lname}: gemmNew on the device differs from gemmNewRef on the device ({firstDiff dev devF})"
+    let devW := down (gemmNew alphaD Ard amap Brd bmap (wide := true))
+    check (mism dev devW == 0)
+      s!"{tag}, {lname}: gemmNew (wide) on the device differs from gemmNewRef on the device ({firstDiff dev devW})"
     if plain then
       -- row-major operands: `alpha` times the fused fold over `k` of every batch element, in plain Lean
       let (nb, I, J, KK) := (bs.numel, is.numel, js.numel, ks.numel)
@@ -196,26 +207,26 @@ def testShapes (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [Open
         acc ++ (entries I J KK (Ar.data.toArray.extract (b * (I * KK)) ((b + 1) * (I * KK)))
           (Br.data.toArray.extract (b * (KK * J)) ((b + 1) * (KK * J)))).map (alpha * ·)
       check (mism want dev == 0)
-        s!"{tag}, {lname}: gemmNewR on the device differs from alpha times the fold over k: {mism want dev} of {cn} \
+        s!"{tag}, {lname}: gemmNewRef on the device differs from alpha times the fold over k: {mism want dev} of {cn} \
           ({firstDiff want dev})"
     if host then
-      let hostA := (gemmNewR alpha Ar amap Br bmap).data.toArray
+      let hostA := (gemmNewRef alpha Ar amap Br bmap).data.toArray
       check (mism hostA dev == 0)
-        s!"{tag}, {lname}: gemmNewR: device differs from host: {mism hostA dev} of {cn} ({firstDiff hostA dev})"
+        s!"{tag}, {lname}: gemmNewRef: device differs from host: {mism hostA dev} of {cn} ({firstDiff hostA dev})"
     -- small integers: NumLean's `tensorGemmNew`
     let alpha : K := TestReal.ofFloat 2
     let alphaD : KCL := OpenCLType.toDevice alpha
     let nl : Tensor K (Fin cn) := TensorRingOps.tensorGemmNew false false alpha Ae amap Be bmap
-    let dev := down (gemmNewR alphaD Aed amap Bed bmap)
+    let dev := down (gemmNewRef alphaD Aed amap Bed bmap)
     check (mism nl.data.toArray dev == 0)
-      s!"{tag}, {lname}: gemmNewR on the device differs from NumLean's tensorGemmNew ({firstDiff nl.data.toArray dev})"
-    let devF := down (gemmNew alphaD Aed amap Bed bmap (← zd cn))
+      s!"{tag}, {lname}: gemmNewRef on the device differs from NumLean's tensorGemmNew ({firstDiff nl.data.toArray dev})"
+    let devF := down (gemmNew alphaD Aed amap Bed bmap)
     check (mism nl.data.toArray devF == 0)
       s!"{tag}, {lname}: gemmNew on the device differs from NumLean's tensorGemmNew ({firstDiff nl.data.toArray devF})"
     if host then
-      let hostA := (gemmNewR alpha Ae amap Be bmap).data.toArray
-      check (mism hostA nl.data.toArray == 0) s!"{tag}, {lname}: gemmNewR on the host differs from NumLean's tensorGemmNew"
-  -- into a destination: `gemmR` with the row-major and the column-major layout of `C`, with and without `beta`
+      let hostA := (gemmNewRef alpha Ae amap Be bmap).data.toArray
+      check (mism hostA nl.data.toArray == 0) s!"{tag}, {lname}: gemmNewRef on the host differs from NumLean's tensorGemmNew"
+  -- into a destination: `gemm` with the row-major and the column-major layout of `C`, with and without `beta`
   let dest (cmap : Layout (bs.prod (is.prod js)) h(cn)) (hc : cmap.Injective) (beta : Option K)
       (lname : String) : IO Unit := do
     let amap : Layout (bs.prod (is.prod ks)) h(an) := Layout.colMajor _
@@ -224,12 +235,12 @@ def testShapes (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [Open
     let alphaD : KCL := OpenCLType.toDevice alpha
     let betaD : Option KCL := beta.map OpenCLType.toDevice
     let nl : Tensor K (Fin cn) := TensorRingOps.tensorGemm false false alpha beta Ae amap Be bmap Ce cmap hc
-    let dev := down (gemmR alphaD betaD Aed amap Bed bmap (← up Ce) cmap hc (← zd cn))
+    let dev := down (gemm alphaD betaD Aed amap Bed bmap (← up Ce) cmap hc)
     check (mism nl.data.toArray dev == 0)
-      s!"{tag}, {lname}: gemmR on the device differs from NumLean's tensorGemm ({firstDiff nl.data.toArray dev})"
+      s!"{tag}, {lname}: gemm on the device differs from NumLean's tensorGemm ({firstDiff nl.data.toArray dev})"
     if host then
-      let hostA := (gemmR alpha beta Ae amap Be bmap Ce cmap hc (zeros K cn)).data.toArray
-      check (mism hostA dev == 0) s!"{tag}, {lname}: gemmR: device differs from host ({firstDiff hostA dev})"
+      let hostA := (gemm alpha beta Ae amap Be bmap Ce cmap hc).data.toArray
+      check (mism hostA dev == 0) s!"{tag}, {lname}: gemm: device differs from host ({firstDiff hostA dev})"
   dest (Layout.rowMajor _) (FinHTupleMap.Lemmas.injective_rowMajorMap _) none "C row-major, no beta"
   dest (Layout.colMajor _) (FinHTupleMap.Lemmas.bijective_colMajorMap _).1 none "C column-major, no beta"
   dest (Layout.rowMajor _) (FinHTupleMap.Lemmas.injective_rowMajorMap _) (some (TestReal.ofFloat 3)) "C row-major, beta"
@@ -239,9 +250,9 @@ def testShapes (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [Open
   one (Layout.colMajor _) (Layout.rowMajor _) "col/row" false
   one (Layout.rowMajor _) (Layout.colMajor _) "row/col" false
   one (Layout.colMajor _) (Layout.colMajor _) "col/col" false
-  IO.println (s!"Kernel: {tag}: gemmNewR, gemmNew, gemmNewLoop on the device agree bit for bit" ++
+  IO.println (s!"Kernel: {tag}: gemmNewRef, gemmNew (both tilings) on the device agree bit for bit" ++
     (if host then " and = host" else "") ++ ", and = alpha times the fused fold over k in plain Lean (row-major \
-    operands); on exact data gemmNewR, gemmNew = NumLean's tensorGemmNew and gemmR \
+    operands); on exact data gemmNewRef, gemmNew = NumLean's tensorGemmNew and gemm \
     (row- and column-major destination, with and without beta) = NumLean's tensorGemm; operands row/row, col/row, \
     row/col, col/col")
 

@@ -89,7 +89,7 @@ structure DevPlan where
 A launch into a fresh output (`Kernel.runNew`) needs no zeros when it stores every scalar of the output. The
 driver can tell it for the kernels in which **the work item `0` of every group stores to the output at the
 position of the group** (`Expr.gid`): every per-element kernel (`ElemKernel.toKernel`: its one work item stores
-its element at `gid`) and the reductions over lanes (`sumLanes`, `dotLanes`, `gemvLanesN`, …: `if v < 1 then
+its element at `gid`) and the reductions over lanes (`sumLanes`, `dotLanesN`, `gemvLanesN`, …: `if v < 1 then
 part[gid] := acc` with `v` the local index). `Cover.prog` finds such a store by following the integers and the
 booleans of the work item `0` through the program: a value is a known number, the position of the group, a known
 truth value, or unknown; a store counts when it is outside every loop and every condition that is not known to
