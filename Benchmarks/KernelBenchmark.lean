@@ -263,8 +263,8 @@ def benchComplex32 (quick : Bool) : IO Unit := do
       timeIt quick (r.modify f) (do return peekC (← r.get))
     row s!"cmap a·z+c n={n + 1}" (← run fun x => (letI := CLKernel.handWrittenComplexTensorKernelOps (R := Float32) (K := Complex32) (er := 4) (e := 8); x.cmap fun z => a * z + 0.125))
       (← run fun x => x.cmap fun z => a * z + 0.125)
-    row s!"cmap z/(z·z+1) n={n + 1}" (← run fun x => (letI := CLKernel.handWrittenComplexTensorKernelOps (R := Float32) (K := Complex32) (er := 4) (e := 8); x.cmap fun z => z / (z * z + 1)))
-      (← run fun x => x.cmap fun z => z / (z * z + 1))
+    row s!"cmap 0.5/(z+2) n={n + 1}" (← run fun x => (letI := CLKernel.handWrittenComplexTensorKernelOps (R := Float32) (K := Complex32) (er := 4) (e := 8); x.cmap fun z => 0.5 / (z + 2)))
+      (← run fun x => x.cmap fun z => 0.5 / (z + 2))
     row s!"czip (u+v)·a n={n + 1}" (← run fun x => (letI := CLKernel.handWrittenComplexTensorKernelOps (R := Float32) (K := Complex32) (er := 4) (e := 8); x.czipWith (fun u v => (u + v) * a) y))
       (← run fun x => x.czipWith (fun u v => (u + v) * a) y)
     let x : CLComplex32^[n + 1] := Tensor.ofHost xH

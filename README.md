@@ -166,14 +166,15 @@ All names are in namespace `NumLean` (the runtime in `NumLean.OpenCL`).
 - **Element-wise maps and map-reductions as kernels** (NumLean's `TensorKernelOps` / `ComplexTensorKernelOps`,
   `NumLeanOpenCL/Data/Kernel/`): `x.map f`, `Tensor.zipWith f x y`, `x.mapMax f`, `x.mapSum f` on `(CL Float32)^[n]`,
   `(CL Float64)^[n]`, and `x.cmap`, `czipWith`, `cmapMax`, `cmapSum` on `(CL Complex32)^[n]`, `(CL Complex64)^[n]`. NumLean's
-  `compile_map` turns `f` into a `MapExpr`; this backend prints it as OpenCL C (`opencl/kmap.cl`, `kcmap.cl`) and
-  compiles each printed kernel once per process: a map or zip is **1 launch** (in place when the input is exclusive), a
-  reduction **2 launches and 2 allocations**, 0 syncs. Captured scalars are kernel parameters (host by value, pending read on
-  the device). `+ - * /` maps match the host bit for bit; `exp`, `sin`, `log`, … are the device's (within a few ulps).
-  `mapMax` is the order-preserving max tree, **equal to the host's left fold bit for bit** (NaN payloads and signed zeros
-  included, `Spec.maxTreeAt_eq_foldl`); `mapSum` is the sum tree of `tensorSum` (an admissible value, within NumLean's
-  rounding bounds). NumLean's own `Tensor.maxEntry` (2 launches), `sumExpSub` (2), `logSumExp` (6) and `softmax` (6)
-  are built on these and so run on the device as they are.
+  `compile_map` turns `f` into a `MapExpr` (`ComplexMapExpr`), and **every method is a kernel of NumLean's language**
+  (complex trees on the parts of the entries): a map or zip is **1 launch** (in place when the input is exclusive),
+  exactly `Vector.tensorMap f` in the model of the device scalars (complex maps: NumLean's complex formulas operation by
+  operation); `mapMax` is the fold of the maximum by segments on two levels, **exactly the host's left fold** (proved:
+  `ROps.max` is associative on the device scalars, `Spec/MaxFloat32.lean`; NaN payloads and signed zeros included);
+  `mapSum` is a gather of the tree and the device's sum (within NumLean's rounding bounds); 0 syncs. Captured scalars
+  are kernel parameters. NumLean's own `Tensor.maxEntry`, `sumExpSub`, `logSumExp` and `softmax` are built on these
+  and so run on the device as they are. The hand-written kernels of `opencl/kmap.cl`, `kcmap.cl` are a reference
+  (`HandWritten/Map.lean`, `HandWritten/ComplexMap.lean`).
 
 - **Device-resident lookup maps** (`NumLeanOpenCL/Data/CLTensor/Lookup.lean`): `CLLookupMap.ofHost map` uploads a
   NumLean `LookupMap m n` once (with its CSR by destination); `CLTensor.gather x dmap` (= `Tensor.gather x map`, 1 launch,
@@ -225,8 +226,8 @@ original is unchanged), `n > 0`; all have 0 syncs, 0 bytes down and 0 scalar tra
 | `(RNorm.rnorm x)⁻¹ • x` | 4 | 1 | normalization on the device |
 | `Tensor.matVecMul`, `vecMatMul`, `matMul` | 1 | 1 | one launch into a fresh output that it stores entirely (`Ops.gemvNewByLanes`, `Ops.gemmNew`: operands read through their layouts, nothing gathered or filled) |
 | `TensorRingOps.tensorGemm` with a batch | 2 | 1 | the fresh product of the whole batch (one launch of `gemmRegB`), then its update into `C` |
-| `x.map f`, `Tensor.zipWith f x y` (and `cmap`, `czipWith`) | 1 | 0 | one kernel printed from `f`'s `MapExpr` |
-| `x.mapMax f`, `x.mapSum f` (and `cmapMax`, `cmapSum`) | 2 | 2 | the partials and the pending result |
+| `x.map f`, `Tensor.zipWith f x y` (and `cmap`, `czipWith`) | 1 | 0 | the kernel of `f`'s tree, in place |
+| `x.mapMax f`, `x.mapSum f` (and `cmapMax`, `cmapSum`) | 3–6 | 2–3 | the segments (or the gather) and the pending result |
 | `Tensor.maxEntry`, `sumExpSub` / `logSumExp` / `softmax` | 2 / 2 / 6 / 6 | 2 / 2 / 4 / 4 | NumLean's definitions on the kernel maps |
 | `Tensor.gather x map` | 1 | 2 | the table is uploaded per call: `8m` bytes up |
 | `Tensor.scatterAdd`, injective or not (row sums, all into one) | 1 | 0 | NumLean's `scatterRedN`: one work item per destination, its contributions in order; no atomics (where NumLean's plan does not apply, the hand-written kernel: a host-built CSR, 3 allocations) |
@@ -405,10 +406,11 @@ short measurements) are in the plan note, "Settled in Phase 6" (e) and (f).
   every summation order), and nothing more is provable about their values. The current kernels add GEMM terms and short
   GEMV rows in NumLean's order (bit for bit on the test devices), sums, dots and long rows in other fixed orders (within the
   bounds). There is no exact `LawfulTensorRingOps` instance (float sums are not the exact ones). The kernel map `mapMax`
-  (and so `Tensor.maxEntry`) is still exactly the host's left fold (an order-preserving tree).
+  (and so `Tensor.maxEntry`) is exactly the host's left fold (the fold by segments, `ROps.max` being associative).
 - **Kernel maps are not lawful.** There is no `LawfulTensorKernelOps` / `LawfulComplexTensorKernelOps` instance: the
-  device's `exp`, `sin`, `log`, … are not the host's (plan note, Phase 10 Q1). The logical bodies of `map`, `zip` and
-  `mapMax` are NumLean's generic kernels (under the float-semantics assumption above), `mapSum` an admissible value.
+  sums add in the device's order. The maps, zips and maxima are exactly the laws in the model of the device scalars
+  (`CLKernel.Lemmas.toVector_tensorMap32`, `tensorMapMax_eq_foldl32`, …); the device's `exp`, `sin`, `log`, … are
+  the device's own functions of that model.
 - **Scalar types.** `Float32`, `Complex32`, `Float64` and `Complex64` (the last two need `cl_khr_fp64`), for the algebra and
   the kernel maps alike. Data-movement kernels work for any `ByteRepr` element.
 - **One device, one queue.** No streams, no multiple devices. Lean lambdas become kernels only through NumLean's

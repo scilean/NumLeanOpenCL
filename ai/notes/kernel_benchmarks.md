@@ -549,6 +549,52 @@ map without a conversion). The rows are from one run. At 10^6–10^7 entries rep
 a factor 2 on **both** sides, with no other process on the GPU (e.g. `Float32` copySlice at 10^7: language 150 µs,
 then 321 µs; `Float64` copySliceSelf at 10^7: hand-written 208, 293, 437 µs in three runs); not investigated.
 
+## The map-reductions and the complex maps as kernels of the language (2026-11-23, branch `cmaps`)
+
+`lake exe kernelBenchmark --maps`, RTX 5070 Ti, best of 5. The instances `TensorKernelOps (CLBuffer K) (CL K)` and
+`ComplexTensorKernelOps (CLBuffer K) (CL K)` (`Data/Kernel/Map.lean`, `ComplexMap.lean`) are NumLean's kernels for
+every method; the hand-written kernels (`HandWritten/Map.lean`, `HandWritten/ComplexMap.lean`, `opencl/kmap.cl`,
+`kcmap.cl`) are the reference (`letI` of their structures). µs per call, wall and device.
+
+**Real maps** (in place, `Float32`): device time equal at every size; wall `13.8` against `9.9` µs at `4096`, equal at
+`10^7` (the launch path of a call: the kernel object of a call site is built once, `MapCode₁` of the call site).
+
+**`maxEntry`** (the fold by segments on two levels, `Ops.mapMaxSeg2`, exact because `ROps.max` is associative on
+the device scalars, `Spec/MaxFloat32.lean`):
+
+| n | 4097 | 10^6 | 10^7 |
+|---|---|---|---|
+| Float32 hand / generated | 13.9 / 48.8 | 13.9 / 48.8 | 28.9 / 79.4 |
+| Float64 hand / generated | 14.1 / 58.9 | 19.4 / 58.6 | 110 / 306 |
+
+(One work item for the whole fold, `Ops.mapMaxR`: 23 ms at `10^6`, 416 ms at `10^7`; one level of segments of
+`√n`: 88 µs and 250 µs.) The work item of a segment walks consecutive entries, so the loads of a group are not
+coalesced; an interleaved order would need commutativity, which `ROps.max` does not have (`±0`).
+
+**`mapSum` of `exp (v - c)`** (the gather `Ops.gmap` and the device's sum by lanes):
+
+| n | 4097 | 10^6 | 10^7 |
+|---|---|---|---|
+| Float32 hand / generated | 14.6 / 27.8 | 14.5 / 35.1 | 29.0 / 629 |
+| Float64 hand / generated | 14.7 / 27.6 | 67.8 / 79.9 | 523 / 1067 |
+
+**Complex32** (wall; device time of the maps equal):
+
+| operation | 4097 | 10^6 | 10^7 |
+|---|---|---|---|
+| `cmap a·z + c` | 27.6 / 30.3 | 38.8 / 38.8 | 230 / 230 |
+| `cmap z / (z·z + 1)` | 35.8 / 35.8 | 35.3 / 34.9 | 230 / 230 |
+| `czip (u + v)·a` | 32.2 / 31.5 | 39.1 / 25.8 | 333 / 334 |
+| `cmapMax cabs` (gather + fold by segments) | 14.1 / 103 | 24.4 / 115 | 125 / 731 |
+| `cmapSum |z|²` (gather + sum) | 13.9 / 41.1 | 14.6 / 48.7 | 103 / 631 |
+
+The generated complex maps are NumLean's formulas operation by operation (bit for bit with the host,
+`OpenCLTests.KernelMap`). The benchmark applies each map to its own output as many times as its calibration
+decides, so the maps are contractions to a fixed point (the two sides end on different iterates of the same
+sequence); the quotient row is now `0.5 / (z + 2)` (the table above was measured with `z / (z·z + 1)`, which
+converges too slowly for the checksums to agree at `10^7`). Open: a lane sum with the tree at its loads (no gather) for
+`mapSum`, `cmapSum`.
+
 ## How to reproduce
 
 ```
