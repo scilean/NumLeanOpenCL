@@ -71,12 +71,12 @@ The full text with the owner decisions is in `ai/notes/opencl_backend_plan.md`.
 5. **Determinism.** Kernels have no floating-point atomics, no dependence on work-group size or scheduling, are compiled with
    `FP_CONTRACT OFF`, and use no fast-math options. Every order of operations is a function of the tensor shapes only
    (never of the device or the work-group size), so repeated runs give identical bits. The elementwise operations and
-   scatter-add have NumLean's generic definitions as logical bodies. The reductions (`tensorSum`, `tensorDot`,
-   `tensorGemv`, `tensorGemm`) promise no order: their logical body is an **admissible value**, what some host kernel
-   satisfying NumLean's rounding laws returns (`Data/Ring/Admissible.lean`), and the backend has the instances
-   `LawfulRoundingTensorRingOps (CLBuffer K) (CL K)` (`Float32`, `Float64`) and `LawfulRoundingComplexTensorRingOps`
-   (`Complex32`, `Complex64`) (`Data/Ring/Rounding.lean`). The kernels choose the order: a fixed tree (256 lanes × 64
-   groups, `NumLeanOpenCL.Spec`) for sums and dots, rows split over work-groups for wide GEMVs, `k` in order for GEMM.
+   scatter-add is exact. The tensor algebra is NumLean's kernel language, whose logical body is the kernel's
+   reference semantics (`Kernel.evalTensor`): the order of every sum is fixed by NumLean's kernels (lanes and a
+   halving tree, `fma` where the kernel calls it), and the instances `LawfulRoundingTensorRingOps (CLBuffer K) (CL K)`
+   (`Float32`, `Float64`) and `LawfulRoundingComplexTensorRingOps` (`Complex32`, `Complex64`) are NumLean's theorems
+   (`Kernel/RingInstance.lean`). The hand-written reference kernels (`HandWritten/`) have admissible values
+   (`Data/Ring/Admissible.lean`) and their own rounding laws (`HandWritten/Ring/Rounding.lean`).
    Agreement with the host is checked and reported (bitwise count, max ulp), within documented tolerances.
 6. **Embedded generic kernels.** One `.cl` source per kernel family, compiled per scalar type with `-D` macros (`T`, `R`,
    `IS_COMPLEX`; `NUMLEAN_FP64` for `double`, which makes the cache enable `cl_khr_fp64`) and cached per (source, options).
@@ -137,18 +137,21 @@ All names are in namespace `NumLean` (the runtime in `NumLean.OpenCL`).
   Logically a launch is `Kernel.evalTensor`; **what is trusted is stated once, in `NumLeanOpenCL/Kernel/Run.lean`**.
   What running the generated code found: `ai/notes/codegen_opencl_findings.md`; the generated kernels against the
   hand-written ones of this library: `ai/notes/generated_kernels_migration.md`.
-- **The tensor algebra by generated kernels** (`NumLeanOpenCL/Kernel/Ring.lean`, `Kernel/Complex.lean`):
-  `NumLean.KernelLang.deviceRingOps32`, `deviceRingOps64 : TensorRingOps (CLBuffer K) (CL K)` (NumLean's
-  `tensorRingOpsOfKernels`, with `LawfulRoundingTensorRingOps`: `lawfulRounding_deviceRingOps32/64`) and, for the
-  complex scalars, `deviceCxRingOps32`, `deviceCxRingOps64` (NumLean's `Cx.tensorRingOps` on device buffers read
-  as buffers of `real[2]` on the same `cl_mem`, with `LawfulTensorRingOps`: bit for bit the arithmetic of
-  `Complex32`/`Complex64`). They are **definitions**. The instances of the library for `CL Float32` and
-  `CL Float64` (`instTensorRingOpsCLFloat32/64`, `Kernel/RingInstance.lean`) are the hand-written kernels with the
-  reductions `tensorSum`, `tensorDot` by the generated ones (one launch below 2^14 entries, at parity above); the
-  complex scalars use the hand-written kernels throughout (`ai/notes/generated_kernels_migration.md` says why per
-  method).
-  `attribute [local instance] NumLean.KernelLang.deviceRingOps32` computes with the generated kernels in a file.
-  Measurements against the hand-written kernels and cuBLAS: `ai/notes/kernel_benchmarks.md`.
+- **The tensor algebra is NumLean's kernel language** (`NumLeanOpenCL/Kernel/RingInstance.lean`, `Kernel/Ring.lean`,
+  `Kernel/Complex.lean`, `Kernel/Scatter.lean`): the instances `TensorRingOps (CLBuffer K) (CL K)` of the four
+  scalars are `NumLean.KernelLang.deviceRingOps32`, `deviceRingOps64` (NumLean's `tensorRingOpsOfKernels`) and
+  `deviceCxLanes32`, `deviceCxLanes64` (NumLean's `Cx.tensorRingOpsLanes` on device buffers read as buffers of
+  `real[2]` on the same `cl_mem`), with NumLean's rounding laws (`LawfulRoundingTensorRingOps`,
+  `LawfulRoundingComplexTensorRingOps`); the instances `TensorScatterAddOps` are NumLean's ordered scatter-add
+  (`Ops.scatterAddRed`, exact), with the hand-written kernel only where NumLean has none. The kernels fuse (`fma`)
+  and add in the order of NumLean's lanes: on floats the results are within NumLean's rounding laws, not those of
+  NumLean's generic loops bit for bit.
+- **The hand-written kernels are a reference for optimisation, not an implementation** (`NumLeanOpenCL/HandWritten/`:
+  `HandWritten.tensorRingOps`, `opencl/ring.cl`, `reduce.cl`, `gemv.cl`, `gemm.cl`): no instance uses them; they are
+  built, tested for correctness (`RingElementwise`, `RingReduce`, `RingGemv`, `RingGemm`, …) and measured against the
+  generated kernels and cuBLAS (`lake exe ringBenchmark`, `ai/notes/kernel_benchmarks.md`: the gaps are the
+  optimisation backlog; `ai/notes/generated_kernels_migration.md`). `attribute [local instance 20000]
+  NumLean.HandWritten.tensorRingOps` computes with them in a file.
 - **Kernels given as text** (`NumLeanOpenCL/Unsafe/Launch.lean`, imported explicitly): `CLBuffer.launchRaw` builds a
   kernel from its whole source text through the program cache (once per text) and launches it on device buffers
   (outputs written in place when exclusive, inputs borrowed, scalars by value; 1 launch, 0 syncs);
@@ -214,18 +217,17 @@ original is unchanged), `n > 0`; all have 0 syncs, 0 bytes down and 0 scalar tra
 | `x + y`, `x - y`, `-x`, `a • x`, `Axpy.axpy a x y` | 1 | 0 | in place on the output (for `x + y` the left operand); `-x` and `x - y` use a host literal `-1`: 0 bytes up |
 | the same with a pending `a = v[0]` | 1 | 1 | the allocation is the device-side copy `v[0]` |
 | `((x + y) - z) + w` | 3 | 0 | |
-| `inner (CL Float32) x y`, `tensorSum` | 2 | 2 | partial sums and the pending result; a fixed tree |
-| `RNorm.rnorm x` | 3 | 2 | `sqrt` of the pending dot, in place |
-| `(inner x y) • z + w` / `Axpy.axpy (inner x y) x y` | 4 / 3 | 2 / 2 | the scalar never reaches the host |
-| `(RNorm.rnorm x)⁻¹ • x` | 5 | 2 | normalization on the device |
-| `Tensor.matVecMul`, `vecMatMul`, `matMul` | 1 | 1 | a fresh output (`tensorGemvNew`/`tensorGemmNew`, not filled) and the GEMV/GEMM kernel; a wide GEMV (fewer than 512 rows of at least 4096 columns) splits rows over work-groups: 2 launches, 2 allocations; a GEMM with a small output (fewer than 64 tiles of 16×16) and a long inner dimension splits `k` (split-K): 2 launches, 2 allocations |
-| `TensorRingOps.tensorGemm` with a batch | 1 | 0 | the batch is grid dimension 2 when it merges to one axis; otherwise one launch per batch index (host loop, no sync). `conjA`/`conjB` and `beta = none` are build options of the kernel |
+| `inner (CL Float32) x y`, `tensorSum` | 1 (2 from `2^14` entries) | 1 (2) | NumLean's lanes into a fresh output, which is the pending result |
+| `RNorm.rnorm x` | 2 | 1 | `sqrt` of the pending dot, in place |
+| `(inner x y) • z + w` / `Axpy.axpy (inner x y) x y` | 3 / 2 | 1 / 1 | the scalar never reaches the host: a pending `real` parameter of a generated kernel is read on the device |
+| `(RNorm.rnorm x)⁻¹ • x` | 4 | 1 | normalization on the device |
+| `Tensor.matVecMul`, `vecMatMul`, `matMul` | 1 | 1 | one launch into a fresh output that it stores entirely (`Ops.gemvNewD`, `Ops.gemmNewD`: operands read through their layouts, nothing gathered or filled) |
+| `TensorRingOps.tensorGemm` with a batch | 2 | 1 | the fresh product of the whole batch (one launch of `gemmRegB`), then its update into `C` |
 | `x.map f`, `Tensor.zipWith f x y` (and `cmap`, `czipWith`) | 1 | 0 | one kernel printed from `f`'s `MapExpr` |
 | `x.mapMax f`, `x.mapSum f` (and `cmapMax`, `cmapSum`) | 2 | 2 | the partials and the pending result |
 | `Tensor.maxEntry`, `sumExpSub` / `logSumExp` / `softmax` | 2 / 2 / 6 / 6 | 2 / 2 / 4 / 4 | NumLean's definitions on the kernel maps |
 | `Tensor.gather x map` | 1 | 2 | the table is uploaded per call: `8m` bytes up |
-| `Tensor.scatterAdd`, injective destination | 1 | 0 | |
-| `Tensor.scatterAdd`, non-injective destination (row sums, all into one) | 1 | 3 | host-built CSR, `8·(2·ndest + 1 + N)` bytes up; no atomics |
+| `Tensor.scatterAdd`, injective or not (row sums, all into one) | 1 | 0 | NumLean's `scatterRedN`: one work item per destination, its contributions in order; no atomics (where NumLean's plan does not apply, the hand-written kernel: a host-built CSR, 3 allocations) |
 | slices, `reshape`, `reindex`, `curry`, `uncurry` | 0 | 0 | views over the same storage |
 | `InjectiveView.set` / `fill` | 1 / 2 | 0 / 1 | `copySlice`; `fill` first `replicate`s |
 | `Tensor.replicate x` | 1 | 1 | |

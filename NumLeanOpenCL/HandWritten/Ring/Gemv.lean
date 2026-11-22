@@ -1,6 +1,6 @@
 module
 
-public import NumLeanOpenCL.Data.Ring.Reduce
+public import NumLeanOpenCL.HandWritten.Ring.Reduce
 public import NumLeanOpenCL.Spec.Gemv
 
 /-!

@@ -1,9 +1,9 @@
 module
 
-public import NumLeanOpenCL.Data.Ring.Laws
-public import NumLeanOpenCL.Data.Ring.Reduce
-public import NumLeanOpenCL.Data.Ring.Gemv
-public import NumLeanOpenCL.Data.Ring.Gemm
+public import NumLeanOpenCL.HandWritten.Ring.Laws
+public import NumLeanOpenCL.HandWritten.Ring.Reduce
+public import NumLeanOpenCL.HandWritten.Ring.Gemv
+public import NumLeanOpenCL.HandWritten.Ring.Gemm
 
 /-!
 # Facts about the GEMV specification; the device reductions are admissible values

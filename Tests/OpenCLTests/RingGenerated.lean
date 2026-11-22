@@ -5,8 +5,8 @@ import NumLean.Kernel.Ring.TensorRingOps
 # NumLean's API on device tensors with the generated kernels as the tensor algebra
 
 `NumLean.KernelLang.deviceRingOps32` and `deviceRingOps64` (`NumLeanOpenCL/Kernel/Ring.lean`) are
-`TensorRingOps (CLBuffer K) (CL K)` by generated kernels. They are definitions; the instance of the library is
-the one of the hand-written kernels. Here NumLean's API (`Axpy.axpy`, `inner`, `Tensor.sum`, `Tensor.matVecMul`,
+`TensorRingOps (CLBuffer K) (CL K)` by generated kernels, and the instances of the library
+(`Kernel/RingInstance.lean`). Here NumLean's API (`Axpy.axpy`, `inner`, `Tensor.sum`, `Tensor.matVecMul`,
 `Tensor.matMul`) is elaborated **with the generated structure as the instance** (the functions below take the
 instance as an argument, and `run` passes `deviceRingOps32`/`deviceRingOps64`), and its results on device tensors
 are compared with the results of the same API on host tensors (NumLean's host instance):
@@ -156,10 +156,11 @@ def launchCounts : IO Unit := do
     -- gathers and the update)
     ← one "tensorGer" (fun (y : CLFloat32^[an]) => T.tensorGer a v idm v idm y amap hamap) (up (vec an (g Float32 47))) 1 0 0,
     -- `Ops.gemmNewD`: one launch of `gemmRegB` for the batch, the plain operands read as they are, `alpha` in the
-    -- kernel (NumLean `kp-device`; before, two gathers, the product and a scaling); its fresh output starts from
-    -- zeros (the fill: the driver does not see that the kernel stores every entry)
+    -- kernel (NumLean `kp-device`; before, two gathers, the product and a scaling); its fresh output is never
+    -- filled: the launch carries NumLean's proof that it stores every entry (`Kernel.runNewCovered`,
+    -- `GemmB.Lemmas.regB_covers`, 2026-11-22; before, one fill)
     ← one "tensorGemmNew" (fun (y : CLFloat32^[bn]) => T.tensorGemmNew false false a B bmap y bmap)
-      (up (vec bn (g Float32 48))) 1 1 1]
+      (up (vec bn (g Float32 48))) 1 0 1]
   IO.println s!"RingGenerated: one call of a method of deviceRingOps32 (launches of generated code + fills): \
     {"; ".intercalate (lines.map (·.2))}"
   check (lines.all (·.1)) "RingGenerated: the launches of a method are not the expected ones (see above)"
@@ -170,18 +171,18 @@ def run : IO Unit := do
   let n32 ← generated (@api Float32 _ _ _ _ _ _ _ _ _ _ _ _ _ deviceRingOps32 "the generated kernels")
   check (n32 > 0) "RingGenerated: the API with deviceRingOps32 launched no generated code"
   -- with the hand-written structure it launches none: the same checks pass
-  let w32 ← generated (@api Float32 _ _ _ _ _ _ _ _ _ _ _ _ _ instTensorRingOpsCLBuffer "the hand-written kernels")
+  let w32 ← generated (@api Float32 _ _ _ _ _ _ _ _ _ _ _ _ _ HandWritten.tensorRingOps "the hand-written kernels")
   check (w32 == 0) s!"RingGenerated: the API with the hand-written structure launched {w32} generated kernels"
-  -- with the instance of the library (`Kernel/RingInstance.lean`, 2026-11-22: the hand-written kernels with the
-  -- reductions by generated kernels) it launches the generated reductions only: one launch each for the one
-  -- `inner` and the one `Tensor.sum` of the API, on vectors of fewer than 2^14 entries
-  let h32 ← generated (api Float32 "the instance of the library (the reductions generated)")
-  check (h32 == 2) s!"RingGenerated: the API with the instance of the library launched {h32} generated kernels, expected 2"
+  -- with the instance of the library (`Kernel/RingInstance.lean`: since 2026-11-22 the generated structure itself;
+  -- before, the hand-written kernels with the generated reductions, 2 launches) it launches what the generated
+  -- structure launches
+  let h32 ← generated (api Float32 "the instance of the library")
+  check (h32 == n32) s!"RingGenerated: the API with the instance of the library launched {h32} generated kernels, expected {n32}"
   if ← hasFp64 then
     let n64 ← generated (@api Float64 _ _ _ _ _ _ _ _ _ _ _ _ _ deviceRingOps64 "the generated kernels")
     check (n64 > 0) "RingGenerated: the API with deviceRingOps64 launched no generated code"
   else IO.println "RingGenerated: Float64 skipped (the device has no double precision)"
   IO.println s!"RingGenerated: the API launches generated code with deviceRingOps32 as the instance ({n32} \
-    launches), none with the hand-written structure, the two reductions with the instance of the library"
+    launches), none with the hand-written structure, the same with the instance of the library"
 
 end OpenCLTests.RingGenerated

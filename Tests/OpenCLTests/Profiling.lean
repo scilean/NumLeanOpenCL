@@ -9,7 +9,8 @@ import OpenCLTests.RingReduce
 Profiling must be chosen before OpenCL is initialised, so the profiling run is a child process: this
 executable run with `--profile` (see `Tests.lean`). The child
 1. calls `enableProfiling` (`profilingEnabled` is then true, `takeKernelTimes` is `#[]` and costs no sync);
-2. runs, on `(CL Float32)^[4096]`, a `replicate`, an `Axpy.axpy` and an `inner` (through NumLean's API, counted);
+2. runs, on `(CL Float32)^[4096]`, a `replicate`, an `Axpy.axpy` and an `inner` (through NumLean's API with the
+   hand-written structure `HandWritten.tensorRingOps`, whose kernels have names, counted);
 3. checks that `takeKernelTimes` names the kernels `fill`, `ring_axpy`, `reduce_dot_stage1` and `reduce_stage2`,
    that their launches add up to the `kernelLaunches` delta (4) and that every time is positive, that the take
    costs exactly one host sync, and that a second take is `#[]` and costs nothing;
@@ -44,10 +45,11 @@ def workload : IO (Float32^[n] × Float32 × OpenCL.Counters) := do
   let cell ← IO.mkRef (some y)
   let ((z, d), c) ← OpenCL.withCounters do
     let a ← inside (fun (c : Float32) => (Tensor.replicate (I := Fin n) (OpenCLType.toDevice c : CL Float32))) 1.5
-    -- the hand-written structure, named: the profile of its kernels is what is checked (the instance of the
-    -- library takes the generated reductions since `Kernel/RingInstance.lean`)
-    let r? ← cell.modifyGet fun o => (o.map fun y => (Axpy.axpy (2 : CL Float32) a y,
-      letI : TensorRingOps (CLBuffer Float32) CLFloat32 := instTensorRingOpsCLBuffer; inner (CL Float32) a a), none)
+    -- the hand-written structure, named: the profile of its named kernels is what is checked (the instance of the
+    -- library is NumLean's kernel language since `Kernel/RingInstance.lean`, whose kernels are all `kmain`)
+    let r? ← cell.modifyGet fun o => (o.map fun y =>
+      letI : TensorRingOps (CLBuffer Float32) CLFloat32 := HandWritten.tensorRingOps
+      (Axpy.axpy (2 : CL Float32) a y, inner (CL Float32) a a), none)
     let some (z, d) := r? | throw (IO.userError "lost")
     pure (z, d)
   let zH : Float32^[n] ← inside Tensor.toHost z

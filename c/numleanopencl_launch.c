@@ -634,9 +634,34 @@ typedef struct {
     uint8_t ndims[KF_MAXB];
     lean_object* bufs[KF_MAXB];  // borrowed from `ins`
     int64_t ints[KF_MAXP];
-    const uint8_t* reals[KF_MAXP];  // a `real`: the bytes of its value
+    const uint8_t* reals[KF_MAXP];  // a `real`: the bytes of its value (zeros for a pending scalar)
+    lean_object* rpend[KF_MAXP];    // a `real` that is a pending scalar: its buffer object (borrowed), else NULL
     lean_object* arrs[KF_MAXP];     // a small array of reals: the array of its components (borrowed)
+    int npend;                      // the pending scalars among the reals and the components of small arrays
 } kf_args;
+
+// The bytes of a pending scalar's value in the arguments (it is read on the device).
+static const uint8_t kf_zeros[16] = {0};
+
+// A real parameter or a component of one: the bytes of a host scalar (a scalar array of `eb` bytes), or a pending
+// scalar (a buffer object of one element of `eb` bytes). 0: neither.
+static int kf_real_ok(lean_object* v, size_t eb) {
+    if (lean_is_scalar(v)) return 0;
+    if (lean_is_sarray(v)) return lean_sarray_size(v) == eb;
+    if (!lean_is_external(v)) return 0;
+    if (((numleanopencl_buffer*)lean_get_external_data(v))->elem_bytes != eb) return 0;
+    numleanopencl_view w;
+    numleanopencl_view_of(lean_box(eb), v, &w);
+    return !w.is_host && w.count == 1 && w.mem != NULL;
+}
+
+// The device memory of a pending scalar (checked by `kf_real_ok`), or NULL for a host scalar.
+static cl_mem kf_real_mem(lean_object* v, size_t eb) {
+    if (lean_is_sarray(v)) return NULL;
+    numleanopencl_view w;
+    numleanopencl_view_of(lean_box(eb), v, &w);
+    return w.mem;
+}
 
 // Reads a list of small naturals (at most 4) into `out`; -1 when it is not one.
 static int kf_list(b_lean_obj_arg l, size_t* out) {
@@ -657,6 +682,7 @@ static int kf_read(const kf_plan* p, size_t eb, b_lean_obj_arg params,
                    b_lean_obj_arg ins, b_lean_obj_arg gdims, uint8_t mode, b_lean_obj_arg jm, kf_args* a) {
     uint8_t np = p->np, nb = p->nb;
     const uint8_t* pkind = p->pkind;
+    a->npend = 0;
     int ngd = kf_list(gdims, a->gdims);
     if (ngd < 0) return 0;
     a->ngd = (uint8_t)ngd;
@@ -718,13 +744,17 @@ static int kf_read(const kf_plan* p, size_t eb, b_lean_obj_arg params,
             a->ints[i] = lean_scalar_to_int64(v);
             KF_NUM(a->ints[i]);
         } else if (pkind[i] == 1) {
-            if (lean_is_scalar(v) || !lean_is_sarray(v) || lean_sarray_size(v) != eb) return 0;
-            a->reals[i] = lean_sarray_cptr(v);
+            if (!kf_real_ok(v, eb)) return 0;
+            int pend = !lean_is_sarray(v);
+            a->reals[i] = pend ? kf_zeros : lean_sarray_cptr(v);
+            a->rpend[i] = pend ? v : NULL;
+            a->npend += pend;
         } else {
             if (lean_is_scalar(v) || !lean_is_array(v)) return 0;
             for (size_t c = 0; c < lean_array_size(v); c++) {
                 lean_object* x = lean_array_get_core(v, c);
-                if (lean_is_scalar(x) || !lean_is_sarray(x) || lean_sarray_size(x) != eb) return 0;
+                if (!kf_real_ok(x, eb)) return 0;
+                a->npend += !lean_is_sarray(x);
             }
             a->arrs[i] = v;
         }
@@ -779,19 +809,30 @@ static lean_obj_res kf_miss(lean_obj_arg ins, lean_obj_arg init) {
     return r;
 }
 
+// `scalarPending (x : @& α) : Bool`: a device scalar is pending when its object is a buffer object (an external
+// object), not the bytes of a host value (a scalar array).
+LEAN_EXPORT uint8_t numleanopencl_scalar_pending(b_lean_obj_arg x) {
+    return !lean_is_scalar(x) && lean_is_external(x);
+}
+
 // `kfast (k : @& Kernel) (prec : UInt8) (params : @& α) (ins : β) (gdims : @& List Nat) (mode : UInt8)
 // (jm : @& Nat) (init : CLBufferObj) : KFast β`: one launch of the generated code of `k` when its plan and the
 // decision of this launch are known (see above): `KFast.hit out` with the buffer of the output after the launch,
 // else `KFast.miss ins init` (nothing was done). `mode` 0: the launch stores into the buffer `init` (`jm` is its
 // number of scalars); 1: it reads and stores into the buffer of the input `jm`; 2: into a fresh buffer of `jm`
 // scalars, uninitialised when the plan says that the launch stores every scalar of it, else filled with zeros
-// first (one launch of the fill kernel, as the driver in Lean does). `ins` and `init` are owned: a buffer that is stored
+// first (one launch of the fill kernel, as the driver in Lean does); 3: as 2, never filled (the caller proved
+// that the launch stores every scalar: `Kernel.runNewCovered`). `ins` and `init` are owned: a buffer that is stored
 // into is written in place when this call holds its only reference (through `ins`: when `ins` and the `AnyBuf`
 // are held by nothing else), and is copied on the device first otherwise.
 LEAN_EXPORT lean_obj_res numleanopencl_kfast(b_lean_obj_arg k, uint8_t prec, b_lean_obj_arg params, lean_obj_arg ins,
                                              b_lean_obj_arg gdims, uint8_t mode, b_lean_obj_arg jm,
                                              lean_obj_arg init) {
     if (lean_is_scalar(k)) return kf_miss(ins, init);
+    // mode 3: a fresh output that the caller proved the launch stores entirely (`Kernel.runNewCovered`): mode 2
+    // without the fill
+    int proved = mode == 3;
+    if (proved) mode = 2;
     // the header of the plan and the decisions are read under the mutex; a plan is never removed
     pthread_mutex_lock(&g_kf_mutex);
     kf_plan* p = kf_find(k, prec);
@@ -803,7 +844,7 @@ LEAN_EXPORT lean_obj_res numleanopencl_kfast(b_lean_obj_arg k, uint8_t prec, b_l
     if (a.ng == 0 || a.m == 0 || p->lsize == 0) return kf_miss(ins, init);
     // a fresh output that the plan does not show stored entirely starts from zeros (`freshObj m false` of the driver
     // in Lean: the fill kernel of `CLBuffer.replicate`)
-    int zero_fill = mode == 2 && !(p->covers && a.m == a.ng * p->outw);
+    int zero_fill = mode == 2 && !proved && !(p->covers && a.m == a.ng * p->outw);
     if (mode == 0) {
         // the initial contents are the buffer of a tensor of `m` scalars
         if (lean_is_scalar(init) || !lean_is_external(init)) return kf_miss(ins, init);
@@ -826,7 +867,9 @@ LEAN_EXPORT lean_obj_res numleanopencl_kfast(b_lean_obj_arg k, uint8_t prec, b_l
         }
     }
     pthread_mutex_unlock(&g_kf_mutex);
-    if (!ck || (alias && mode != 1)) return kf_miss(ins, init);
+    // a pending real is read on the device only in the packed text, whose reals are a value and a pointer
+    // (`packText`); in the other text it is a value, which the driver in Lean reads back
+    if (!ck || (alias && mode != 1) || (a.npend > 0 && !packed)) return kf_miss(ins, init);
 
     // The buffers: this call takes its own reference to each and releases `ins`, so that the buffer to store
     // into is exclusive here exactly when `ins` held its only reference.
@@ -887,7 +930,9 @@ LEAN_EXPORT lean_obj_res numleanopencl_kfast(b_lean_obj_arg k, uint8_t prec, b_l
     if (e == CL_SUCCESS) {
         // The arguments in the order of the text. With the packed text the integers by value (the roles with
         // the bit 128) are taken out, in order, into vectors of 16 that follow the other arguments.
-        numleanopencl_arg args[KF_MAXR + 4];
+        numleanopencl_arg args[2 * KF_MAXR + 4];
+        cl_mem rmems[2 * KF_MAXR];  // the pointers of the reals of the packed text
+        size_t nrm = 0;
         int64_t i64s[KF_MAXR];
         int32_t i32s[KF_MAXR];
         int64_t pk64[4][16] = {{0}};
@@ -942,9 +987,25 @@ LEAN_EXPORT lean_obj_res numleanopencl_kfast(b_lean_obj_arg k, uint8_t prec, b_l
             case 7:
                 if (x >= p->np) bad = 1;
                 else if (p->pkind[x] == 0) KF_INT(a.ints[x]);
-                else if (p->pkind[x] == 1) args[na++] = (numleanopencl_arg){eb, a.reals[x]};
-                else if (y >= lean_array_size(a.arrs[x])) bad = 1;
-                else args[na++] = (numleanopencl_arg){eb, lean_sarray_cptr(lean_array_get_core(a.arrs[x], y))};
+                else if (p->pkind[x] == 1) {
+                    // the value, and with the packed text the pointer: the pending scalar's buffer, or null
+                    args[na++] = (numleanopencl_arg){eb, a.reals[x]};
+                    if (packed) {
+                        rmems[nrm] = a.rpend[x] ? kf_real_mem(a.rpend[x], eb) : NULL;
+                        args[na++] = (numleanopencl_arg){sizeof(cl_mem), &rmems[nrm]};
+                        nrm++;
+                    }
+                } else if (y >= lean_array_size(a.arrs[x])) bad = 1;
+                else {
+                    lean_object* c = lean_array_get_core(a.arrs[x], y);
+                    int pend = !lean_is_sarray(c);
+                    args[na++] = (numleanopencl_arg){eb, pend ? kf_zeros : lean_sarray_cptr(c)};
+                    if (packed) {
+                        rmems[nrm] = pend ? kf_real_mem(c, eb) : NULL;
+                        args[na++] = (numleanopencl_arg){sizeof(cl_mem), &rmems[nrm]};
+                        nrm++;
+                    }
+                }
                 break;
             case 8:
                 small = 1;

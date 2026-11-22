@@ -2,6 +2,7 @@ module
 
 public import NumLeanOpenCL.Data.Ring.Basic
 public import NumLean.Interface.Host.Internal.TensorScatter
+public import NumLean.Interface.TensorScatter
 
 /-!
 # `tensorScatterAdd` without atomics
@@ -105,5 +106,14 @@ theorem toVector_tensorScatterAdd {m n : Nat} {r : Rank} {shape : Shape r}
   ArrayType.toVector_tensorScatterAdd src srcMap dst dstMap
 
 end CLScalar
+
+/-- **The hand-written ordered scatter-add on device tensors**, every call `CLScalar.tensorScatterAdd`: a reference,
+not an instance. The instances are NumLean's kernel with this kernel where NumLean has none
+(`Kernel/Scatter.lean`). -/
+@[reducible] def HandWritten.tensorScatterAddOps {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] {KCL : Type}
+    [OpenCLType K KCL] [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)]
+    [RingOps K] [Star K] [RingOps (CL K)] [Star (CL K)] [CLRingScalar K (CL K)] :
+    TensorScatterAddOps (CLBuffer K) (CL K) where
+  tensorScatterAdd := CLScalar.tensorScatterAdd
 
 end NumLean

@@ -1,13 +1,15 @@
 module
 
-public import NumLeanOpenCL.Data.Ring.Instances
+public import NumLeanOpenCL.HandWritten.Ring.Instances
 public import NumLeanOpenCL.Data.Scalar.Rounding
 
 /-!
-# NumLean's rounding laws on device tensors
+# NumLean's rounding laws for the hand-written kernels
 
 `LawfulRoundingTensorRingOps (CLBuffer K) (CL K)` for `Float32`, `Float64` and
-`LawfulRoundingComplexTensorRingOps (CLBuffer K) (CL K)` for `Complex32`, `Complex64`: the bounds of every
+`LawfulRoundingComplexTensorRingOps (CLBuffer K) (CL K)` for `Complex32`, `Complex64`, of the reference
+`HandWritten.tensorRingOps` (`HandWritten.lawfulRoundingFloat32`, …; the instances of the library are NumLean's
+kernels, `Kernel/RingInstance.lean`, with NumLean's theorems): the bounds of every
 `TensorRingOps` kernel against the exact real (complex) result, valid for every order of the operations.
 
 * The reductions (`tensorSum`, `tensorDot`, `tensorGemv`, `tensorGemm`) are admissible values
@@ -26,6 +28,8 @@ complex `K` (`CLScalar.lawfulRoundingComplexTensorRingOps`) from these agreement
 public section
 
 namespace NumLean
+
+attribute [local instance] HandWritten.tensorRingOps
 
 open Tensor
 
@@ -285,19 +289,27 @@ end CLScalar
 
 /-! ### The instances -/
 
-instance : LawfulRoundingTensorRingOps (CLBuffer Float32) CLFloat32 :=
+/-- The rounding laws of the hand-written tensor algebra on `CLFloat32`. -/
+theorem HandWritten.lawfulRoundingFloat32 :
+    @LawfulRoundingTensorRingOps (CLBuffer Float32) CLFloat32 _ _ _ _ HandWritten.tensorRingOps :=
   CLScalar.lawfulRoundingTensorRingOps CLFloat32.toReal_def CLFloat32.isFinite_toHost
     CLFloat32.unitRoundoff_eq CLFloat32.underflowBound_eq (fun _ h => h)
 
-instance : LawfulRoundingTensorRingOps (CLBuffer Float64) CLFloat64 :=
+/-- The rounding laws of the hand-written tensor algebra on `CLFloat64`. -/
+theorem HandWritten.lawfulRoundingFloat64 :
+    @LawfulRoundingTensorRingOps (CLBuffer Float64) CLFloat64 _ _ _ _ HandWritten.tensorRingOps :=
   CLScalar.lawfulRoundingTensorRingOps CLFloat64.toReal_def CLFloat64.isFinite_toHost
     CLFloat64.unitRoundoff_eq CLFloat64.underflowBound_eq (fun _ h => h)
 
-instance : LawfulRoundingComplexTensorRingOps (CLBuffer Complex32) CLComplex32 :=
+/-- The rounding laws of the hand-written tensor algebra on `CLComplex32`. -/
+theorem HandWritten.lawfulRoundingComplex32 :
+    @LawfulRoundingComplexTensorRingOps (CLBuffer Complex32) CLComplex32 CLFloat32 _ _ _ _ _ HandWritten.tensorRingOps :=
   CLScalar.lawfulRoundingComplexTensorRingOps (R := Float32) CLComplex32.toComplex_toHost
     CLComplex32.isFinite_toHost CLFloat32.unitRoundoff_eq CLFloat32.underflowBound_eq (fun _ h => h)
 
-instance : LawfulRoundingComplexTensorRingOps (CLBuffer Complex64) CLComplex64 :=
+/-- The rounding laws of the hand-written tensor algebra on `CLComplex64`. -/
+theorem HandWritten.lawfulRoundingComplex64 :
+    @LawfulRoundingComplexTensorRingOps (CLBuffer Complex64) CLComplex64 CLFloat64 _ _ _ _ _ HandWritten.tensorRingOps :=
   CLScalar.lawfulRoundingComplexTensorRingOps (R := Float64) CLComplex64.toComplex_toHost
     CLComplex64.isFinite_toHost CLFloat64.unitRoundoff_eq CLFloat64.underflowBound_eq (fun _ h => h)
 

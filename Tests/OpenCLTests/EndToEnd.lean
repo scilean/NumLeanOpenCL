@@ -15,8 +15,10 @@ methods, no `via*` helpers): `x + y`, `x - y`, `a • x`, `-x`, `Axpy.axpy a x y
 reduction result).
 
 **Reference.** The same expression on `Float32^[n]` (host data made with `Tensor.ofFn`, uploaded with
-`Tensor.ofHost`), host scalars being the `toHost` of the device ones; `Axpy.axpy` on the host is NumLean's
-generic loop `instTensorRingOpsOfArrayType`, named: NumLean's default `TensorRingOps` of `Buffer Float32` is the size dispatch `Host.tensorRingOpsAuto32` since NumLean `4da3d31d` (fused compiled kernels from a threshold on, whose bits depend on the size class: on floats NumLean promises the rounding law only). Data: `±(1 + k/1000)·2^e`,
+`Tensor.ofHost`), host scalars being the `toHost` of the device ones; `Axpy.axpy` on the host is NumLean's kernel
+structure `tensorRingOpsOfKernels` interpreted on host tensors, the same fused kernel as the instance of the
+device (since 2026-11-22; before, the hand-written kernel and NumLean's generic loop `instTensorRingOpsOfArrayType`,
+whose `a * x + y` rounds twice). Data: `±(1 + k/1000)·2^e`,
 `e ∈ [-10, 10]`, some `-0`, a subnormal every few entries and some `±2^±30` factors, with the
 seeds `0, 1000, …, 4000` for the five operands `x y z w v`.
 
@@ -195,10 +197,10 @@ def elementwise (n : Nat) (h : HOps n) : IO Unit := do
   tc "2.5 • x" (fun o => (2.5 : CL Float32) • o.x) ((2.5 : Float32) • h.x) (wantN n (cnt 1 0))
   tc "toDevice a • x" (fun o => (OpenCLType.toDevice aH : CL Float32) • o.x) (aH • h.x) (wantN n (cnt 1 0))
   tc "-x" (fun o => -o.x) (-h.x) (wantN n (cnt 1 0))
-  tc "Axpy.axpy 2.5 x y" (fun o => Axpy.axpy (2.5 : CL Float32) o.x o.y) (letI : TensorRingOps (Buffer Float32) Float32 := instTensorRingOpsOfArrayType; Axpy.axpy (2.5 : Float32) h.x h.y)
+  tc "Axpy.axpy 2.5 x y" (fun o => Axpy.axpy (2.5 : CL Float32) o.x o.y) (letI : TensorRingOps (Buffer Float32) Float32 := KernelLang.tensorRingOpsOfKernels; Axpy.axpy (2.5 : Float32) h.x h.y)
     (wantN n (cnt 1 0))
   tc "Axpy.axpy (toDevice a) x y" (fun o => Axpy.axpy (OpenCLType.toDevice aH : CL Float32) o.x o.y)
-    (letI : TensorRingOps (Buffer Float32) Float32 := instTensorRingOpsOfArrayType; Axpy.axpy aH h.x h.y) (wantN n (cnt 1 0))
+    (letI : TensorRingOps (Buffer Float32) Float32 := KernelLang.tensorRingOpsOfKernels; Axpy.axpy aH h.x h.y) (wantN n (cnt 1 0))
   tc "((x + y) - z) + w" (fun o => ((o.x + o.y) - o.z) + o.w) (((h.x + h.y) - h.z) + h.w) (wantN n (cnt 3 0))
   if hn : 0 < n then
     let aP := h.v[(⟨0, hn⟩ : Fin n)]
@@ -207,7 +209,7 @@ def elementwise (n : Nat) (h : HOps n) : IO Unit := do
     let vP ← scalarCase (n := n) "v[0]" h (pend hn) (cnt 0 (if n == 1 then 0 else 1))
     check (vP.toBits == aP.toBits) s!"n={n} v[0]: read {vP}, expected {aP}"
     tc "v[0] • x" (fun o => pend hn o • o.x) (aP • h.x) (cnt 1 (if n == 1 then 0 else 1))
-    tc "Axpy.axpy v[0] x y" (fun o => Axpy.axpy (pend hn o) o.x o.y) (letI : TensorRingOps (Buffer Float32) Float32 := instTensorRingOpsOfArrayType; Axpy.axpy aP h.x h.y)
+    tc "Axpy.axpy v[0] x y" (fun o => Axpy.axpy (pend hn o) o.x o.y) (letI : TensorRingOps (Buffer Float32) Float32 := KernelLang.tensorRingOpsOfKernels; Axpy.axpy aP h.x h.y)
       (cnt 1 (if n == 1 then 0 else 1))
 
 /-- `inner` and `rnorm` and the compound expressions. Returns the worst `|gpu − seq| / bound` of `inner`. -/
@@ -243,7 +245,7 @@ def reductions (n : Nat) (h : HOps n) : IO Float := do
   tc "(inner x y) • z + w" (fun o => (inner (CL Float32) o.x o.y) • o.z + o.w) (sDot • h.z + h.w)
     (if n == 0 then cnt 1 1 else if n < 2 ^ 14 then cnt 3 1 else cnt 4 2)
   tc "Axpy.axpy (inner x y) x y" (fun o => Axpy.axpy (inner (CL Float32) o.x o.y) o.x o.y)
-    (letI : TensorRingOps (Buffer Float32) Float32 := instTensorRingOpsOfArrayType; Axpy.axpy sDot h.x h.y)
+    (letI : TensorRingOps (Buffer Float32) Float32 := KernelLang.tensorRingOpsOfKernels; Axpy.axpy sDot h.x h.y)
     (if n == 0 then cnt 1 1 else if n < 2 ^ 14 then cnt 2 1 else cnt 3 2)
   let inv := fun (o : Ops n) => (RNorm.rnorm o.x : CL Float32)⁻¹
   let sInv ← valueOf h inv

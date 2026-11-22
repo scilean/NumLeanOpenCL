@@ -22,13 +22,12 @@ of the same host tensors.
 **Comparisons.**
 * `gather`, `scatterAdd`, `View.scatterAdd` and the slice operations (`extract`, `set`, `fill`) are compared
   **bit for bit**; any mismatch fails. Scatter-add adds in NumLean's order in both paths, gather copies.
-* `matVecMul` and `vecMatMul`: rows of fewer than `gemvTreeMinCols = 128` terms use NumLean's order, so the result
-  must be bit for bit NumLean's host result. Longer rows (the 256-lane tree) must be within the Phase 5 GEMV bound
-  `2·γ(c+4)·W_i + (c+4)·2·2^-126` of the sequential host result (`α = 1`, `β = 0`, `W_i = Σ|A||x|` over the `c`
-  terms of output `i`). The bitwise comparison and the largest ulp distance are printed.
-* `matMul`: within 2 ulp per element of the host result (Phase 5's failing tolerance; the kernel adds `k` in
-  NumLean's order, so 0 mismatches are expected); mismatches and largest ulp are printed. The host result is
-  NumLean's generic loop `instTensorRingOpsOfArrayType`, named: NumLean's default `TensorRingOps` of `Buffer Float32` is the size dispatch `Host.tensorRingOpsAuto32` since NumLean `4da3d31d` (fused compiled kernels from a threshold on, whose bits depend on the size class: on floats NumLean promises the rounding law only).
+* `matVecMul`, `vecMatMul` and `matMul` (the instance is NumLean's kernel language since 2026-11-22: lanes and
+  fused multiply-adds): **bit for bit the kernels interpreted on the host** (`KernelLang.tensorRingOpsOfKernels` on
+  `Buffer Float32`), and within the GEMV bound `2·γ(c+4)·W_i + (c+4)·2·2^-126` of NumLean's sequential result
+  (`instTensorRingOpsOfArrayType`, `W_i = Σ|A||x|` over the `c` terms of output `i`; for `matMul` `c = k`). The
+  bitwise comparison with the sequential result and the largest ulp distance are printed. (Before, the
+  hand-written kernels, whose short rows and products were NumLean's order bit for bit.)
 * `inner` of an extracted row: the Phase 5 sanity bound of `OpenCLTests.RingReduce.seqBound`.
 
 **Counters.** The exact `OpenCL.Counters` delta of each expression on exclusive device operands is asserted
@@ -154,52 +153,61 @@ def colW (A x : Array Float32) (m n : Nat) : Array Float :=
 
 /-! ### `matVecMul`, `vecMatMul`, `matMul` -/
 
-/-- NumLean's `matVecMul`/`vecMatMul`/`matMul` write a fresh output (`tensorGemvNew`/`tensorGemmNew`): one
-allocation, not filled, and the one GEMV/GEMM launch, for `m` rows of `n` terms; a wide GEMV (few long rows) is
-split over work-groups: one more launch and one more allocation (`OpenCLTests.RingGemv.gemvSplitExtra`). -/
-def gemvCounters (m n : Nat) : OpenCL.Counters :=
-  if m == 0 then {} else
-  let x := OpenCLTests.RingGemv.gemvSplitExtra m n
-  cnt (1 + x) (1 + x)
+/-- NumLean's `matVecMul`/`vecMatMul`/`matMul` write a fresh output (`tensorGemvNew`/`tensorGemmNew`): one launch
+into a fresh output that it stores entirely (`Ops.gemvNewD`, `Ops.gemmNewD`; the operands read through their
+layouts, nothing gathered, nothing filled). Re-pinned 2026-11-22 (the instance is NumLean's kernel language; the
+hand-written kernels split wide GEMVs and long GEMMs, `OpenCLTests.RingGemv.gemvSplitExtra`). -/
+def gemvCounters (m : Nat) : OpenCL.Counters :=
+  if m == 0 then {} else cnt 1 1
 
-/-- `vecMatMul x A` is the GEMV of the transposed `A`: `n` rows of stride 1 in `A`, so from 64 rows on the
-column-major kernel `gemv_cm`, with one more launch and allocation when it takes several column slices
-(`OpenCLTests.RingGemv.gemvCmExtra`). -/
-def vecMatCounters (m n : Nat) : OpenCL.Counters :=
-  if n == 0 then {} else
-  if n ≥ 64 then
-    let x := OpenCLTests.RingGemv.gemvCmExtra n m
-    cnt (1 + x) (1 + x)
-  else gemvCounters n m
+/-- `W_ij = Σ_k |A_ik|·|B_kj|` of `A B`. -/
+def mmW (A B : Array Float32) (m k n : Nat) : Array Float :=
+  Array.ofFn (n := m * n) fun e => Id.run do
+    let i := e.val / n
+    let j := e.val % n
+    let mut s := 0.0
+    for t in [0:k] do
+      s := s + (A[i * k + t]!).toFloat.abs * (B[t * n + j]!).toFloat.abs
+    return s
 
 def matVecCase (m n : Nat) : IO Unit := do
   let AH := hostMat m n 0
   let xH := hostVec n 5000
-  let ref := (Tensor.matVecMul AH xH).data.toArray
+  let seq := (letI : TensorRingOps (Buffer Float32) Float32 := instTensorRingOpsOfArrayType;
+    Tensor.matVecMul AH xH).data.toArray
+  let kref := (letI : TensorRingOps (Buffer Float32) Float32 := KernelLang.tensorRingOpsOfKernels;
+    Tensor.matVecMul AH xH).data.toArray
   let label := s!"matVecMul {m}x{n}"
   let got ← runTensor label (do return (← up AH, ← up xH))
-    (fun (p : Mat m n × Vec n) => Tensor.matVecMul p.1 p.2) (gemvCounters m n)
-  if n < OpenCL.Spec.gemvTreeMinCols then exactEq s!"{label} (short rows)" got ref
-  else gemvBound label n (rowW AH.data.toArray xH.data.toArray m n) got ref
+    (fun (p : Mat m n × Vec n) => Tensor.matVecMul p.1 p.2) (gemvCounters m)
+  exactEq s!"{label} (= the kernels interpreted on the host)" got kref
+  gemvBound label n (rowW AH.data.toArray xH.data.toArray m n) got seq
 
 def vecMatCase (m n : Nat) : IO Unit := do
   let AH := hostMat m n 0
   let xH := hostVec m 5000
-  let ref := (Tensor.vecMatMul xH AH).data.toArray
+  let seq := (letI : TensorRingOps (Buffer Float32) Float32 := instTensorRingOpsOfArrayType;
+    Tensor.vecMatMul xH AH).data.toArray
+  let kref := (letI : TensorRingOps (Buffer Float32) Float32 := KernelLang.tensorRingOpsOfKernels;
+    Tensor.vecMatMul xH AH).data.toArray
   let label := s!"vecMatMul {m}x{n}"
   let got ← runTensor label (do return (← up xH, ← up AH))
-    (fun (p : Vec m × Mat m n) => Tensor.vecMatMul p.1 p.2) (vecMatCounters m n)
-  if m < OpenCL.Spec.gemvTreeMinCols then exactEq s!"{label} (short rows)" got ref
-  else gemvBound label m (colW AH.data.toArray xH.data.toArray m n) got ref
+    (fun (p : Vec m × Mat m n) => Tensor.vecMatMul p.1 p.2) (gemvCounters n)
+  exactEq s!"{label} (= the kernels interpreted on the host)" got kref
+  gemvBound label m (colW AH.data.toArray xH.data.toArray m n) got seq
 
 def matMulCase (m k n : Nat) : IO Unit := do
   let AH := hostMat m k 0
   let BH := hostMat k n 7000
-  let ref := (letI : TensorRingOps (Buffer Float32) Float32 := instTensorRingOpsOfArrayType; Tensor.matMul AH BH).data.toArray
+  let seq := (letI : TensorRingOps (Buffer Float32) Float32 := instTensorRingOpsOfArrayType;
+    Tensor.matMul AH BH).data.toArray
+  let kref := (letI : TensorRingOps (Buffer Float32) Float32 := KernelLang.tensorRingOpsOfKernels;
+    Tensor.matMul AH BH).data.toArray
   let label := s!"matMul {m}x{k}x{n}"
   let got ← runTensor label (do return (← up AH, ← up BH))
-    (fun (p : Mat m k × Mat k n) => Tensor.matMul p.1 p.2) (gemvCounters (m * n) 0)
-  ulpEq label 2 got ref
+    (fun (p : Mat m k × Mat k n) => Tensor.matMul p.1 p.2) (gemvCounters (m * n))
+  exactEq s!"{label} (= the kernels interpreted on the host)" got kref
+  gemvBound label k (mmW AH.data.toArray BH.data.toArray m k n) got seq
 
 def matrices : IO Unit := do
   for (m, n) in [(1, 1), (17, 33), (5, 127), (5, 128), (31, 4096), (1000, 1000)] do
@@ -234,12 +242,15 @@ def scatterCase {r : Rank} {shape : Shape r} {n m : Nat} (label : String) (srcMa
     (fun (p : Vec n × Vec m) => Tensor.scatterAdd p.1 srcMap p.2 dstMap) want
   exactEq label got ref
 
-/-- The CSR path: `ndest` distinct destinations, `N` sources (Phase 5 (h)). -/
-def csr (ndest N : Nat) : OpenCL.Counters := cnt 1 3 (8 * (2 * ndest + 1 + N))
+/-- A scatter-add with repeated destinations (`ndest` distinct destinations, `N` sources): one launch of NumLean's
+`scatterRedN` (one work item per destination, its contributions in order; `Kernel/Scatter.lean`), nothing
+allocated or uploaded. Re-pinned 2026-11-22: the hand-written kernel built a CSR on the host, 3 allocations and
+`8·(2·ndest + 1 + N)` bytes up (Phase 5 (h)). -/
+def csr (_ndest _N : Nat) : OpenCL.Counters := cnt 1 0
 
 /-- Row sums of an `r × c` matrix (stored row-major in `r * c` elements) into `r` elements. -/
 def rowSums (r c : Nat) : IO Unit :=
-  scatterCase (n := r * c) (m := r) s!"scatterAdd row sums {r}x{c} (CSR)"
+  scatterCase (n := r * c) (m := r) s!"scatterAdd row sums {r}x{c} (repeated destinations)"
     (rowMajorAt (h(r).prod h(c)) (r * c) 0 (by simp [HTuple.numel]))
     ((Layout.contiguous1D (len := r) (n := r) 0 (by omega)).comp (FinHTupleMap.fstMap h(r) h(c)))
     (csr r (r * c))
@@ -248,7 +259,7 @@ def scatters : IO Unit := do
   for n in [31, 4096, 1000000] do
     scatterCase (n := n) (m := n) s!"scatterAdd contiguous n={n} (fast path)" (Layout.id h(n)) (Layout.id h(n))
       (cnt 1 0)
-    scatterCase (n := n) (m := 5) s!"scatterAdd all into one n={n} (CSR)" (Layout.id h(n))
+    scatterCase (n := n) (m := 5) s!"scatterAdd all into one n={n} (repeated destinations)" (Layout.id h(n))
       (FinHTupleMap.const h(n) h(5) h(2) (by simp)) (csr 1 n)
   rowSums 64 64
   rowSums 1000 1000
@@ -328,16 +339,20 @@ def algebra : IO Unit := do
     (do return (← up AH, ← up xH, ← up BH))
     (fun (p : Mat 17 33 × Vec 33 × Mat 5 17) =>
       (InjectiveView.set (p.2.2[2, :]&) (Tensor.matVecMul p.1 p.2.1).asView).data) (cnt 2 1)
+  -- the reference: the kernels of the instance interpreted on the host (since 2026-11-22; before, NumLean's loop)
   exactEq "B[2, :]& := A x" got
-    (InjectiveView.set (BH[2, :]&) (Tensor.matVecMul AH xH).asView).data.data.toArray
-  -- `matVecMul` of a submatrix view with a vector slice: short rows (5 terms), bit for bit
+    (letI : TensorRingOps (Buffer Float32) Float32 := KernelLang.tensorRingOpsOfKernels;
+      InjectiveView.set (BH[2, :]&) (Tensor.matVecMul AH xH).asView).data.data.toArray
+  -- `matVecMul` of a submatrix view with a vector slice: short rows (5 terms), bit for bit the kernels interpreted
+  -- on the host
   let A2 := hostMat 6 8 500
   let x2 := hostVec 8 11
   let got ← runTensor "View.matVecMul A[1:5, 2:7]& x[0:5]& (short rows)" (do return (← up A2, ← up x2))
     (fun (p : Mat 6 8 × Vec 8) => View.matVecMul (p.1[1:5, 2:7]&).toView (p.2[0:5]&).toView) (cnt 1 1)
   exactEq "View.matVecMul A[1:5, 2:7]& x[0:5]&" got
-    (View.matVecMul (A2[1:5, 2:7]&).toView (x2[0:5]&).toView).data.toArray
-  -- the same with 270 terms per row: the tree, within the GEMV bound
+    (letI : TensorRingOps (Buffer Float32) Float32 := KernelLang.tensorRingOpsOfKernels;
+      View.matVecMul (A2[1:5, 2:7]&).toView (x2[0:5]&).toView).data.toArray
+  -- the same with 270 terms per row: within the GEMV bound of NumLean's sequential result
   let A3 := hostMat 40 300 0
   let x3 := hostVec 300 3
   let got ← runTensor "View.matVecMul A[2:34, 10:280]& x[5:275]& (long rows)" (do return (← up A3, ← up x3))
@@ -347,7 +362,8 @@ def algebra : IO Unit := do
   let subx := (x3[5:275]&).toView.extract
   gemvBound "View.matVecMul A[2:34, 10:280]& x[5:275]&" 270
     (rowW subA.data.toArray subx.data.toArray 32 270) got
-    (View.matVecMul (A3[2:34, 10:280]&).toView (x3[5:275]&).toView).data.toArray
+    (letI : TensorRingOps (Buffer Float32) Float32 := instTensorRingOpsOfArrayType;
+      View.matVecMul (A3[2:34, 10:280]&).toView (x3[5:275]&).toView).data.toArray
   -- a row extracted from a matrix (2 launches, 2 allocations), then `inner` with a vector: one launch of the
   -- generated reduction into its output, which is the pending scalar (`Kernel/RingInstance.lean`; before, the two
   -- launches of the hand-written one)
@@ -367,13 +383,13 @@ def algebra : IO Unit := do
     (cnt 1 0)
   exactEq "View.scatterAdd slices" got
     (Tensor.View.scatterAdd (x[100:4000]&).toView (y[50:3950]&).toView).data.toArray
-  -- row sums through views: a 64×64 source view and a broadcast destination view (the CSR path)
+  -- row sums through views: a 64×64 source view and a broadcast destination view (repeated destinations)
   let src := hostVec 4096 0
   let dst := hostVec 64 7000
   let srcL : Layout (h(64).prod h(64)) h(4096) := rowMajorAt (h(64).prod h(64)) 4096 0 (by simp [HTuple.numel])
   let dstL : Layout (h(64).prod h(64)) h(64) :=
     (Layout.contiguous1D (len := 64) (n := 64) 0 (by omega)).comp (FinHTupleMap.fstMap h(64) h(64))
-  let got ← runTensor "View.scatterAdd row sums 64x64 (mkView, CSR)" (do return (← up src, ← up dst))
+  let got ← runTensor "View.scatterAdd row sums 64x64 (mkView, repeated destinations)" (do return (← up src, ← up dst))
     (fun (p : Vec 4096 × Vec 64) =>
       Tensor.View.scatterAdd (J := Fin 64 × Fin 64) (p.1.mkView srcL) (p.2.mkView dstL))
     (csr 64 4096)

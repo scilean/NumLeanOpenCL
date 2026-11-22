@@ -20,7 +20,7 @@ Unsafe code, used by the `@[implemented_by]` bodies of `Kernel/Run.lean` only:
 * `DevPlan.launch`: **one launch** (`CLBuffer.launchArgs`): the arguments bound from the roles of
   `Kernel.launchSig`, the device grid as `LaunchSig` says, every output stored into its buffer (a buffer of its
   own, or the buffer of an input: an update in place);
-* `runImpl`, `runInPlaceImpl`, `runAllImpl`, `runAllInPlaceImpl`, `runNewImpl`, `runAllNewImpl`,
+* `runImpl`, `runInPlaceImpl`, `runAllImpl`, `runAllInPlaceImpl`, `runNewImpl`, `runNewCoveredImpl`, `runAllNewImpl`,
   `runInPlaceArrImpl`: the bodies of the launches of `KernelOps`.
 
 **Ownership** (the rule of this library for updates in place, `c/numleanopencl_launch.c`): the buffer of an
@@ -110,7 +110,8 @@ from the device, and else over `axesSize gdims` groups along the last axis. -/
 unsafe def DevPlan.launch (p : DevPlan) (src options : String) (packed onto : Bool) (w : IntW)
     (bufs : Array CLBufferObj)
     (ebs : Array Nat) (nin : Nat) (sizes : Array Nat) (dims : Array (List Nat)) (gdims : List Nat)
-    (outs : Array OutSlot) (params : Array (Array ByteArray)) (allIn : Bool) : Array CLBufferObj :=
+    (outs : Array OutSlot) (params : Array (Array (ByteArray × Option CLBufferObj))) (allIn : Bool) :
+    Array CLBufferObj :=
   let nouts := outs.size
   -- the position among the buffers and the number of scalars of every output
   let slots : Array (Nat × Nat) := outs.map fun
@@ -132,22 +133,31 @@ unsafe def DevPlan.launch (p : DevPlan) (src options : String) (packed onto : Bo
   let wb : Nat := match w with
     | .i32 => 4
     | .i64 => 8
-  let (order, scalars, ints) := p.roles.zipIdx.foldl
-      (init := ((#[] : Array Nat), (#[] : Array ByteArray), (#[] : Array ByteArray)))
-      fun (order, scalars, ints) (role, r) =>
-    let sc (b : ByteArray) : Array Nat × Array ByteArray × Array ByteArray :=
+  -- the pointers of the `real` parameters of the packed text (`packText`): the buffer of a pending scalar, or an
+  -- empty buffer (a null pointer) for a host one; they follow the buffers of the launch
+  let nb0 := bufs.size
+  let (order, scalars, ints, extra) := p.roles.zipIdx.foldl
+      (init := ((#[] : Array Nat), (#[] : Array ByteArray), (#[] : Array ByteArray), (#[] : Array (CLBufferObj × Nat))))
+      fun (order, scalars, ints, extra) (role, r) =>
+    let sc (b : ByteArray) : Array Nat × Array ByteArray × Array ByteArray × Array (CLBufferObj × Nat) :=
       if packed && p.packs.getD r false then
-        (order, scalars, ints.push (b ++ ByteArray.mk (Array.replicate (wb - b.size) 0)))
-      else (order.push (2 * scalars.size + 1), scalars.push b, ints)
+        (order, scalars, ints.push (b ++ ByteArray.mk (Array.replicate (wb - b.size) 0)), extra)
+      else (order.push (2 * scalars.size + 1), scalars.push b, ints, extra)
     match role with
-    | .input i => (order.push (2 * i), scalars, ints)
-    | .output j => if onto then (order, scalars, ints) else (order.push (2 * (slots.getD j (nin, 0)).1), scalars, ints)
+    | .input i => (order.push (2 * i), scalars, ints, extra)
+    | .output j =>
+      if onto then (order, scalars, ints, extra) else (order.push (2 * (slots.getD j (nin, 0)).1), scalars, ints, extra)
     | .inputSize i => sc (int (sizes.getD i 0))
     | .outputSize j => sc (int (slots.getD j (nin, 0)).2)
     | .inputDim i a => sc (int ((dims.getD i []).getD a 1))
     | .groups => sc (int ng)
     | .gridDim a => sc (int (gdims.getD a 1))
-    | .param i c => sc ((params.getD i #[]).getD c (le32 0))
+    | .param i c =>
+      let (b, o) := (params.getD i #[]).getD c (le32 0, none)
+      if packed && p.reals.getD r false then
+        let ptr : CLBufferObj := o.getD (CLBuffer.emptyWithCapacity 0 : CLBuffer UInt32).toObj
+        ((order.push (2 * scalars.size + 1)).push (2 * (nb0 + extra.size)), scalars.push b, ints, extra.push (ptr, if o.isSome then b.size else 4))
+      else sc b
     | .inBounds => sc (le32 (if allIn then 1 else 0))
   let (order, scalars) := (List.range ((ints.size + 15) / 16)).foldl (init := (order, scalars))
     fun (order, scalars) j =>
@@ -167,6 +177,9 @@ unsafe def DevPlan.launch (p : DevPlan) (src options : String) (packed onto : Bo
         if gdims.length ≤ D then gdims.getD a 1 else if a == D - 1 then ng else 1
       ((Array.range D).map fun d => groups (D - 1 - d) * p.wg.getD (D - 1 - d) 1,
         (Array.range D).map fun d => p.wg.getD (D - 1 - d) 1)
+  let ebs := ebs ++ extra.map (·.2)
+  let written := written ++ extra.map fun _ => false
+  let bufs := bufs ++ extra.map (·.1)
   let r := CLBuffer.launchArgs src options (p.entry allIn) bufs ebs written scalars order gsz lsz allIn
   slots.extract 0 nouts |>.map fun s => r[s.1]!
 
@@ -174,6 +187,23 @@ section
 
 variable {K KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLType K KCL] [CLScalar K (CL K)] [CLReal K]
   [ROps KCL] {Rt : {r : Rank} → Shape r → Type} [SmallTensorOps KCL Rt] [HasDefaultFlatRepr KCL (CLBuffer K)]
+
+/-- A `real` parameter as an argument: with `pend` (the packed text) a pending scalar is its buffer, read on the
+device (the value is zeros), and a host scalar its bytes; without `pend` its bytes (a pending scalar is read
+back: one sync). -/
+unsafe def realArg (pend : Bool) (x : KCL) : ByteArray × Option CLBufferObj :=
+  if pend && CLBuffer.scalarPending x then (ByteArray.mk (Array.replicate (CLReal.elemBytes K) 0), some (unsafeCast x))
+  else (CLReal.bytes (OpenCLType.toHost x : K), none)
+
+/-- **The by-value arguments of the parameters** (`Env.toArgs`), with the pointer of every `real` of the packed
+text (`pend`): a pending device scalar is not read back. -/
+unsafe def Env.toArgsP (w : IntW) (pend : Bool) : (Γ : List Ty) → Env KCL Γ → List (Array (ByteArray × Option CLBufferObj))
+  | [], _ => []
+  | .real :: Γ, ρ => #[realArg (K := K) pend ρ.1] :: Env.toArgsP w pend Γ ρ.2
+  | .arr s :: Γ, ρ =>
+    (Array.ofFn fun (k : Fin s.numel) => realArg (K := K) pend ((ρ.1 : SmallTensor KCL s).getFlat k))
+      :: Env.toArgsP w pend Γ ρ.2
+  | τ :: Γ, ρ => ((Env.toArgs (K := K) w [τ] (ρ.1, ())).headD #[]).map (·, none) :: Env.toArgsP w pend Γ ρ.2
 
 /-- The device buffers of the inputs, with their element sizes. -/
 unsafe def Ins.objs (Γ : List Ty) (ins : Ins KCL Γ) : List (CLBufferObj × Nat) :=
@@ -284,7 +314,8 @@ structure Prep where
   onto : Bool
   options : String
   eb : Nat
-  args : Array (Array ByteArray)
+  /-- The machine values of the parameters; a `real` of the packed text also has its pointer (`packText`). -/
+  args : Array (Array (ByteArray × Option CLBufferObj))
   sizes : Array Nat
   dims : Array (List Nat)
 
@@ -297,7 +328,7 @@ unsafe def prepare (p : DevPlan) (k : Kernel) (w : IntW) (params : Env KCL k.sig
     onto := onto.isSome && t.2
     options := CLReal.options K
     eb := CLReal.elemBytes K
-    args := (Env.toArgs (K := K) w k.sig.params params).toArray
+    args := (Env.toArgsP (K := K) w t.2 k.sig.params params).toArray
     sizes := (Ins.sizes k.sig.bufs ins).toArray
     dims := (Ins.dimss k.sig.bufs ins).toArray }
 
@@ -446,9 +477,10 @@ unsafe def Kernel.runAllInPlaceUnchecked (k : Kernel) (params : Env KCL k.sig.pa
     | (none, _) => dbgTrace (slowMessage p gdims) fun _ => k.evalAll params ins gdims (OutDecl.outs ins ds inits)
 
 /-- One launch into a fresh output of `m` scalars (the body of `runNewCL`, without the proof): one allocation,
-no zeros when the launch stores every scalar (`DevPlan.fresh`), and else one fill on the device. -/
+no zeros when the launch stores every scalar (`DevPlan.fresh`, or `covered`: the caller's proof of
+`Kernel.runNewCovered`), and else one fill on the device. -/
 unsafe def Kernel.runNewDriver (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
-    (gdims : List Nat) (m : Nat) : Tensor KCL (Fin m) :=
+    (gdims : List Nat) (m : Nat) (covered : Bool := false) : Tensor KCL (Fin m) :=
   let p := planFast (precTag (CLReal.prec K)) k
   if nothingToDo p gdims [m] then tensorOf (K := K) m (freshObj (K := K) (KCL := KCL) m false)
   else
@@ -456,7 +488,7 @@ unsafe def Kernel.runNewDriver (k : Kernel) (params : Env KCL k.sig.params) (ins
     | (some w, allIn) =>
       let x := (prepare p k w params ins).decided (precTag (CLReal.prec K)) p k params ins gdims 2 m w allIn
       let io := Ins.objs k.sig.bufs ins
-      let out := freshObj (K := K) (KCL := KCL) m (p.fresh (axesSize gdims) 0 m)
+      let out := freshObj (K := K) (KCL := KCL) m (covered || p.fresh (axesSize gdims) 0 m)
       tensorOf m (x.launch p w gdims io #[out] #[.fresh 0 m] allIn)[0]!
     | (none, _) =>
       dbgTrace (slowMessage p gdims) fun _ =>
@@ -464,10 +496,10 @@ unsafe def Kernel.runNewDriver (k : Kernel) (params : Env KCL k.sig.params) (ins
 
 @[inherit_doc Kernel.runNewDriver]
 unsafe def Kernel.runNewUnchecked (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
-    (gdims : List Nat) (m : Nat) : Tensor KCL (Fin m) :=
-  let r := CLBuffer.kfast k (precTag (CLReal.prec K)) params ins gdims 2 m (unsafeCast ())
+    (gdims : List Nat) (m : Nat) (covered : Bool := false) : Tensor KCL (Fin m) :=
+  let r := CLBuffer.kfast k (precTag (CLReal.prec K)) params ins gdims (if covered then 3 else 2) m (unsafeCast ())
   if r.isHit then tensorOf m r.out
-  else k.runNewDriver params (@CLBuffer.KFast.ins _ ⟨unsafeCast ()⟩ r) gdims m
+  else k.runNewDriver params (@CLBuffer.KFast.ins _ ⟨unsafeCast ()⟩ r) gdims m covered
 
 /-- One launch into fresh outputs of `ms[j]` scalars (the body of `runAllNewCL`, without the proof). -/
 unsafe def Kernel.runAllNewUnchecked (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
@@ -546,6 +578,13 @@ unsafe def runAllInPlaceImpl (k : Kernel) (params : Env KCL k.sig.params) (ins :
 unsafe def runNewImpl (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs) (gdims : List Nat)
     (m : Nat) (_ : k.Independent params (Ins.views k.sig.bufs ins) gdims m) : Tensor KCL (Fin m) :=
   k.runNewUnchecked params ins gdims m
+
+/-- Run-time body of `runNewCoveredCL`: the output is never filled (the proof `hc` is the caller's). -/
+unsafe def runNewCoveredImpl (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
+    (gdims : List Nat) (m : Nat) (_ : k.Independent params (Ins.views k.sig.bufs ins) gdims m)
+    (_ : ∀ d : Fin m, ∃ x : KCL, ((d.val : Int), x) ∈ k.outStores params (Ins.views k.sig.bufs ins) gdims 0) :
+    Tensor KCL (Fin m) :=
+  k.runNewUnchecked params ins gdims m true
 
 /-- Run-time body of `runAllNewCL`. -/
 unsafe def runAllNewImpl (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs) (gdims : List Nat)

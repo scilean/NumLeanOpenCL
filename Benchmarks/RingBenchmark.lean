@@ -10,10 +10,10 @@ import NumLeanOpenCL
 `CL Float32`, `CL Float64`, `CL Complex32` and `CL Complex64`, over sizes (vectors `10^3 … 10^7`, matrices
 `64 … 4096`), for the implementations of `TensorRingOps (CLBuffer K) (CL K)` of this library (the *sides*):
 
-* `hand`: the instance of the library, the hand-written kernels (`instTensorRingOpsCLBuffer`). With
+* `hand`: the hand-written kernels, kept as a reference for optimisation (`HandWritten.tensorRingOps`). With
   `NUMLEAN_OPENCL_FMA=1` its reductions fuse (`ai/notes/kernel_benchmarks.md` calls that run `handfma`);
-* `gen`: the generated kernels: `deviceRingOps32/64` (`tensorRingOpsOfKernels`) for the real scalars,
-  `deviceCxRingOps32/64` (`Cx.tensorRingOps`) for the complex ones;
+* `gen`: the generated kernels, the instances of the library: `deviceRingOps32/64` (`tensorRingOpsOfKernels`) for
+  the real scalars, `deviceCxLanes32/64` (`Cx.tensorRingOpsLanes`) for the complex ones;
 * `built` (only with `--sides built`, `Float32`, the vector rows): `gen` with `tensorAxpy` launched by the
   kernel object built once (`axpyN.built`), to measure what the kernel object built per launch costs.
 
@@ -339,6 +339,17 @@ def main (args : List String) : IO UInt32 := do
     if want "Float32" then gemmTiles f32 (OpenCLType.toDevice (1 : Float32) : CLFloat32) quick z.gemm
     if want "Float64" then gemmTiles f64 (OpenCLType.toDevice (1 : Float64) : CLFloat64) quick z.gemm
     return 0
+  if args.contains "--print-text" then
+    -- the device texts of some kernels, as the driver launches them (`DevPlan.text`: packed integers)
+    let pr (name : String) (k : Kernel) : IO Unit := do
+      IO.println s!"===== {name} (Float32, 32-bit integers) ====="
+      IO.println (k.devPlan.text .f32 .i32 []).1
+    pr "axpyN 1" (axpyN.build 1).toKernel
+    pr "gemmRegB128" Ops.gemmRegB128
+    pr "gemmRegB64" Ops.gemmRegB64
+    pr "gemmRegB32" Ops.gemmRegB32
+    pr "gemmRegB16" Ops.gemmRegB16
+    return 0
   if args.contains "--micro" then
     micro
     return 0
@@ -347,24 +358,24 @@ def main (args : List String) : IO UInt32 := do
   let z := sizes quick 4096
   if want "Float32" then
     if side "hand" then
-      bench f32 "hand" (instTensorRingOpsCLBuffer : TensorRingOps (CLBuffer Float32) CLFloat32) quick z.vecs z.mats z.gemm
+      bench f32 "hand" (HandWritten.tensorRingOps : TensorRingOps (CLBuffer Float32) CLFloat32) quick z.vecs z.mats z.gemm
     if side "gen" then
       bench f32 "gen" deviceRingOps32 quick z.vecs z.mats z.gemm
     if sides.isSome && side "built" then
       bench f32 "built" (built : TensorRingOps (CLBuffer Float32) CLFloat32) quick z.vecs [] []
   if want "Float64" && fp64 then
     if side "hand" then
-      bench f64 "hand" (instTensorRingOpsCLBuffer : TensorRingOps (CLBuffer Float64) CLFloat64) quick z.vecs z.mats z.gemm
+      bench f64 "hand" (HandWritten.tensorRingOps : TensorRingOps (CLBuffer Float64) CLFloat64) quick z.vecs z.mats z.gemm
     if side "gen" then
       bench f64 "gen" deviceRingOps64 quick z.vecs z.mats z.gemm
   if want "Complex32" then
     if side "hand" then
-      bench c32 "hand" (instTensorRingOpsCLBuffer : TensorRingOps (CLBuffer Complex32) CLComplex32) quick z.vecs z.mats z.gemm
+      bench c32 "hand" (HandWritten.tensorRingOps : TensorRingOps (CLBuffer Complex32) CLComplex32) quick z.vecs z.mats z.gemm
     if side "gen" then
-      bench c32 "gen" deviceCxRingOps32 quick z.vecs z.mats z.gemm
+      bench c32 "gen" deviceCxLanes32 quick z.vecs z.mats z.gemm
   if want "Complex64" && fp64 then
     if side "hand" then
-      bench c64 "hand" (instTensorRingOpsCLBuffer : TensorRingOps (CLBuffer Complex64) CLComplex64) quick z.vecs z.mats z.gemm
+      bench c64 "hand" (HandWritten.tensorRingOps : TensorRingOps (CLBuffer Complex64) CLComplex64) quick z.vecs z.mats z.gemm
     if side "gen" then
-      bench c64 "gen" deviceCxRingOps64 quick z.vecs z.mats z.gemm
+      bench c64 "gen" deviceCxLanes64 quick z.vecs z.mats z.gemm
   return 0

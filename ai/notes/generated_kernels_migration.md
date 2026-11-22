@@ -4,7 +4,34 @@ The hand-written OpenCL kernels of this library (`opencl/*.cl`, launched by `c/n
 of NumLean's kernel language (`NumLean/Kernel/Lib/`, `Ops/`, `Ring/`, `Complex/`) that compute the same
 operations through the driver `NumLeanOpenCL/Kernel/`.
 
-## State (2026-11-22, third pass; NumLean `557b5448`)
+## The rule (owner, 2026-11-22): hand-written kernels are a reference for optimisation, not an implementation
+
+Every device instance of the library is NumLean's kernel language, **regardless of parity**:
+
+| interface | instances | structure | law |
+|---|---|---|---|
+| `TensorRingOps`, `CL Float32`/`CL Float64` | `instTensorRingOpsCLFloat32/64` (`Kernel/RingInstance.lean`) | `deviceRingOps32/64` (`tensorRingOpsOfKernels(W)`) | `LawfulRoundingTensorRingOps` (NumLean's `Lemmas.lawfulRoundingTensorRingOps`) |
+| `TensorRingOps`, `CL Complex32`/`CL Complex64` | `instTensorRingOpsCLComplex32/64` | `deviceCxLanes32/64` (`Cx.tensorRingOpsLanes`, `Kernel/Complex.lean`) | `LawfulRoundingComplexTensorRingOps` (NumLean's `Cx.Lemmas.lawfulRoundingComplexTensorRingOpsLanes`, with `LawfulRoundingRCOps (CL K)` of `Data/Scalar/Rounding.lean`) |
+| `TensorScatterAddOps`, four scalars | `instTensorScatterAddOps{CLFloat32,…}` (`Kernel/Scatter.lean`) | `Ops.scatterAddRed` (one work item per destination) where `ScatterAdd.ok` holds; complex by `Cx.scatterAddVia` on the parts | exact (`LawfulTensorScatterAddOps`) |
+
+What has **no kernel in NumLean** stays on its present implementation, a recorded gap (the backlog of NumLean,
+not of this library):
+
+* the scatter-add where `ScatterAdd.ok` fails (two summed axes the normalisation cannot merge, overlapping
+  destination strides): the hand-written `CLScalar.tensorScatterAdd` (exact, the same law);
+* `TensorKernelOps` (`Data/Kernel/Map.lean`: the trees printed by this library into `kmap.cl`), the complex maps
+  (`kcmap.cl`), `TensorType` (`layout.cl`), the device scalars (`scalar.cl`), the lookup maps: NumLean has
+  `MapExpr.elemKernel` and `copyN` for parts of these (open: `ai/notes/kernel_benchmarks.md`, backlog).
+
+**The hand-written families stay, built and tested for correctness, as the reference the generated kernels are
+measured against**: `NumLeanOpenCL/HandWritten/` (`HandWritten.tensorRingOps`, its rounding laws
+`HandWritten.lawfulRoundingFloat32`, …; `HandWritten.tensorScatterAddOps`), the `.cl` sources and their C
+wrappers. They are no instance; they are used by `Benchmarks/RingBenchmark.lean` (side `hand`) and by the tests of
+the kernels as such (`RingElementwise`, `RingReduce`, `RingGemv`, `RingGemm`, `RingScatter`, `FMA`, `Profiling`).
+The gaps between the two sides (`ai/notes/kernel_benchmarks.md`) are the optimisation backlog of the generated
+kernels.
+
+## State (2026-11-22, third pass, archived: before the switch; NumLean `557b5448`)
 
 **The generated tensor algebra of the real scalars is one launch per method and at parity with the hand-written
 kernels for axpy, scal, dot, sum, gemv, ger (`Float64`) and gemm (`Float64` from 512)**; the measurements per

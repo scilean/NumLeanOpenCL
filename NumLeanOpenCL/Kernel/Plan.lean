@@ -77,6 +77,9 @@ structure DevPlan where
   /-- For every argument of the generated code: it is an integer by value (`I` or `int`), which the device text
   takes in the packs of `packText`. -/
   packs : Array Bool
+  /-- For every argument of the generated code: it is a `real` by value (a component of a parameter), which the
+  packed text takes as the pair of a value and a pointer (`packText`). -/
+  reals : Array Bool
   /-- The plan as bytes for the launch on the objects of the kernel language (`DevPlan.fastDesc`, read by
   `numleanopencl_kfast_register`); empty when the kernel is not one for that launch. -/
   fast : ByteArray
@@ -293,14 +296,19 @@ changes: the body computes with the same names and the same values.
 
 For a launch that stores into the buffer of an input (an update in place) the text has a second form, in which
 **the output is not an argument**: its name is bound to the pointer of that input (`onto`), so that the one
-buffer of the launch is one argument (a second argument on the same memory costs about 0.1 µs per enqueue). -/
+buffer of the launch is one argument (a second argument on the same memory costs about 0.1 µs per enqueue).
+
+**A `real` by value is a pair** in the packed text: `T q_h, __global const T* q_d`, and the body begins with
+`const T q = q_d ? q_d[0] : q_h;`. A host device scalar is passed as its value with a null pointer; a pending
+one (the result of a device command, plan rule 2) as its one-element buffer, read on the device: no sync. -/
 
 /-- The component number `k < 16` of a vector of 16, as OpenCL names it. -/
 def packComp (k : Nat) : String :=
   ["s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "sa", "sb", "sc", "sd", "se", "sf"].getD k "s0"
 
 /-- The header of the kernel `name` of the text `src` with its integers by value (the arguments of the types
-`I` and `int`) packed in vectors of the type `vec`, and with `onto = some j` its output `w0` bound to the
+`I` and `int`) packed in vectors of the type `vec`, every `real` by value (`T`) a value and a pointer, and with
+`onto = some j` its output `w0` bound to the
 pointer of the input `j` instead of being an argument; `none` when the text has no kernel of that name with a
 header of the form `void name(type name, …) {` (and, for an onto, the arguments `w0` and `b<j>`). -/
 def packEntry (src name vec : String) (onto : Option Nat) : Option String :=
@@ -323,14 +331,18 @@ def packEntry (src name vec : String) (onto : Option Nat) : Option String :=
           | some j => outs.length == 1 && as.any (fun a => a.2 == Codegen.bufName j)
         if !aliasOK then none
         else
-          let keep := (as.filter fun a => !isInt a && !isOut a).map fun a => a.1 ++ " " ++ a.2
+          let isReal (a : String × String) : Bool := a.1 == "T"
+          let keep := (as.filter fun a => !isInt a && !isOut a).flatMap fun a =>
+            if isReal a then [s!"T {a.2}_h", s!"__global const T* {a.2}_d"] else [a.1 ++ " " ++ a.2]
+          let bindReals := (as.filter isReal).map fun a =>
+            s!"    const T {a.2} = {a.2}_d ? {a.2}_d[0] : {a.2}_h;\n"
           let packs := (List.range ((ints.length + 15) / 16)).map fun j => s!"const {vec} pk{j}"
           let bindOut := match onto, outs with
             | some j, [a] => s!"    {a.1} {a.2} = ({a.1}){Codegen.bufName j};\n"
             | _, _ => ""
           let binds := ints.zipIdx.map fun (a, k) => s!"    const {a.1} {a.2} = ({a.1})pk{k / 16}.{packComp (k % 16)};\n"
           some (pre ++ "void " ++ name ++ "(" ++ ", ".intercalate (keep ++ packs) ++ ") {\n" ++ bindOut ++
-            String.join binds ++ ") {".intercalate body)
+            String.join binds ++ String.join bindReals ++ ") {".intercalate body)
     | _ => none
   | _ => none
 
@@ -371,6 +383,9 @@ def Kernel.devPlan (k : Kernel) : DevPlan :=
     entryIn := sig.deviceNameIn
     covers := (List.range k.sig.outs.length).toArray.map k.coversOut
     packs := packs.toArray
+    reals := (sig.args.map fun a => a.ty == .real && match a.role with
+      | .param _ _ => true
+      | _ => false).toArray
     fast := fastDesc k (k.codegenIssues (device := true)) ((sig.args.map (·.role)).zip packs) sig.deviceRank
       sig.deviceGrid sig.wgSize (k.coversOut 0) }
 

@@ -24,8 +24,10 @@ a device without it):
   the functions within 16 ulp per component;
 * **tensors**: `Tensor.ofHost`/`toHost` round trips (one upload, one sync, `8n` / `16n` bytes),
   `x + y`, `a • x`, `Axpy.axpy`, `Tensor.matVecMul` and `Tensor.matMul` bit-identical to NumLean on
-  `Float64^[…]` / `Complex64^[…]` (the kernels follow NumLean's order; the reference of `Axpy.axpy`, `matVecMul` and `matMul` is
-  NumLean's generic loop `instTensorRingOpsOfArrayType`, named: NumLean's default `TensorRingOps` of `Buffer Float32`/`Float64` is the size dispatch `Host.tensorRingOpsAuto32/64` since NumLean `4da3d31d` (fused compiled kernels from a threshold on, whose bits depend on the size class: on floats NumLean promises the rounding law only)), and `inner`, `RNorm.rnorm`
+  `Float64^[…]` / `Complex64^[…]` (the reference of `Axpy.axpy`, `matVecMul` and `matMul` is NumLean's kernel
+  structure `tensorRingOpsOfKernelsW true` interpreted on host tensors: the instance of the device is that
+  structure since 2026-11-22, whose kernels fuse and add by lanes; before, the hand-written kernels and NumLean's
+  generic loop `instTensorRingOpsOfArrayType` as the reference), and `inner`, `RNorm.rnorm`
   within the fixed tree's tolerance, all with 0 syncs before the readback.
 -/
 
@@ -312,7 +314,7 @@ def tensors : IO Unit := do
   expect "a • x" (← inside (fun t : (CL Float64)^[n] => (2.5000000000000004 : CLFloat64) • t) x)
     ((2.5000000000000004 : Float64) • xH)
   expect "axpy" (← inside (fun p : (CL Float64)^[n] × (CL Float64)^[n] => Axpy.axpy (3.1 : CLFloat64) p.1 p.2) (x, y))
-    (letI : TensorRingOps (Buffer Float64) Float64 := instTensorRingOpsOfArrayType; Axpy.axpy (3.1 : Float64) xH yH)
+    (letI : TensorRingOps (Buffer Float64) Float64 := KernelLang.tensorRingOpsOfKernelsW true; Axpy.axpy (3.1 : Float64) xH yH)
   -- inner and rnorm: the fixed tree, within a loose relative tolerance of the sequential host result
   let ip ← inside (fun p : (CL Float64)^[n] × (CL Float64)^[n] => inner (CL Float64) p.1 p.2) (x, y)
   let iv ← inside CLFloat64.toHost ip
@@ -323,7 +325,7 @@ def tensors : IO Unit := do
   let rw := RNorm.rnorm xH
   check ((rv - rw).abs ≤ 1e-12 * rw) s!"rnorm: device {rv}, host {rw}"
   IO.println s!"Scalar64: inner device {iv} host {iw} ({ulpDist iv iw} ulp); rnorm device {rv} host {rw} ({ulpDist rv rw} ulp)"
-  -- matrices: matVecMul (short rows, NumLean's order) and matMul (NumLean's order)
+  -- matrices: matVecMul and matMul, the kernels of the instance interpreted on the host
   let m := 37
   let k := 53
   let AH : Float64^[m, k] := Tensor.ofFn fun (i, j) => (f64Data (m * k) 3)[(⟨i.val * k + j.val, by omega⟩ : Fin (m * k))]
@@ -332,12 +334,12 @@ def tensors : IO Unit := do
   let v : (CL Float64)^[k] ← inside Tensor.ofHost vH
   let mv ← inside (fun p : (CL Float64)^[m, k] × (CL Float64)^[k] => Tensor.matVecMul p.1 p.2) (A, v)
   let mvH : Float64^[m] ← inside Tensor.toHost mv
-  check (sameData mvH.data (letI : TensorRingOps (Buffer Float64) Float64 := instTensorRingOpsOfArrayType; Tensor.matVecMul AH vH).data) "matVecMul: not bit-identical"
+  check (sameData mvH.data (letI : TensorRingOps (Buffer Float64) Float64 := KernelLang.tensorRingOpsOfKernelsW true; Tensor.matVecMul AH vH).data) "matVecMul: not bit-identical"
   let BH : Float64^[k, m] := Tensor.ofFn fun (i, j) => (f64Data (m * k) 9)[(⟨i.val * m + j.val, by omega⟩ : Fin (m * k))]
   let B : (CL Float64)^[k, m] ← inside Tensor.ofHost BH
   let mm ← inside (fun p : (CL Float64)^[m, k] × (CL Float64)^[k, m] => Tensor.matMul p.1 p.2) (A, B)
   let mmH : Float64^[m, m] ← inside Tensor.toHost mm
-  check (sameData mmH.data (letI : TensorRingOps (Buffer Float64) Float64 := instTensorRingOpsOfArrayType; Tensor.matMul AH BH).data) "matMul: not bit-identical"
+  check (sameData mmH.data (letI : TensorRingOps (Buffer Float64) Float64 := KernelLang.tensorRingOpsOfKernelsW true; Tensor.matMul AH BH).data) "matMul: not bit-identical"
   -- complex tensors
   let zH := c64Data n 0
   let wH := c64Data n 2

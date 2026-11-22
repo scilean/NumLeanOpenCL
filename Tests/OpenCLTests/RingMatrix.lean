@@ -12,8 +12,9 @@ import OpenCLTests.RingInstance
 # The phase-wide matrix: all ten operations through `TensorRingOps`/`TensorScatterAddOps`
 
 Every operation of Phase 5 is called through the classes (`OpenCLTests.RingInstance.viaSum`, …: the
-methods under `[TensorRingOps Ks K]` binders, instantiated at `Ks := CLBuffer K`, so the instances of
-`Data/Ring/Instances.lean` are the ones used) on device tensors `(CL Float32)^[…]`, `(CL Complex32)^[…]`,
+methods under `[TensorRingOps Ks K]` binders, instantiated at `Ks := CLBuffer K` with the hand-written structures
+`HandWritten.tensorRingOps`, `HandWritten.tensorScatterAddOps` as local instances: this is the correctness matrix of
+the reference kernels of `HandWritten/`) on device tensors `(CL Float32)^[…]`, `(CL Complex32)^[…]`,
 for
 
 * **sizes** `n = 0, 1, 31, 4096, 10^6` (contiguous layouts; `axpySelf` on the two halves of `2n`
@@ -62,6 +63,12 @@ open OpenCLTests.RingInstance (viaSum viaAxpy viaAxpySelf viaScal viaDot viaMul 
   viaScatter)
 
 namespace OpenCLTests.RingMatrix
+
+-- The matrix is that of the hand-written kernels, the reference of the generated ones (`HandWritten/`): since
+-- 2026-11-22 the instances of the library are NumLean's kernel language (`Kernel/RingInstance.lean`,
+-- `Kernel/Scatter.lean`, tested by `RingInstance`, `RingGenerated`, `KernelRing`, `KernelCx`, `EndToEnd*`), so the
+-- hand-written structures are named here
+attribute [local instance 20000] HandWritten.tensorRingOps HandWritten.tensorScatterAddOps
 
 def check (cond : Bool) (msg : String) : IO Unit :=
   unless cond do throw (IO.userError s!"OpenCLTests.RingMatrix: {msg}")

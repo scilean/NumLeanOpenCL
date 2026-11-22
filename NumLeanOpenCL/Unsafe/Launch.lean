@@ -87,6 +87,11 @@ unsafe def launchArgs (_source _options _kernel : @& String) (bufs : Array CLBuf
     (_global _loc : @& Array Nat) (_unchecked : Bool := false) : Array CLBufferObj :=
   bufs
 
+/-- `scalarPending x`: **the device scalar `x` is pending**: its object is the one-element device buffer of a device
+command, not the bytes of a host value (plan rule 2). It reads the object only: no sync, nothing counted. -/
+@[extern "numleanopencl_scalar_pending"]
+unsafe def scalarPending {α : Type} (_x : @& α) : Bool := false
+
 /-- The result of `kfast`: the buffer of the output after the launch, or the arguments given back when no
 launch was made. -/
 unsafe inductive KFast (β : Type) where
@@ -138,7 +143,8 @@ inputs (`Ins`), read as the compiled code represents them (`c/numleanopencl_laun
 and checks it at every node). `mode` `0`: the launch stores into the buffer `init`, of `jm` scalars; `1`: it reads
 and stores into the buffer of the input number `jm`; `2`: into a fresh buffer of `jm` scalars, uninitialised when
 the plan says that the launch stores every scalar of it and filled with zeros first otherwise (one launch of the
-fill kernel, as the driver in Lean does). `ins` and `init` are owned: the buffer that is stored into is written
+fill kernel, as the driver in Lean does); `3`: as `2`, never filled (the caller proved that the launch stores
+every scalar: `Kernel.runNewCovered`). `ins` and `init` are owned: the buffer that is stored into is written
 in place when the call holds its only reference (through `ins`: when nothing else holds `ins` and the input),
 and is copied on the device first otherwise. -/
 @[extern "numleanopencl_kfast"]

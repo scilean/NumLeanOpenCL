@@ -19,7 +19,9 @@ A device scalar is logically its host value, so every law of the host scalar hol
   `NumLean/Rounding/Instances.lean`). What a theorem of NumLean asks of a real scalar (the rounding laws of the
   tensor algebra by kernels, `NumLeanOpenCL/Kernel/Ring.lean`) is asked of `CL K` through this instance;
 * `CLComplex32.toComplex_toHost`, `isFinite_toHost` (and for `CLComplex64`): the complex value and finiteness of
-  a complex device scalar are the host value's.
+  a complex device scalar are the host value's;
+* **`LawfulRoundingRCOps CLComplex32`, `LawfulRoundingRCOps CLComplex64`**: the rounding laws of the complex
+  device scalars, every field the field of the host scalar.
 
 These are statements about the logical bodies of the device operations (`toHost_add`, …): the trust that the
 device computes them is where the operations are declared (`Data/Scalar/Float32.lean`).
@@ -417,6 +419,41 @@ theorem isFinite_toHost (z : CLComplex32) : RCOps.IsFinite z ↔ RCOps.IsFinite 
   show ROps.IsFinite (re z) ∧ ROps.IsFinite (im z) ↔ ROps.IsFinite z.toHost.re ∧ ROps.IsFinite z.toHost.im
   rw [CLFloat32.isFinite_toHost, CLFloat32.isFinite_toHost, toHost_re, toHost_im]
 
+/-- The real part of a complex device scalar, on the host. -/
+theorem re_toHost (z : CLComplex32) : (RCOps.re z : CLFloat32).toHost = RCOps.re z.toHost := toHost_re z
+/-- The imaginary part of a complex device scalar, on the host. -/
+theorem im_toHost (z : CLComplex32) : (RCOps.im z : CLFloat32).toHost = RCOps.im z.toHost := toHost_im z
+
+/-- **The rounding laws of the complex device scalar**: every field the field of `Complex32`, through `toHost`
+(what NumLean's `Cx.Lemmas.lawfulRoundingComplexTensorRingOpsLanes` asks of the complex scalar). -/
+instance : LawfulRoundingRCOps (R := CLFloat32) CLComplex32 where
+  re_zero := by apply CLFloat32.ext; simp [RCOps.re]; rfl
+  im_zero := by apply CLFloat32.ext; simp [RCOps.im]; rfl
+  re_add z w := by apply CLFloat32.ext; simp [RCOps.re]; rfl
+  im_add z w := by apply CLFloat32.ext; simp [RCOps.im]; rfl
+  re_star z := by apply CLFloat32.ext; simp [RCOps.re]; rfl
+  im_star z := by apply CLFloat32.ext; simp [RCOps.im]; rfl
+  isFinite_of_isFinite_re_mul z w h := by
+    rw [isFinite_toHost z, isFinite_toHost w]
+    rw [CLFloat32.isFinite_toHost, re_toHost, toHost_mul] at h
+    exact LawfulRoundingRCOps.isFinite_of_isFinite_re_mul (R := Float32) _ _ h
+  isFinite_of_isFinite_im_mul z w h := by
+    rw [isFinite_toHost z, isFinite_toHost w]
+    rw [CLFloat32.isFinite_toHost, im_toHost, toHost_mul] at h
+    exact LawfulRoundingRCOps.isFinite_of_isFinite_im_mul (R := Float32) _ _ h
+  re_mul_error_le z w := by
+    have h := LawfulRoundingRCOps.re_mul_error_le (R := Float32) z.toHost w.toHost
+    dsimp only at h ⊢
+    simp only [CLFloat32.toReal_def, CLFloat32.isFinite_toHost, re_toHost, im_toHost, toHost_mul,
+      CLFloat32.unitRoundoff_eq, CLFloat32.underflowBound_eq]
+    exact h
+  im_mul_error_le z w := by
+    have h := LawfulRoundingRCOps.im_mul_error_le (R := Float32) z.toHost w.toHost
+    dsimp only at h ⊢
+    simp only [CLFloat32.toReal_def, CLFloat32.isFinite_toHost, re_toHost, im_toHost, toHost_mul,
+      CLFloat32.unitRoundoff_eq, CLFloat32.underflowBound_eq]
+    exact h
+
 end CLComplex32
 
 namespace CLComplex64
@@ -428,6 +465,41 @@ theorem toComplex_toHost (z : CLComplex64) : RCOps.toComplex z = RCOps.toComplex
 theorem isFinite_toHost (z : CLComplex64) : RCOps.IsFinite z ↔ RCOps.IsFinite z.toHost := by
   show ROps.IsFinite (re z) ∧ ROps.IsFinite (im z) ↔ ROps.IsFinite z.toHost.re ∧ ROps.IsFinite z.toHost.im
   rw [CLFloat64.isFinite_toHost, CLFloat64.isFinite_toHost, toHost_re, toHost_im]
+
+/-- The real part of a complex device scalar, on the host. -/
+theorem re_toHost (z : CLComplex64) : (RCOps.re z : CLFloat64).toHost = RCOps.re z.toHost := toHost_re z
+/-- The imaginary part of a complex device scalar, on the host. -/
+theorem im_toHost (z : CLComplex64) : (RCOps.im z : CLFloat64).toHost = RCOps.im z.toHost := toHost_im z
+
+/-- **The rounding laws of the complex device scalar**: every field the field of `Complex64`, through `toHost`
+(what NumLean's `Cx.Lemmas.lawfulRoundingComplexTensorRingOpsLanes` asks of the complex scalar). -/
+instance : LawfulRoundingRCOps (R := CLFloat64) CLComplex64 where
+  re_zero := by apply CLFloat64.ext; simp [RCOps.re]; rfl
+  im_zero := by apply CLFloat64.ext; simp [RCOps.im]; rfl
+  re_add z w := by apply CLFloat64.ext; simp [RCOps.re]; rfl
+  im_add z w := by apply CLFloat64.ext; simp [RCOps.im]; rfl
+  re_star z := by apply CLFloat64.ext; simp [RCOps.re]; rfl
+  im_star z := by apply CLFloat64.ext; simp [RCOps.im]; rfl
+  isFinite_of_isFinite_re_mul z w h := by
+    rw [isFinite_toHost z, isFinite_toHost w]
+    rw [CLFloat64.isFinite_toHost, re_toHost, toHost_mul] at h
+    exact LawfulRoundingRCOps.isFinite_of_isFinite_re_mul (R := Float64) _ _ h
+  isFinite_of_isFinite_im_mul z w h := by
+    rw [isFinite_toHost z, isFinite_toHost w]
+    rw [CLFloat64.isFinite_toHost, im_toHost, toHost_mul] at h
+    exact LawfulRoundingRCOps.isFinite_of_isFinite_im_mul (R := Float64) _ _ h
+  re_mul_error_le z w := by
+    have h := LawfulRoundingRCOps.re_mul_error_le (R := Float64) z.toHost w.toHost
+    dsimp only at h ⊢
+    simp only [CLFloat64.toReal_def, CLFloat64.isFinite_toHost, re_toHost, im_toHost, toHost_mul,
+      CLFloat64.unitRoundoff_eq, CLFloat64.underflowBound_eq]
+    exact h
+  im_mul_error_le z w := by
+    have h := LawfulRoundingRCOps.im_mul_error_le (R := Float64) z.toHost w.toHost
+    dsimp only at h ⊢
+    simp only [CLFloat64.toReal_def, CLFloat64.isFinite_toHost, re_toHost, im_toHost, toHost_mul,
+      CLFloat64.unitRoundoff_eq, CLFloat64.underflowBound_eq]
+    exact h
 
 end CLComplex64
 

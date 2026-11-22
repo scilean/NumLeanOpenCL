@@ -7,3 +7,4 @@ public import NumLeanOpenCL.Kernel.Run
 public import NumLeanOpenCL.Kernel.Ring
 public import NumLeanOpenCL.Kernel.Complex
 public import NumLeanOpenCL.Kernel.RingInstance
+public import NumLeanOpenCL.Kernel.Scatter

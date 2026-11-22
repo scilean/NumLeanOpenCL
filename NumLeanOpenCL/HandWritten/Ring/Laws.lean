@@ -1,6 +1,7 @@
 module
 
-public import NumLeanOpenCL.Data.Ring.Instances
+public import NumLeanOpenCL.HandWritten.Ring.Instances
+public import NumLeanOpenCL.Data.Ring.Scatter
 
 /-!
 # Host-image laws of the elementwise operations, `tensorGer` and `tensorScatterAdd`
@@ -30,6 +31,8 @@ such transports one-liners:
 public section
 
 namespace NumLean
+
+attribute [local instance] HandWritten.tensorRingOps
 
 open Tensor
 
