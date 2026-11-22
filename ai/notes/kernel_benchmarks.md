@@ -259,6 +259,27 @@ fallback (two summed axes that the normalisation cannot merge, overlapping desti
 hand-written kernel, exact, tested (`EndToEndMatrix`, "middle axis … fallback"). NumLean's fix: a second loop in
 `scatterRedN` for a second summed axis.
 
+## The element-wise maps as kernels of the language (2026-11-22, branch `maps`)
+
+`Tensor.map`, `Tensor.zipWith` on `(CL K)^[n]` are now NumLean's `Ops.map`, `Ops.zip` (the kernel `MapExpr.mapN` of
+the tree through the layouts, by `KernelOps (CL K)`); the hand-written `kmap`, `kzip` are kept in
+`HandWritten/Map.lean` as the reference. `lake exe kernelBenchmark --quick` (RTX 5070 Ti), in place, µs per call:
+
+| operation | hand-written wall | generated wall | hand-written device | generated device |
+|---|---:|---:|---:|---:|
+| `Float32` map `v·0.5+1`, n = 4096 | 15.0 | 29.2 | 3.33 | 3.39 |
+| `Float32` map, a polynomial with a division, n = 4096 | 15.5 | 42.1 | 3.56 | 3.71 |
+| `Float32` zip `u·0.5+v`, n = 4096 | 14.9 | 38.4 | 3.68 | 3.81 |
+| `Float32` map `v·0.5+1`, n = 10^6 | 10.0 | 22.9 | 8.26 | 8.00 |
+| `Float64` map `v·0.5+1`, n = 4096 | 14.9 | 27.9 | 3.63 | 3.95 |
+| `Float64` zip, n = 4096 | 14.8 | 38.3 | 4.33 | 3.80 |
+
+The device time is the same; the wall time is 2 to 2.7 times the hand-written kernel's, and grows with the size of
+the tree: the cost is on the host, in the generic launch of the driver (`launchCL`; the hand-written map is one
+`extern` call with the printed prelude as its cache key). Not investigated further here: whether the launch of
+the map misses the C launch on the objects (`kfast`) or prints the text again (the kernel object of a call site
+is built once, `MapExpr.mapFamCached`). The reductions `mapMax`, `mapSum` still run the trees of `kmap.cl`.
+
 ## How to reproduce
 
 ```

@@ -1,6 +1,8 @@
 module
 
 public import NumLeanOpenCL.Data.Ring
+public import NumLeanOpenCL.Kernel.Run
+public import NumLean.Kernel.Ops.Map
 public import NumLean.Interface.TensorKernel
 public import NumLean.Interface.Host.Internal.TensorKernel
 public import NumLean.Interface.MapExpr.C
@@ -11,25 +13,27 @@ public import NumLean.Scalar.Float64
 # Kernel maps: NumLean's `TensorKernelOps` on device tensors (plan Phase 10, s4)
 
 `Tensor.map`, `zipWith`, `mapMax`, `mapSum` (and through them NumLean's `maxEntry`, `minEntry`, `sumExpSub`,
-`logSumExp`, `softmax`) on `(CL K)^[n]` for `K = Float32, Float64` run as **one kernel** (two stages for the
-reductions). NumLean's `compile_map` gives each method the function `f` and a `MapExpr` `k` with the proof
-that `k` computes `f`; this instance prints `k` and ignores `f` at run time:
+`logSumExp`, `softmax`) on `(CL K)^[n]` for `K = Float32, Float64` (`instTensorKernelOpsCLFloat32`,
+`instTensorKernelOpsCLFloat64`):
 
-* `prelude k` is the text compiled before `opencl/kmap.cl` (`c/numleanopencl_kmap.c`): `KF1(v0)`/`KF2(v0, v1)` is
-  `k.toCExpr` with this backend's names (`clKernelNames`: OpenCL's overloaded `fabs`, `sqrt`, `exp`, `log`, `sin`,
-  `cos`, the device built-ins the scalar kernels use, and `k_min`/`k_max`, NumLean's NaN-propagating `ROps.min`/
-  `ROps.max`, not C's `fmin`/`fmax`), literals as exact hexadecimal constants of the host value
-  (`Float32.toCHexLiteral`, `Float64.toCHexLiteral`); `KPARAMS`/`KLOAD` declare and read the parameters, one
-  dual-scalar triple each (plan rule 2: a pending parameter is read on the device, no sync). The program cache
-  keys on the prelude's text: a kernel is built once per process.
-* The **logical bodies** (owner, Phase 10 Q1): `map`, `zip` and `mapMax` are NumLean's generic `ArrayType`
-  kernels on the device storage (the per-element model of rule 1, under the float-semantics limitation of
-  Phase 2 (f)); `mapMax`'s order-preserving tree (`kmax_stage1/2`, the tree of `maxEntry`, Phase 9 (a)) is that
-  left fold for every group count. `mapSum` is an **admissible value** in the sense of Phase 8: what some lawful
-  host kernel returns for the sum of the mapped entries (`tensorMapSum_admissible`); the kernel adds in the tree
-  of `tensorSum`.
-* There is **no `LawfulTensorKernelOps` instance**: the device `exp`, `sin`, … are not the host's (NumLean's
-  `Interface/TensorKernel.lean`, the decision Q1 of Phase 10).
+* **`tensorMap`, `tensorZip` are NumLean's kernel language**: one launch in place of the kernel of the tree through
+  the layouts of any rank (`KernelLang.Ops.map`, `Ops.zip`: `MapExpr.mapN` over the normalised axes), by the
+  instance `KernelOps (CL K)` of this library (`Kernel/Run.lean`). Logically each is the kernel's semantics, which
+  is `Vector.tensorMap f` exactly (`KernelLang.Ops.Lemmas.toVector_map`, `toVector_zip`: the tree computes `f` in
+  the model of the device scalars); no trusted code of this library beyond the launch of `KernelOps`. The kernel
+  object of a call site is built once (`MapExpr.mapFamCached`), so its text is printed once per process. The
+  hand-written kernels `kmap`, `kzip` are kept as a reference (`HandWritten/Map.lean`).
+* **The reductions** run the hand-written trees of `opencl/kmap.cl` (`c/numleanopencl_kmap.c`) with the tree printed
+  into them: `prelude k` is the text compiled before `opencl/kmap.cl`: `KF1(v0)` is `k.toCExpr` with this backend's
+  names (`clKernelNames`: OpenCL's overloaded `fabs`, `sqrt`, `exp`, `log`, `sin`, `cos`, and `k_min`/`k_max`,
+  NumLean's NaN-propagating `ROps.min`/`ROps.max`), literals as exact hexadecimal constants of the host value;
+  `KPARAMS`/`KLOAD` declare and read the parameters (plan rule 2: a pending parameter is read on the device, no
+  sync). `mapMax` is logically NumLean's left fold (`ArrayType.tensorMapMax`); its order-preserving tree
+  (`kmax_stage1/2`, the tree of `maxEntry`, Phase 9 (a)) is that left fold for every group count, which is trusted
+  (an equality of `ROps.max` trees that the logic cannot prove over the opaque floats). `mapSum` is an **admissible
+  value** in the sense of Phase 8 (`tensorMapSum_admissible`). A kernel of the language for these two would need
+  that tree as a theorem (the max) or a reduction whose order meets the admissibility of this backend (the sum).
+* There is **no `LawfulTensorKernelOps` instance**: the reductions are not NumLean's left folds bit for bit.
 -/
 
 public section
@@ -78,21 +82,6 @@ section Raw
 -- The `…Raw` externs keep `KCL`: an `OpenCLType` binder would become an extern argument.
 variable {K : Type} {KCL : Type}
 
-/-- `xs[off + Σ idx·stride] := KF1(xs[…])` (`c/numleanopencl_kmap.c`, kernel `kmap`); `xs` consumed. -/
-@[extern "numleanopencl_kmap_map"]
-unsafe def mapRaw {e : @& Nat} [_inst : @& ByteRepr K e] [NeZero e] (_prelude : @& String)
-    (_params : @& Array KCL) (xs : CLBuffer K) (_extents : @& Array USize) (_off : USize)
-    (_strides : @& Array USize) : CLBuffer K :=
-  xs
-
-/-- `xs[xOff + Σ idx·xStride] := KF2(xs[…], ys[yOff + Σ idx·yStride])` (kernel `kzip`); `xs` consumed. -/
-@[extern "numleanopencl_kmap_zip"]
-unsafe def zipRaw {e : @& Nat} [_inst : @& ByteRepr K e] [NeZero e] (_prelude : @& String)
-    (_params : @& Array KCL) (xs : CLBuffer K) (_extents : @& Array USize) (_xOff : USize)
-    (_xStrides : @& Array USize) (_ys : @& CLBuffer K) (_yOff : USize) (_yStrides : @& Array USize) :
-    CLBuffer K :=
-  xs
-
 /-- The order-preserving max tree of `KF1` over the layout (kernels `kmax_stage1/2`), a pending scalar. `dflt` only
 gives this unsafe body a value. -/
 @[extern "numleanopencl_kmap_max"]
@@ -111,92 +100,6 @@ unsafe def mapSumRaw {e : @& Nat} [_inst : @& ByteRepr K e] [NeZero e] (dflt : @
 end Raw
 
 -- Every declaration below takes the same binders explicitly (`implemented_by` compares the types).
-
-/-! ### `tensorMap` -/
-
-/-- Run-time body of `tensorMapBuf`: one call of `mapRaw` with the printed tree. -/
-@[inline] unsafe def tensorMapBufImpl {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
-    [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)] [CLKernelScalar K]
-    [Inhabited K] [RingOps K] [Star K] [HasDefaultFlatRepr K (Buffer K)] [CLRoundingSpec K]
-    {nparam : Nat} (f : CL K → CL K) (k : MapExpr (CL K) 1 nparam)
-    (params : Fin nparam → CL K) (_hk : IsMap₁ k params f) {r : Rank} {n : Nat} {shape : Shape r}
-    (xs : (CL K)^[n]) (xmap : Layout shape h(n)) (_hxmap : xmap.Injective) : CLBuffer K :=
-  mapRaw (e := e) (prelude (K := K) k) (Array.ofFn params) xs.data (layoutExtents shape) (layoutOffset xmap)
-    (layoutStrides xmap)
-
-/-- The storage of `tensorMap …`: logically NumLean's generic `ArrayType.tensorMap`; at run time one kernel. -/
-@[implemented_by tensorMapBufImpl]
-def tensorMapBuf {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
-    [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)] [CLKernelScalar K]
-    [Inhabited K] [RingOps K] [Star K] [HasDefaultFlatRepr K (Buffer K)] [CLRoundingSpec K]
-    {nparam : Nat} (f : CL K → CL K) (k : MapExpr (CL K) 1 nparam)
-    (params : Fin nparam → CL K) (hk : IsMap₁ k params f) {r : Rank} {n : Nat} {shape : Shape r}
-    (xs : (CL K)^[n]) (xmap : Layout shape h(n)) (hxmap : xmap.Injective) : CLBuffer K :=
-  (ArrayType.tensorMap f xs xmap hxmap).data
-
-/-- Run-time body of `tensorMap`. -/
-def tensorMapImpl {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
-    [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)] [CLKernelScalar K]
-    [Inhabited K] [RingOps K] [Star K] [HasDefaultFlatRepr K (Buffer K)] [CLRoundingSpec K]
-    {nparam : Nat} (f : CL K → CL K) (k : MapExpr (CL K) 1 nparam)
-    (params : Fin nparam → CL K) (hk : IsMap₁ k params f) {r : Rank} {n : Nat} {shape : Shape r}
-    (xs : (CL K)^[n]) (xmap : Layout shape h(n)) (hxmap : xmap.Injective) : (CL K)^[n] :=
-  CLScalar.tensorOfBuffer (tensorMapBuf (e := e) f k params hk xs xmap hxmap) (CLScalar.size_data_eq _)
-
-/-- `xs[xmap i] := f xs[xmap i]` on a device tensor: logically NumLean's `ArrayType.tensorMap`; at run time the
-printed tree `k` as one kernel (in place when `xs` is exclusive). -/
-@[expose, implemented_by tensorMapImpl]
-def tensorMap {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
-    [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)] [CLKernelScalar K]
-    [Inhabited K] [RingOps K] [Star K] [HasDefaultFlatRepr K (Buffer K)] [CLRoundingSpec K]
-    {nparam : Nat} (f : CL K → CL K) (k : MapExpr (CL K) 1 nparam)
-    (params : Fin nparam → CL K) (hk : IsMap₁ k params f) {r : Rank} {n : Nat} {shape : Shape r}
-    (xs : (CL K)^[n]) (xmap : Layout shape h(n)) (hxmap : xmap.Injective) : (CL K)^[n] :=
-  ArrayType.tensorMap f xs xmap hxmap
-
-/-! ### `tensorZip` -/
-
-/-- Run-time body of `tensorZipBuf`. -/
-@[inline] unsafe def tensorZipBufImpl {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
-    [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)] [CLKernelScalar K]
-    [Inhabited K] [RingOps K] [Star K] [HasDefaultFlatRepr K (Buffer K)] [CLRoundingSpec K]
-    {nparam : Nat} (f : CL K → CL K → CL K) (k : MapExpr (CL K) 2 nparam)
-    (params : Fin nparam → CL K) (_hk : IsMap₂ k params f) {r : Rank} {m n : Nat} {shape : Shape r}
-    (xs : (CL K)^[n]) (xmap : Layout shape h(n)) (_hxmap : xmap.Injective) (ys : (CL K)^[m])
-    (ymap : Layout shape h(m)) : CLBuffer K :=
-  zipRaw (e := e) (prelude (K := K) k) (Array.ofFn params) xs.data (layoutExtents shape) (layoutOffset xmap)
-    (layoutStrides xmap) ys.data (layoutOffset ymap) (layoutStrides ymap)
-
-@[implemented_by tensorZipBufImpl]
-def tensorZipBuf {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
-    [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)] [CLKernelScalar K]
-    [Inhabited K] [RingOps K] [Star K] [HasDefaultFlatRepr K (Buffer K)] [CLRoundingSpec K]
-    {nparam : Nat} (f : CL K → CL K → CL K) (k : MapExpr (CL K) 2 nparam)
-    (params : Fin nparam → CL K) (hk : IsMap₂ k params f) {r : Rank} {m n : Nat} {shape : Shape r}
-    (xs : (CL K)^[n]) (xmap : Layout shape h(n)) (hxmap : xmap.Injective) (ys : (CL K)^[m])
-    (ymap : Layout shape h(m)) : CLBuffer K :=
-  (ArrayType.tensorZip f xs xmap hxmap ys ymap).data
-
-def tensorZipImpl {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
-    [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)] [CLKernelScalar K]
-    [Inhabited K] [RingOps K] [Star K] [HasDefaultFlatRepr K (Buffer K)] [CLRoundingSpec K]
-    {nparam : Nat} (f : CL K → CL K → CL K) (k : MapExpr (CL K) 2 nparam)
-    (params : Fin nparam → CL K) (hk : IsMap₂ k params f) {r : Rank} {m n : Nat} {shape : Shape r}
-    (xs : (CL K)^[n]) (xmap : Layout shape h(n)) (hxmap : xmap.Injective) (ys : (CL K)^[m])
-    (ymap : Layout shape h(m)) : (CL K)^[n] :=
-  CLScalar.tensorOfBuffer (tensorZipBuf (e := e) f k params hk xs xmap hxmap ys ymap) (CLScalar.size_data_eq _)
-
-/-- `xs[xmap i] := f xs[xmap i] ys[ymap i]` on device tensors: logically NumLean's `ArrayType.tensorZip`; at run
-time one kernel. -/
-@[expose, implemented_by tensorZipImpl]
-def tensorZip {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
-    [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)] [CLKernelScalar K]
-    [Inhabited K] [RingOps K] [Star K] [HasDefaultFlatRepr K (Buffer K)] [CLRoundingSpec K]
-    {nparam : Nat} (f : CL K → CL K → CL K) (k : MapExpr (CL K) 2 nparam)
-    (params : Fin nparam → CL K) (hk : IsMap₂ k params f) {r : Rank} {m n : Nat} {shape : Shape r}
-    (xs : (CL K)^[n]) (xmap : Layout shape h(n)) (hxmap : xmap.Injective) (ys : (CL K)^[m])
-    (ymap : Layout shape h(m)) : (CL K)^[n] :=
-  ArrayType.tensorZip f xs xmap hxmap ys ymap
 
 /-! ### `tensorMapMax` -/
 
@@ -270,17 +173,21 @@ theorem tensorMapSum_admissible {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {
 
 end CLKernel
 
-/-- The element-wise maps and map-reductions of NumLean on device tensors of real scalars run as kernels printed
-from their `MapExpr` (`CLKernel`); there is no lawful instance (the device's elementary functions are not the
-host's). -/
-instance instTensorKernelOpsCLBuffer {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type}
-    [OpenCLType K KCL] [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)]
-    [CLKernel.CLKernelScalar K] [Inhabited K] [RingOps K] [Star K] [HasDefaultFlatRepr K (Buffer K)]
-    [CLRoundingSpec K] :
-    TensorKernelOps (CLBuffer K) (CL K) where
-  tensorMap := CLKernel.tensorMap (e := e)
-  tensorZip := CLKernel.tensorZip (e := e)
-  tensorMapMax := CLKernel.tensorMapMax (e := e)
-  tensorMapSum := CLKernel.tensorMapSum (e := e)
+/-- **The element-wise maps of `CL Float32`**: `tensorMap` and `tensorZip` are **NumLean's kernel language**, one
+launch in place of the kernel of the tree through the layouts (`KernelLang.Ops.map`, `Ops.zip`, by the instance
+`KernelOps CLFloat32`); the reductions run the hand-written trees of `opencl/kmap.cl` (`CLKernel.tensorMapMax`,
+`tensorMapSum`). -/
+instance (priority := high) instTensorKernelOpsCLFloat32 : TensorKernelOps (CLBuffer Float32) CLFloat32 where
+  tensorMap _ k params _ _ _ _ xs xmap hx := KernelLang.Ops.map k params xs xmap hx
+  tensorZip _ k params _ _ _ _ _ xs xmap hx ys ymap := KernelLang.Ops.zip k params xs xmap hx ys ymap
+  tensorMapMax := CLKernel.tensorMapMax (e := 4)
+  tensorMapSum := CLKernel.tensorMapSum (e := 4)
+
+/-- **The element-wise maps of `CL Float64`**: as for `CL Float32` (`instTensorKernelOpsCLFloat32`). -/
+instance (priority := high) instTensorKernelOpsCLFloat64 : TensorKernelOps (CLBuffer Float64) CLFloat64 where
+  tensorMap _ k params _ _ _ _ xs xmap hx := KernelLang.Ops.map k params xs xmap hx
+  tensorZip _ k params _ _ _ _ _ xs xmap hx ys ymap := KernelLang.Ops.zip k params xs xmap hx ys ymap
+  tensorMapMax := CLKernel.tensorMapMax (e := 8)
+  tensorMapSum := CLKernel.tensorMapSum (e := 8)
 
 end NumLean

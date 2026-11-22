@@ -5,8 +5,10 @@ import OpenCLTests.CLBuffer
 /-!
 # Kernel maps: NumLean's `Tensor.map`, `zipWith`, `mapMax`, `mapSum` on device tensors (Phase 10, s4)
 
-Every case goes through NumLean's own API on `(CL Float32)^[n]` / `(CL Float64)^[n]` (the instance
-`instTensorKernelOpsCLBuffer`, checked by `#synth`) and compares with the same NumLean call on the host tensor:
+Every case goes through NumLean's own API on `(CL Float32)^[n]` / `(CL Float64)^[n]` (the instances
+`instTensorKernelOpsCLFloat32`, `instTensorKernelOpsCLFloat64`, checked by `#synth`: the maps and zips are launches
+of NumLean's kernel language, `KernelLang.Ops.map`, `Ops.zip`; the reductions the trees of `kmap.cl`) and compares
+with the same NumLean call on the host tensor:
 
 * **maps of `+ - * /`, literals and parameters**: bit for bit (the device rounds these operations as the host,
   `-cl-fp32-correctly-rounded-divide-sqrt` where the device has it);
@@ -37,10 +39,10 @@ def check (cond : Bool) (msg : String) : IO Unit :=
 
 /-! The instance is the device one, not NumLean's generic per-element instance. -/
 
-/-- info: instTensorKernelOpsCLBuffer -/
+/-- info: instTensorKernelOpsCLFloat32 -/
 #guard_msgs in #synth TensorKernelOps (CLBuffer Float32) (CL Float32)
 
-/-- info: instTensorKernelOpsCLBuffer -/
+/-- info: instTensorKernelOpsCLFloat64 -/
 #guard_msgs in #synth TensorKernelOps (CLBuffer Float64) (CL Float64)
 
 /-- info: instComplexTensorKernelOpsCLBuffer -/

@@ -9,8 +9,8 @@ package NumLeanOpenCL where
   -- NumLean's generic code specialised here calls `fma` (`NumLean/Interfaces/README.md`)
   moreLeancArgs := #["-mfma", "-ffp-contract=off"]
 
--- NumLean's `kernel-port` at 6414330c (the kernel hardening, MapExpr in `Interface/`, the documentation).
-require NumLean from git "git@github.com:scilean/NumLean.git" @ "6414330c6c074ab445306fe7c443b7d8c4517c1b"
+-- NumLean's `kernel-port` at 56a80ac9 (the registry `HasCode` and compiled `Tensor.map`, kernel maps through layouts, fills without a loop).
+require NumLean from git "git@github.com:scilean/NumLean.git" @ "56a80ac931c25e5e2ec3f0af719d951761ef1943"
 
 def hexByte (b : UInt8) : String :=
   let h := Nat.toDigits 16 b.toNat
