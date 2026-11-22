@@ -5,7 +5,7 @@ import NumLean.Kernel.IR.IndexLemmas
 import NumLean.Kernel.IR.KFunLemmas
 import NumLean.Kernel.IR.Prog
 import NumLean.Kernel.IR.Steps
-import NumLean.Kernel.Lib.Fma
+import NumLean.Kernel.Lib.Prim
 import NumLean.Kernel.Lib.Reduce
 import NumLean.Kernel.Lib.UpdateLemmas
 import NumLean.Kernel.Run.StoreKernel.RunLemmas

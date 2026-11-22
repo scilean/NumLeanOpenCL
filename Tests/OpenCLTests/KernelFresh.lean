@@ -2,7 +2,7 @@ import OpenCLTests.KernelOpsUtil
 import OpenCLTests.KernelExamples
 import OpenCLTests.KernelComplex
 import OpenCLTests.KernelMultiOut
-import NumLean.Kernel.Lib.ReduceRun
+import NumLean.Kernel.Lib.Reduce.Run
 import NumLean.Kernel.Run.ElemKernel
 
 /-!

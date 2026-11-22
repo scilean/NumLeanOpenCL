@@ -158,7 +158,7 @@ def launchCounts : IO Unit := do
     -- `Ops.gemmNew`: one launch of `gemmRegB` for the batch, the plain operands read as they are, `alpha` in the
     -- kernel (NumLean `kp-device`; before, two gathers, the product and a scaling); its fresh output is never
     -- filled: the launch carries NumLean's proof that it stores every entry (`Kernel.runNewCovered`,
-    -- `GemmB.Lemmas.regB_covers`, 2026-11-22; before, one fill)
+    -- `Gemm.Lemmas.regB_covers`, 2026-11-22; before, one fill)
     ← one "tensorGemmNew" (fun (y : CLFloat32^[bn]) => T.tensorGemmNew false false a B bmap y bmap)
       (up (vec bn (g Float32 48))) 1 0 1]
   IO.println s!"RingGenerated: one call of a method of deviceRingOps32 (launches of generated code + fills): \

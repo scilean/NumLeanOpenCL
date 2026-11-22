@@ -50,7 +50,7 @@ def gemmRegBT (wy wx gm gn kv v : Nat) (hv : 0 < v) (hkv : 0 < kv) (I J K : Nat)
   let GY := (I + wy * (gm * v) - 1) / (wy * (gm * v))
   (gemmRegB wy wx gm gn kv v false).run ((I : Int), ((J : Int), ((K : Int), ((GY : Int), ((1 : R), ())))))
     (AnyBuf.ofTensor A, (AnyBuf.ofTensor B, ())) [GY, (J + wx * (gn * v) - 1) / (wx * (gn * v))] zero
-    (GemmB.Lemmas.regB_independent wy wx gm gn kv v false hv hkv I J K GY 1 _ _ (fun h => absurd h Bool.false_ne_true)
+    (Gemm.Lemmas.regB_independent wy wx gm gn kv v false hv hkv I J K GY 1 _ _ (fun h => absurd h Bool.false_ne_true)
       _ _ _)
 
 /-- The tiled product on flat row-major tensors: one launch of `gemmTiled` over the grid that covers the product,
