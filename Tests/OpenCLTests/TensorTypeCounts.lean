@@ -171,7 +171,7 @@ def gatherCase {X XCL : Type} {nX : Nat} {m n : Nat} [OpenCLType X XCL] [HasDefa
     [HasFlatRepr X (Buffer Float32) nX] [HasDefaultFlatRepr XCL (CLBuffer Float32)]
     [HasFlatRepr XCL (CLBuffer Float32) nX] (label : String) (hx : Tensor X (Fin n)) (table : List Nat) :
     IO Unit := do
-  let some map := LookupMap.mk? m n (OpenCLTests.TensorTypeKernels.pushTable table)
+  let some map := OpenCLTests.TensorTypeKernels.lookupOf? m n (OpenCLTests.TensorTypeKernels.pushTable table)
     | check false s!"{label}: invalid table"
   let expected := Tensor.gather hx map
   let dx : Tensor XCL (Fin n) ← inside Tensor.ofHost hx

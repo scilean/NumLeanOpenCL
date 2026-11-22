@@ -2,6 +2,7 @@ import NumLean
 import NumLeanOpenCL
 import OpenCLTests.CLBuffer
 import OpenCLTests.Scalar64
+import OpenCLTests.TensorTypeKernels
 
 /-!
 # Device-resident lookup maps: `CLLookupMap`, `CLTensor.gather`, `CLTensor.scatterAdd`
@@ -29,9 +30,9 @@ def table (m n : Nat) : Array UInt64 :=
   Array.ofFn fun (i : Fin m) => ((i.val * 7919 + (i.val * i.val) % 13) % n).toUInt64
 
 def mkMap (m n : Nat) : IO (LookupMap m n) := do
-  let buf : Buffer UInt64 := Buffer.ofArray (table m n)
-  if hv : LookupMap.Valid m n buf then return ⟨buf, hv⟩
-  else throw (IO.userError "OpenCLTests.CLLookup: invalid table")
+  match OpenCLTests.TensorTypeKernels.lookupOf? m n (Buffer.ofArray (table m n)) with
+  | some map => return map
+  | none => throw (IO.userError "OpenCLTests.CLLookup: invalid table")
 
 section Cases
 
@@ -46,7 +47,7 @@ def runType (label : String) (gen : Nat → K) (m n : Nat) (_hn : 0 < n) : IO Un
     check (d.allocations == 4 && d.hostSyncs == 0 && d.kernelLaunches == 0) s!"{label}: ofHost counters {repr d}"
   else check (d == {}) s!"{label}: empty ofHost counters {repr d}"
   let (back, d) ← OpenCL.withCounters (inside (fun mp : CLLookupMap m n => mp.toHost) dmap)
-  check (back.table.toArray == map.table.toArray) s!"{label}: toHost differs"
+  check (back.table.toList == map.table.toList) s!"{label}: toHost differs"
   if m > 0 then check (d.hostSyncs == 1) s!"{label}: toHost counters {repr d}"
   -- gather
   let xH : Tensor K (Fin n) := Tensor.ofFn fun i => gen i.val

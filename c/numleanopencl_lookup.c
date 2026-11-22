@@ -1,6 +1,7 @@
 // Device-resident lookup maps (`NumLeanOpenCL/Data/CLTensor/Lookup.lean`): `CLLookupMap m n` at run time.
 //
-// A `LookupMap m n` is, at run time, its table (a `ByteArray` of `m` little-endian `UInt64`s, all below `n`).
+// A `LookupMap m n` is, at run time, its table, an `IndexArray m` (`NumLean/Storage/IndexArray.lean`); `ofHost` takes
+// its entries as a `ByteArray` of `m` little-endian `UInt64`s, all below `n`, and `toHost` builds the storage `u64`.
 // `CLLookupMap.ofHost` uploads it once, together with the CSR by destination that a table-driven scatter-add
 // needs: the touched destinations `dests` (increasing), `starts` (`ndest + 1` offsets) and `offs` (the source
 // indices of each destination, increasing: a stable sort of `(table[i], i)`). Gathers (`gather_blocks` of
@@ -80,7 +81,9 @@ static cl_mem lookup_upload(const void* host, size_t bytes, cl_int* e) {
 // `CLLookupMap.ofHost {m n : @& Nat} (map : @& LookupMap m n) : CLLookupMap m n`: the table and its CSR by
 // destination on the device (4 allocations and `8·(2m + 2·ndest + 1)` bytes up, no sync). `m = 0`: no OpenCL
 // call. Errors panic and return an empty map object.
-LEAN_EXPORT lean_obj_res numleanopencl_lookup_of_host(b_lean_obj_arg m_arg, b_lean_obj_arg n_arg, b_lean_obj_arg table) {
+LEAN_EXPORT lean_obj_res numleanopencl_lookup_of_host(b_lean_obj_arg m_arg, b_lean_obj_arg n_arg, b_lean_obj_arg map,
+                                                       b_lean_obj_arg table) {
+    (void)map;  // the table is passed as 64-bit words (`IndexArray.toBuffer64Wrapping` of the map's table)
     lookup_map* t = calloc(1, sizeof *t);
     if (!t) lean_internal_panic_out_of_memory();
     size_t m = nat_arg(m_arg, "m");
@@ -129,11 +132,15 @@ LEAN_EXPORT lean_obj_res numleanopencl_lookup_to_host(b_lean_obj_arg m_arg, b_le
     (void)m_arg;
     (void)n_arg;
     lookup_map* t = lookup_of(o);
-    lean_object* r = lean_alloc_sarray(1, t->m * sizeof(cl_ulong), t->m * sizeof(cl_ulong));
+    lean_object* words = lean_alloc_sarray(1, t->m * sizeof(cl_ulong), t->m * sizeof(cl_ulong));
+    // a `LookupMap` is its table (the bound is a proof), an `IndexArray`: the storage `u64 words` (constructor 1 of
+    // `IndexArray.Storage`, one object field; the size is a proof)
+    lean_object* r = lean_alloc_ctor(1, 1, 0);
+    lean_ctor_set(r, 0, words);
     if (t->m == 0) return r;
     cl_int e;
     NUMLEANOPENCL_ENQUEUE(e, clEnqueueReadBuffer(numleanopencl_queue(), t->table, CL_TRUE, 0, t->m * sizeof(cl_ulong),
-                                                 lean_sarray_cptr(r), 0, NULL, NULL));
+                                                 lean_sarray_cptr(words), 0, NULL, NULL));
     if (e != CL_SUCCESS) return numleanopencl_panic_cl(r, "CLLookupMap.toHost", e);
     numleanopencl_count_host_sync();
     numleanopencl_count_bytes_down(t->m * sizeof(cl_ulong));

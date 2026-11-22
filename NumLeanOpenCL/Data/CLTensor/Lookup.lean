@@ -39,11 +39,24 @@ structure CLLookupMap (m n : Nat) where
 
 namespace CLLookupMap
 
-/-- Upload a lookup map once (the table and its CSR by destination): 4 allocations, no sync. -/
+/-- `ofHost` with the entries of the table as 64-bit words, which the runtime uploads (`c/numleanopencl_lookup.c`;
+`map` is not read there). -/
 @[extern "numleanopencl_lookup_of_host"]
-def ofHost {m n : @& Nat} (map : @& LookupMap m n) : CLLookupMap m n := ⟨map, ()⟩
+def ofHostWords {m n : @& Nat} (map : @& LookupMap m n) (_table : @& Buffer UInt64) : CLLookupMap m n :=
+  ⟨map, ()⟩
 
-/-- The map on the host: the table read back (1 sync, `8m` bytes down). -/
+/-- Run-time body of `ofHost`: the table of the map as 64-bit words (`IndexArray.toBuffer64Wrapping`: no copy when
+it is stored in 64-bit words). -/
+unsafe def ofHostImpl {m n : Nat} (map : LookupMap m n) : CLLookupMap m n :=
+  ofHostWords map map.table.toBuffer64Wrapping
+
+/-- Upload a lookup map once (the table and its CSR by destination): 4 allocations, no sync. -/
+@[implemented_by ofHostImpl]
+def ofHost {m n : Nat} (map : LookupMap m n) : CLLookupMap m n := ⟨map, ()⟩
+
+/-- The map on the host: the table read back (1 sync, `8m` bytes down), as an `IndexArray` of 64-bit words (the
+runtime builds the object of `IndexArray.Storage.u64`, which is the object of the map: its other field is a
+proof). -/
 @[extern "numleanopencl_lookup_to_host"]
 def toHost {m n : @& Nat} (map : @& CLLookupMap m n) : LookupMap m n := map.model
 

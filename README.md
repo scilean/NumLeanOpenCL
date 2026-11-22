@@ -19,8 +19,8 @@ Contents: [Setup](#setup) · [Design rules](#design-rules-in-short) · [API](#ap
   `libNumLeanOpenCLNative` (`c/*.c`, built with `-O2 -ffp-contract=off`, linked with `-lOpenCL`) contains the runtime and
   the kernel sources, which are embedded at build time from `opencl/*.cl` (nothing is read from a path at run time).
 - **NumLean** is, on this branch (`kernel-port`), a path dependency: a checkout of NumLean's branch `kernel-port` in the
-  sibling directory `../NumLean-kp-stable`, built there (`../NumLean-kp-stable/.lake/build`, including its native library
-  `libNumLeanNative`); the other packages are in `.lake/packages` (it can be a link to the `.lake/packages` of a NumLean
+  sibling directory `../NumLean-kp-stable`, built there (`../NumLean-kp-stable/.lake/build`; NumLean has no native
+  library since its `8c116e30`); the other packages are in `.lake/packages` (it can be a link to the `.lake/packages` of a NumLean
   checkout of the same toolchain). When NumLean's branch is merged this returns to a git dependency of
   `github.com/scilean/NumLean` (private; SSH access needed for `lake update`), pinned to a tag that follows a Lean/Mathlib
   release or, between releases, to a full commit hash, which Lake builds in `.lake/packages/NumLean`. Bumping the pin is a

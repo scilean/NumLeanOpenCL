@@ -13,12 +13,6 @@ package NumLeanOpenCL where
 -- commit of that branch (`require NumLean from git … @ "<rev>"`) returns when the branch is merged.
 require NumLean from "../NumLean-kp-stable"
 
-/-- NumLean's native library (built in the path dependency, `../NumLean-kp-stable/.lake/build/lib`), needed by
-executables that use NumLean's externs. With the git pin the directory is `.lake/packages/NumLean/.lake/build/lib`. -/
-def numLeanNativeLinkArgs : Array String :=
-  let dir := (__dir__ / ".." / "NumLean-kp-stable" / ".lake" / "build" / "lib").normalize.toString
-  #[s!"-L{dir}", "-lNumLeanNative", s!"-Wl,-rpath,{dir}"]
-
 def hexByte (b : UInt8) : String :=
   let h := Nat.toDigits 16 b.toNat
   "0x" ++ String.ofList (if h.length < 2 then '0' :: h else h)
@@ -108,14 +102,12 @@ lean_lib OpenCLTests where
 lean_exe tests where
   root := `Tests
   moreLinkLibs := #[libNumLeanOpenCLNative]
-  moreLinkArgs := numLeanNativeLinkArgs
 
 /-- The power-iteration example (`Examples/PowerIteration.lean`): `lake exe powerIteration [n iterations
 interval]`. `Examples.*` collides with no other package. -/
 lean_exe powerIteration where
   root := `Examples.PowerIteration
   moreLinkLibs := #[libNumLeanOpenCLNative]
-  moreLinkArgs := numLeanNativeLinkArgs
 
 /-- The benchmark (`Benchmarks/OpenCLBenchmark.lean`): `lake exe openclBenchmark [--quick]`. NumLean's own
 benchmark executables also have `Benchmarks.*` roots, but they are executables, not libraries, so the
@@ -123,18 +115,15 @@ module path `Benchmarks.OpenCLBenchmark` resolves into this package. -/
 lean_exe openclBenchmark where
   root := `Benchmarks.OpenCLBenchmark
   moreLinkLibs := #[libNumLeanOpenCLNative]
-  moreLinkArgs := numLeanNativeLinkArgs
 
 /-- The benchmark of the generated kernels against the hand-written ones (`Benchmarks/KernelBenchmark.lean`):
 `lake exe kernelBenchmark [--quick]`. -/
 lean_exe kernelBenchmark where
   root := `Benchmarks.KernelBenchmark
   moreLinkLibs := #[libNumLeanOpenCLNative]
-  moreLinkArgs := numLeanNativeLinkArgs
 
 /-- The benchmark of the tensor algebra on the device (`Benchmarks/RingBenchmark.lean`): `lake exe ringBenchmark
 [--quick] [--only <scalar>] [--sides <names>]`. -/
 lean_exe ringBenchmark where
   root := `Benchmarks.RingBenchmark
   moreLinkLibs := #[libNumLeanOpenCLNative]
-  moreLinkArgs := numLeanNativeLinkArgs

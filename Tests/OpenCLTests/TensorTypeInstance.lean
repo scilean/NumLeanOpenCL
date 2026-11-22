@@ -117,7 +117,7 @@ def selfCase (label : String) (gen : Nat → K) {r : Rank} {shape : Shape r} {m 
 
 /-- `TensorType.copyGather`: 1 launch, 2 allocations (result and table), `m * 8` bytes up. -/
 def gatherCase (label : String) (gen : Nat → K) (m n' width : Nat) (table : List Nat) : IO Unit := do
-  let some map := LookupMap.mk? m n' (pushTable table) | check false s!"{label}: invalid table"
+  let some map := OpenCLTests.TensorTypeKernels.lookupOf? m n' (pushTable table) | check false s!"{label}: invalid table"
   let srcH := hostTensor gen (n' * width) 1000
   let expected := (TensorType.copyGather (Ks := Buffer K) (width := width) srcH map).data
   let srcD : (CL K)^[(n' * width)] ← inside Tensor.ofHost srcH

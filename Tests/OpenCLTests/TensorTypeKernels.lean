@@ -390,6 +390,11 @@ def hostCopyGather {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] [HasDefaultFla
 def pushTable (xs : List Nat) : Buffer UInt64 :=
   xs.foldl (fun t x => t.push x.toUInt64) (Buffer.emptyWithCapacity xs.length)
 
+/-- A lookup map of `m` entries below `n` from a table of 64-bit words (`IndexArray.ofBuffer`, `LookupMap.mk?`):
+`none` when the table does not have `m` entries or an entry is not below `n`. -/
+def lookupOf? (m n : Nat) (t : Buffer UInt64) : Option (LookupMap m n) :=
+  if h : t.size = m then LookupMap.mk? n (IndexArray.ofBuffer t h) else none
+
 /-- One gather, with a device source and a host-view source, against the host. -/
 def runGather {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] [HasDefaultFlatRepr K (Buffer K)]
     (tag : String) (gen : Nat → K) (m n' width : Nat) (map : LookupMap m n') : IO Unit := do
@@ -427,7 +432,7 @@ def runGather {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] [HasDefaultFlatRepr
 /-- `runGather` for a table that must be a valid `LookupMap m n'`. -/
 def runGatherTable {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] [HasDefaultFlatRepr K (Buffer K)]
     (tag : String) (gen : Nat → K) (m n' width : Nat) (table : Buffer UInt64) : IO Unit :=
-  match LookupMap.mk? m n' table with
+  match OpenCLTests.TensorTypeKernels.lookupOf? m n' table with
   | some map => runGather (n := n) tag gen m n' width map
   | none => check false s!"{tag}: invalid table"
 
@@ -460,7 +465,7 @@ each ended by a sync that reads one element back. Median of five runs, in millis
 def measureGather (m n' width : Nat) : IO Unit := do
   let srcB := mkBuffer genFloat32 (n' * width) 0
   let tableB : Buffer UInt64 := mkBuffer (fun i => (i * 7919 + 13) % n' |>.toUInt64) m 0
-  let some map := LookupMap.mk? m n' tableB | check false "measureGather: invalid table"
+  let some map := OpenCLTests.TensorTypeKernels.lookupOf? m n' tableB | check false "measureGather: invalid table"
   let src ← inside CLBuffer.ofBuffer srcB
   if hs : src.size = n' * width then
     let sync (x : CLBuffer Float32) : IO Unit := do

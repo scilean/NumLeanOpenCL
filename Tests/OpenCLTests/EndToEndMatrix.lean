@@ -12,7 +12,8 @@ import OpenCLTests.RingGemv
 # End to end: `matVecMul`, `matMul`, `gather`, `scatterAdd` and slices on `(CL Float32)^[…]`, through NumLean's API
 
 Only NumLean's own functions are applied to the device tensors: `Tensor.matVecMul A x`, `Tensor.vecMatMul x A`,
-`Tensor.matMul A B`, `Tensor.gather x map` (a `LookupMap` from `LookupMap.mk?`), `Tensor.scatterAdd`,
+`Tensor.matMul A B`, `Tensor.gather x map` (a `LookupMap` from `LookupMap.mk?`), the scatter-add through layouts
+(`TensorScatterAddOps.tensorScatterAdd`),
 `Tensor.View.scatterAdd`, the views `x[2:7]&`, `A[1:5, 2:7]&`, `A[:, 3]&`, `A[2, :]&`, `View.extract`,
 `InjectiveView.set`/`fill`, `View.matVecMul` and `inner (CL Float32)`. No `CLScalar.*` wrapper and no
 `TensorRingOps.*` method. The reference is the same expression on `Float32^[…]` on the host (data of
@@ -224,7 +225,7 @@ uploaded per call). -/
 def gatherCase (m : Nat) : IO Unit := do
   let n := 13
   let xH := hostVec n 0
-  let some map := LookupMap.mk? m n (pushTable ((List.range m).map fun i => (i * 7 + 3) % n))
+  let some map := OpenCLTests.TensorTypeKernels.lookupOf? m n (pushTable ((List.range m).map fun i => (i * 7 + 3) % n))
     | throw (IO.userError "OpenCLTests.EndToEndMatrix: invalid table")
   let ref := (Tensor.gather xH map).data.toArray
   let label := s!"gather m={m}"
@@ -237,9 +238,9 @@ def scatterCase {r : Rank} {shape : Shape r} {n m : Nat} (label : String) (srcMa
     (dstMap : Layout shape h(m)) (want : OpenCL.Counters) : IO Unit := do
   let srcH := hostVec n 0
   let dstH := hostVec m 7000
-  let ref := (Tensor.scatterAdd srcH srcMap dstH dstMap).data.toArray
+  let ref := (TensorScatterAddOps.tensorScatterAdd (Ks := Buffer Float32) srcH srcMap dstH dstMap).data.toArray
   let got ← runTensor label (do return (← up srcH, ← up dstH))
-    (fun (p : Vec n × Vec m) => Tensor.scatterAdd p.1 srcMap p.2 dstMap) want
+    (fun (p : Vec n × Vec m) => TensorScatterAddOps.tensorScatterAdd (Ks := CLBuffer Float32) p.1 srcMap p.2 dstMap) want
   exactEq label got ref
 
 /-- A scatter-add with repeated destinations (`ndest` distinct destinations, `N` sources): one launch of NumLean's

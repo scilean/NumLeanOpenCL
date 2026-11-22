@@ -362,7 +362,7 @@ def gatherCase (g : Rng) (tag : String) (gen : Nat → K) (m n' width : Nat) : I
   for _ in [0:m] do
     t := t.push (← g.below n').toUInt64
   runGatherTable (n := n) s!"{tag} m={m} n'={n'} w={width}" gen m n' width t
-  match LookupMap.mk? m n' t with
+  match OpenCLTests.TensorTypeKernels.lookupOf? m n' t with
   | some map =>
     let srcB := mkBuffer gen (n' * width) 1000
     twice s!"{tag} m={m} n'={n'} w={width}" do
