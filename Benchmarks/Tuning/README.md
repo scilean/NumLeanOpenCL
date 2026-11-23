@@ -21,7 +21,7 @@ The same for the host (CPUs) is NumLean's `Benchmarks/Tuning/`.
 On an idle machine, on mains power, from the root of the repository:
 
 ```sh
-Benchmarks/Tuning/collect.sh            # about 40 minutes; NUMLEAN_OPENCL_DEVICE=<substring> for another device
+Benchmarks/Tuning/collect.sh            # at most 15 minutes; NUMLEAN_OPENCL_DEVICE=<substring> for another device
 ```
 
 It writes `Benchmarks/Tuning/devices/<platform / device>/` (the name is the device as the tuner finds it). Commit
@@ -36,6 +36,30 @@ when `Benchmarks/cublas/build.sh` builds (a CUDA toolkit with cuBLAS).
 GPU (a browser, a compositor that renders on the discrete GPU). `info.md` records the clocks and the power limit
 `nvidia-smi` reports and the load of the host.
 
+## The time budget
+
+A collection takes at most its budget, builds included: 900 s by default, `--budget=SECONDS` or
+`NUMLEAN_COLLECT_BUDGET=SECONDS` (a full run on PoCL, a CPU as the device, took two hours before the budget). On a
+fast GPU nothing is cut; on a slow device the largest sizes are, and the tables say which:
+
+* **A cap on one call** (`NUMLEAN_COLLECT_MAX_CALL_MS`, default the budget / 150: 6 s for 900 s). A series (scalar,
+  side, operation) stops growing at the first size whose call the last measured size predicts longer than the cap,
+  by its time per unit of work (entries; `n ^ 2`; `n ^ 3`) (`ringBenchmark --max-call-ms`); a cut row makes no
+  tensors. The tuner gets a quarter of the cap (`NUMLEAN_TUNE_MAX_CALL_MS`): a call above it is timed once, its
+  `gemv` shapes and `gemm` sizes stop the same way, and the rules run over the measured shapes.
+* **Fewer repetitions for slow calls**: a call of more than 0.3 s is timed by two single calls, of more than 3 s by
+  one.
+* **A share per operation**: after the builds and the tuner, each of the 7 operations gets an equal share of what is
+  left (a fifteenth of the budget is kept for cuBLAS when it runs), two thirds for the pass with the default tables
+  (two sides) and the rest for the tuned one (`ringBenchmark --deadline-s`); at least 5 s per operation. cuBLAS runs
+  only when the device is an NVIDIA one (it measures the NVIDIA GPU whatever the device), under `timeout` with what
+  is left (the rows it printed are kept).
+
+A row that is cut is the line `SKIPPED <scalar> <op> <size> <side> <reason>` (`call-cap(predicted-…ms>…ms)` or
+`budget`); `summary.md` shows it as `cut` and lists every cut row in its last section, so the tables of all devices
+have the same rows. `info.md` records the budget, the cap, the time taken and the number of rows cut. The data of
+the devices collected before the budget (2026-11-23) are complete runs.
+
 ## The files of a device
 
 | file | what |
@@ -43,7 +67,7 @@ GPU (a browser, a compositor that renders on the discrete GPU). `info.md` record
 | `info.md` | the device as the runtime reports it (compute units, local memory, fp64, …), `nvidia-smi`, host, commits, load |
 | `tuning-v1.txt` | the table the tuner wrote |
 | `tune-raw.txt` | every measurement of the tuner: `prec what shape variant µs` |
-| `table-default.txt` | `ringBenchmark --sides gen,hand` with the default tables: the generated kernels (`gen`) and the hand-written ones (`hand`) |
+| `table-default.txt` | `ringBenchmark --sides gen,hand` with the default tables: the generated kernels (`gen`) and the hand-written ones (`hand`); `SKIPPED` lines for the rows the budget cut |
 | `table-tuned.txt` | `ringBenchmark --sides gen` with the tuned tables (written as `tuned`) |
 | `table-cublas.txt` | `Benchmarks/cublas/cublas_bench`, when it builds |
 | `summary.md` | `compare.py`: the sections below |

@@ -14,7 +14,8 @@ Sections:
   (below 1: the tuning helped) and `tuned / hand` (the gap of the generated kernels to the hand-written ones);
 * **what the tuning did**: the geometric mean of `tuned / gen` per scalar and operation;
 * **kernel problems** (what no table fixes): rows where `tuned` is more than 1.5 times `hand` (or cuBLAS) at a
-  size where the call takes more than 50 µs.
+  size where the call takes more than 50 µs;
+* the rows that the time budget of `collect.sh` cut (`SKIPPED` lines), with the reason.
 """
 import math
 import os
@@ -45,6 +46,21 @@ def read_results(path, side=None):
             out[(w[1], w[2], int(w[3]), s)] = float(w[5])
         except ValueError:
             pass
+    return out
+
+
+def read_skipped(path, side=None):
+    """{(scalar, op, size, side): reason}: the rows that the time budget cut (`SKIPPED` lines)."""
+    out = {}
+    if not os.path.exists(path):
+        return out
+    for line in open(path):
+        w = line.split()
+        if len(w) >= 6 and w[0] == "SKIPPED":
+            try:
+                out[(w[1], w[2], int(w[3]), side or w[4])] = " ".join(w[5:])
+            except ValueError:
+                pass
     return out
 
 
@@ -79,6 +95,9 @@ def main():
     res.update(read_results(os.path.join(d, "table-default.txt")))
     res.update(read_results(os.path.join(d, "table-tuned.txt")))
     res.update(read_results(os.path.join(d, "table-cublas.txt"), side="cublas"))
+    cut = {}
+    cut.update(read_skipped(os.path.join(d, "table-default.txt")))
+    cut.update(read_skipped(os.path.join(d, "table-tuned.txt")))
     tun = read_tuning(os.path.join(d, "tuning-v1.txt"))
     name = os.path.basename(os.path.normpath(d))
     print(f"# Summary: {name}\n")
@@ -100,10 +119,16 @@ def main():
         print("| | (no entry changed) | | |")
     print()
 
-    keys = sorted({(s, o, n) for (s, o, n, _) in res})
+    keys = sorted({(s, o, n) for (s, o, n, _) in list(res) + list(cut)})
     scalars = [s for s in ["Float32", "Float64", "Complex32", "Complex64"] if any(k[0] == s for k in keys)]
     gm = defaultdict(list)
     problems = []
+    def cell(s, o, n, side):
+        v = res.get((s, o, n, side))
+        return "cut" if v is None and (s, o, n, side) in cut else fmt(v)
+
+    if cut:
+        print("Rows cut by the time budget of `collect.sh` are marked `cut` (the list is at the end).\n")
     for s in scalars:
         print(f"## {s}\n")
         has_cublas = any(k[0] == s and k[3] == "cublas" for k in res)
@@ -121,7 +146,8 @@ def main():
             r1, r2, r3 = ratio(t, g), ratio(t, h), ratio(t, c)
             if r1 is not None:
                 gm[(s, o)].append(r1)
-            row = f"| {o} | {n} | {fmt(g)} | {fmt(t)} | {fmt(h)} |" + (f" {fmt(c)} |" if has_cublas else "") + \
+            row = f"| {o} | {n} | {cell(s, o, n, 'gen')} | {cell(s, o, n, 'tuned')} | {cell(s, o, n, 'hand')} |" + \
+                (f" {fmt(c)} |" if has_cublas else "") + \
                 f" {rfmt(r1)} | {rfmt(r2)} |" + (f" {rfmt(r3)} |" if has_cublas else "")
             print(row)
             ref = min([x for x in [h, c] if x is not None], default=None)
@@ -149,6 +175,18 @@ def main():
         print("|---|---|---:|---:|---:|---:|")
         for (s, o, n, t, r, x) in problems:
             print(f"| {s} | {o} | {n} | {fmt(t)} | {fmt(r)} | {x:.2f} |")
+        print()
+
+    print("## Rows cut by the time budget\n")
+    if not cut:
+        print("None: every row was measured.\n")
+    else:
+        print("`call-cap`: the last measured size of the series predicted a call longer than the cap; `budget`: the")
+        print("process was past its share of the budget. Rows of fast devices that are missing here.\n")
+        print("| scalar | op | size | side | reason |")
+        print("|---|---|---:|---|---|")
+        for (sc, o, n, side), why in sorted(cut.items()):
+            print(f"| {sc} | {o} | {n} | {side} | {why} |")
         print()
 
 

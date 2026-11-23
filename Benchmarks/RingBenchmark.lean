@@ -6,9 +6,10 @@ import NumLeanOpenCL
 # Benchmark of the tensor algebra on the device: axpy, scal, dot, sum, gemv, ger, gemm
 
 `lake exe ringBenchmark [--quick] [--only <scalar>] [--sides <names>] [--ops <names>] [--sizes <sizes>]
-[--trial-ms <ms>] [--micro]`: the seven operations of `TensorRingOps` that BLAS has, on device tensors of
-`CL Float32`, `CL Float64`, `CL Complex32` and `CL Complex64`, over sizes (vectors `10^3 … 10^7`, matrices
-`64 … 4096`), for the implementations of `TensorRingOps (CLBuffer K) (CL K)` of this library (the *sides*):
+[--trial-ms <ms>] [--max-call-ms <ms>] [--deadline-s <s>] [--micro]`: the seven operations of `TensorRingOps`
+that BLAS has, on device tensors of `CL Float32`, `CL Float64`, `CL Complex32` and `CL Complex64`, over sizes
+(vectors `10^3 … 10^7`, matrices `64 … 4096`), for the implementations of `TensorRingOps (CLBuffer K) (CL K)` of
+this library (the *sides*):
 
 * `hand`: the hand-written kernels, kept as a reference for optimisation (`HandWritten.tensorRingOps`). With
   `NUMLEAN_OPENCL_FMA=1` its reductions fuse (`ai/notes/kernel_benchmarks.md` calls that run `handfma`);
@@ -36,9 +37,15 @@ Every operation is the method of the class with row-major layouts, as NumLean's 
 **Method.** `IO.monoNanosNow` around a trial: `reps` calls enqueued one after the other, then one blocking read
 of one value of the last result. Time per call = trial / `reps`; the minimum over the trials is reported, in µs
 (`wall`). `reps` is chosen so that a trial takes about 50 ms (`--trial-ms`); an operation whose one call takes
-more than 0.3 s is timed by single calls. With the profiling queue the device time per call (`dev`) is the sum of the
-execution times of the kernels of the trial divided by `reps` (launch overhead, the time between kernels and
-the read are not in it).
+more than 0.3 s is timed by single calls (two above 0.3 s, one above 3 s). With the profiling queue the device time
+per call (`dev`) is the sum of the execution times of the kernels of the trial divided by `reps` (launch overhead,
+the time between kernels and the read are not in it).
+
+**Time budget** (`Benchmarks/Tuning/collect.sh`): `--max-call-ms <ms>` stops a series (one scalar, side and
+operation) from growing at the first size whose call the last measured size predicts longer than `<ms>` (by its time
+per unit of work: entries, `n ^ 2`, `n ^ 3`); `--deadline-s <s>` cuts every row after `<s>` seconds of the process.
+A cut row is printed as `SKIPPED <scalar> <op> <size> <side> <reason>` (`call-cap(…)` or `budget`) and makes no
+tensors.
 
 The output is one line per measurement, `RESULT <scalar> <op> <size> <side> <wall µs> <device µs> <checksum>`;
 `Benchmarks/ring_table.py` makes the tables of `ai/notes/kernel_benchmarks.md` from it and from the output of
@@ -68,6 +75,42 @@ def wanted (op : String) (n : Nat) : IO Bool := do
   let ops ← opsFilter.get
   let ns ← sizesFilter.get
   return (ops.isEmpty || ops.contains op) && (ns.isEmpty || ns.contains n)
+
+/-- The cap on the predicted time of one call in µs (`--max-call-ms`; `0`: none). -/
+initialize maxCallUs : IO.Ref Float ← IO.mkRef 0
+/-- The time this process may measure, in ns from its start (`--deadline-s`; `0`: none). -/
+initialize deadlineNs : IO.Ref Nat ← IO.mkRef 0
+/-- The start of the process (`IO.monoNanosNow`). -/
+initialize startNs : IO.Ref Nat ← IO.mkRef 0
+/-- The last time per unit of work of every series (`scalar side op`), in µs: the prediction of the next size. -/
+initialize estRef : IO.Ref (List (String × Float)) ← IO.mkRef []
+
+/-- The work of a call of `op` at the size `n`: the entries of a vector, `n ^ 2` for `gemv` and `ger`, `n ^ 3`
+for `gemm`. -/
+def workOf (op : String) (n : Nat) : Float :=
+  if op == "gemm" then n.toFloat * n.toFloat * n.toFloat
+  else if op == "gemv" || op == "ger" then n.toFloat * n.toFloat
+  else n.toFloat
+
+/-- **Whether a row runs**: it is `wanted`, and the time budget does not cut it. A row is cut when the process is
+past its deadline (`budget`), or when the last measured size of its series (`scalar side op`) predicts, by the
+time per unit of work, a call longer than the cap (`call-cap`); it is printed as
+`SKIPPED <scalar> <op> <size> <side> <reason>`, so that the tables of a slow device have the same rows as those of
+a fast one, marked. Sizes grow, so a series stops growing at its first cut by the cap. -/
+def runs (scalar side op : String) (n : Nat) : IO Bool := do
+  unless ← wanted op n do return false
+  let skip (why : String) : IO Bool := do
+    IO.println s!"SKIPPED {scalar} {op} {n} {side} {why}"
+    (← IO.getStdout).flush
+    return false
+  let dl ← deadlineNs.get
+  if dl > 0 && (← IO.monoNanosNow) - (← startNs.get) > dl then return ← skip "budget"
+  let cap ← maxCallUs.get
+  if cap > 0 then
+    if let some e := (← estRef.get).lookup s!"{scalar} {side} {op}" then
+      let p := e * workOf op n
+      if p > cap then return ← skip s!"call-cap(predicted-{(p / 1000).toUInt64}ms>{(cap / 1000).toUInt64}ms)"
+  return true
 
 /-- The result of timing: µs per call (wall, device) and a checksum. -/
 structure Timing where
@@ -147,60 +190,73 @@ def vec (S : Scalar K) (n seed : Nat) (scale : Float := 1) : KCL^[n] :=
 def report (S : Scalar K) (op : String) (size : Nat) (side : String) (t : Timing) : IO Unit := do
   IO.println s!"RESULT {S.name} {op} {size} {side} {t.wall} {t.device} {t.check}"
   (← IO.getStdout).flush
+  estRef.modify ((s!"{S.name} {side} {op}", t.wall / workOf op size) :: ·)
 
 /-- All rows of one implementation `T` of the tensor algebra at one scalar. -/
 def bench (S : Scalar K) (side : String) (T : TensorRingOps (CLBuffer K) KCL) (quick : Bool)
     (vecSizes matSizes gemmSizes : List Nat) : IO Unit := do
   let a : KCL := OpenCLType.toDevice (S.make 0.001 0.0005)
   let s1 : KCL := OpenCLType.toDevice (S.make 0.9999 0.0001)
+  -- which rows run is decided before their tensors are made (a cut row allocates nothing)
   for n in vecSizes do
+    let doAxpy ← runs S.name side "axpy" n
+    let doScal ← runs S.name side "scal" n
+    let doDot ← runs S.name side "dot" n
+    let doSum ← runs S.name side "sum" n
+    unless doAxpy || doScal || doDot || doSum do continue
     let x : KCL^[n] := vec S n 0
     let id := Layout.id h(n)
     let hid : id.Injective := Layout.Lemmas.injective_id _
     -- axpy and scal, threaded on the vector they update
-    let yr ← IO.mkRef (vec S n 7 : KCL^[n])
-    if ← wanted "axpy" n then report S "axpy" n side (← timeIt quick (yr.modify fun y => T.tensorAxpy a x id y id hid)
-      (do return peek S (← yr.get) (n / 2)))
-    let xr ← IO.mkRef (vec S n 3 : KCL^[n])
-    if ← wanted "scal" n then report S "scal" n side (← timeIt quick (xr.modify fun y => T.tensorScal s1 y id hid)
-      (do return peek S (← xr.get) (n / 2)))
+    if doAxpy then
+      let yr ← IO.mkRef (vec S n 7 : KCL^[n])
+      report S "axpy" n side (← timeIt quick (yr.modify fun y => T.tensorAxpy a x id y id hid)
+        (do return peek S (← yr.get) (n / 2)))
+    if doScal then
+      let xr ← IO.mkRef (vec S n 3 : KCL^[n])
+      report S "scal" n side (← timeIt quick (xr.modify fun y => T.tensorScal s1 y id hid)
+        (do return peek S (← xr.get) (n / 2)))
     -- dot and sum: a device scalar per call
     let y : KCL^[n] := vec S n 7
     let r ← IO.mkRef (OpenCLType.toDevice (S.make 0 0) : KCL)
-    if ← wanted "dot" n then report S "dot" n side (← timeIt quick (do r.set (← inside (fun x => T.tensorDot x id y id) x))
+    if doDot then report S "dot" n side (← timeIt quick (do r.set (← inside (fun x => T.tensorDot x id y id) x))
       (do return S.toFloat (OpenCLType.toHost (← r.get))))
-    if ← wanted "sum" n then report S "sum" n side (← timeIt quick (do r.set (← inside (fun x => T.tensorSum x id) x))
+    if doSum then report S "sum" n side (← timeIt quick (do r.set (← inside (fun x => T.tensorSum x id) x))
       (do return S.toFloat (OpenCLType.toHost (← r.get))))
   for m in matSizes do
+    let doGemv ← runs S.name side "gemv" m
+    let doGer ← runs S.name side "ger" m
+    unless doGemv || doGer do continue
     let rows : Shape .leaf := h(m)
     let an := (rows.prod rows).numel
     let amap : Layout (rows.prod rows) h(an) := Layout.rowMajor _
     let hamap : amap.Injective := FinHTupleMap.Lemmas.injective_rowMajorMap _
-    let A : KCL^[an] := vec S an 0 0.01
     let x : KCL^[m] := vec S m 1
     let y : KCL^[m] := vec S m 2
     let id := Layout.id h(m)
-    let r ← IO.mkRef (vec S rows.numel 0 : KCL^[rows.numel])
-    if ← wanted "gemv" m then report S "gemv" m side (← timeIt quick
-      (do r.set (← inside (fun x => T.tensorGemvNew false s1 A amap x id) x))
-      (do return peek S (← r.get) (m / 2)))
-    let Ar ← IO.mkRef (vec S an 0 0.01 : KCL^[an])
-    let alpha : KCL := OpenCLType.toDevice (S.make 0.000001 0.0000005)
-    if ← wanted "ger" m then report S "ger" m side (← timeIt quick (Ar.modify fun A => T.tensorGer alpha x id y id A amap hamap)
-      (do return peek S (← Ar.get) (an / 2 + m / 3)))
+    if doGemv then
+      let A : KCL^[an] := vec S an 0 0.01
+      let r ← IO.mkRef (vec S rows.numel 0 : KCL^[rows.numel])
+      report S "gemv" m side (← timeIt quick
+        (do r.set (← inside (fun x => T.tensorGemvNew false s1 A amap x id) x))
+        (do return peek S (← r.get) (m / 2)))
+    if doGer then
+      let Ar ← IO.mkRef (vec S an 0 0.01 : KCL^[an])
+      let alpha : KCL := OpenCLType.toDevice (S.make 0.000001 0.0000005)
+      report S "ger" m side (← timeIt quick (Ar.modify fun A => T.tensorGer alpha x id y id A amap hamap)
+        (do return peek S (← Ar.get) (an / 2 + m / 3)))
   for m in gemmSizes do
+    unless ← runs S.name side "gemm" m do continue
     let bs : Shape .leaf := h(1)
     let rows : Shape .leaf := h(m)
     let an := (bs.prod (rows.prod rows)).numel
     let amap : Layout (bs.prod (rows.prod rows)) h(an) := Layout.rowMajor _
     let A : KCL^[an] := vec S an 0 0.01
     let B : KCL^[an] := vec S an 11 0.01
-    let r ← IO.mkRef (vec S 1 0 : KCL^[1])
     -- the product is kept by a reference to one entry of it only (a matrix of 4096 x 4096 per call otherwise)
     let cn := (bs.prod (rows.prod rows)).numel
     let Cr ← IO.mkRef (vec S cn 0 : KCL^[cn])
-    let _ := r
-    if ← wanted "gemm" m then report S "gemm" m side (← timeIt quick
+    report S "gemm" m side (← timeIt quick
       (do Cr.set (← inside (fun B => T.tensorGemmNew false false s1 A amap B amap) B))
       (do return peek S (← Cr.get) (cn / 2 + m / 3)))
 
@@ -335,6 +391,9 @@ def main (args : List String) : IO UInt32 := do
   if let some o := arg "--ops" then RingBenchmark.opsFilter.set (o.splitOn ",")
   if let some o := arg "--sizes" then RingBenchmark.sizesFilter.set ((o.splitOn ",").filterMap String.toNat?)
   if let some o := arg "--trial-ms" then RingBenchmark.trialMs.set (o.toNat?.getD 50)
+  RingBenchmark.startNs.set (← IO.monoNanosNow)
+  if let some o := arg "--max-call-ms" then RingBenchmark.maxCallUs.set ((o.toNat?.getD 0).toFloat * 1000.0)
+  if let some o := arg "--deadline-s" then RingBenchmark.deadlineNs.set ((o.toNat?.getD 0) * 1000000000)
   let want (scalar : String) : Bool := only.all (· == scalar)
   let side (name : String) : Bool := sides.all fun s => (s.splitOn ",").contains name
   if !args.contains "--no-profile" then OpenCL.enableProfiling

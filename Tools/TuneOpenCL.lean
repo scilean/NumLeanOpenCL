@@ -12,7 +12,10 @@ NumLeanOpenCL (`Kernel/Tuning/Built.lean`). `NUMLEAN_TUNE_RAW=<file>` writes eve
 
 **What is measured.** For each scalar (`Float32`, `Float64`, `Complex32`, `Complex64`; the 8-byte ones only when
 the device has `fp64`) the methods of the structures of the library (`tensorRingOpsOfKernels tune`,
-`Cx.tensorRingOpsLanes tune`), each choice forced by a table (`DeviceTune`):
+`Cx.tensorRingOpsLanes tune`), each choice forced by a table (`DeviceTune`). With `NUMLEAN_TUNE_MAX_CALL_MS=<ms>`
+(the time budget of `Benchmarks/Tuning/collect.sh`) a call longer than `<ms>` is timed once, and the `gemv` shapes
+and the `gemm` sizes stop growing at the first one that the last measured one predicts longer than `<ms>` (a line
+`# skipped …` in the raw measurements; the rules run over the measured shapes):
 
 * `reduce`: `tensorDot` of `2 ^ 10 … 2 ^ 22` entries in one group and in several (`reduceOne`); from `2 ^ 16`
   entries, a group per `2 ^ 11 … 2 ^ 15` entries (`reducePer`);
@@ -46,6 +49,16 @@ namespace TuneOpenCL
 /-- A quick run (`--quick`): fewer trials and fewer sizes. -/
 initialize quickRef : IO.Ref Bool ← IO.mkRef false
 
+/-- The cap on one call in µs (`NUMLEAN_TUNE_MAX_CALL_MS`; `0`: none): a call longer than it is timed once, and a
+series of shapes stops growing at the first shape that the last measured one predicts longer than it. -/
+initialize maxCallUs : IO.Ref Float ← IO.mkRef 0
+
+/-- Whether a shape of `work` units is cut by the cap, given the fastest time per unit of the last measured shape of
+its series (`none`: nothing measured yet). -/
+def capped (perWork : Option Float) (work : Float) : IO Bool := do
+  let cap ← maxCallUs.get
+  return cap > 0 && perWork.any (· * work > cap)
+
 /-- **The wall time of one call in µs**: `step` enqueues a call, `sync` reads its result. The kernels are built by a
 first call; then repeated calls for about `20` ms per trial, the best of three trials (one call per trial for a
 call of more than `50` ms). -/
@@ -57,6 +70,8 @@ def timeIt (step : IO Unit) (sync : IO Float) : IO Float := do
   let _ ← sync
   let one := ((← IO.monoNanosNow) - t0).toFloat / 1000.0
   let quick ← quickRef.get
+  let cap ← maxCallUs.get
+  if cap > 0 && one > cap then return one
   if one > 50000.0 then
     let mut best := one
     for _ in [0:(if quick then 1 else 2)] do
@@ -206,31 +221,54 @@ def tuneScalar (S : Scalar K) (mk : DeviceTune → TensorRingOps (CLBuffer K) KC
       (16384, 256)]
   let lgs := [4, 5, 6, 7, 8]
   let mut gv : List (Nat × Nat × Float) := []
+  let mut gidx : List Nat := []
+  let mut perWork : Option Float := none
   for i in [0:gshapes.length] do
     let (m, k) := gshapes[i]!
+    let work := m.toFloat * k.toFloat
+    if ← capped perWork work then
+      raw s!"# skipped {p} gemv {m}x{k}: call-cap"
+      continue
+    let mut best := 1e30
     for lg in lgs do
       let us ← timeGemv S mk { base with gemvRows := 0, gemvLg := lg } m k
       raw s!"{p} gemv {m}x{k} {lg} {us}"
       gv := gv ++ [(i, lg, us)]
-  let gidx := List.range gshapes.length
+      best := min best us
+    gidx := gidx ++ [i]
+    perWork := some (best / work)
   let rowsOf (i : Nat) : Nat := (gshapes[i]!).1
   let gemvLoss (c : Nat × Nat × Nat) : Float :=
     lossOf (gidx.map fun i => (lookup gv i (if c.1 ≤ rowsOf i then c.2.2 else c.2.1), bestAt gv i))
   let thrs := (0 :: never :: gshapes.map (·.1)).eraseDups
   let gemvCands := thrs.flatMap fun r => lgs.flatMap fun a => lgs.map fun b => (r, a, b)
   let (gemvRows, gemvLgSmall, gemvLg) :=
-    leastLoss gemvCands gemvLoss (base.gemvRows, base.gemvLgSmall, base.gemvLg) gshapes.length
-  -- the products
-  let msizes := ([64, 128, 256, 512, 1024, 2048].filter (· ≤ gemmMax)).filter fun m => !quick || m ≤ 512
+    leastLoss gemvCands gemvLoss (base.gemvRows, base.gemvLgSmall, base.gemvLg) gidx.length
+  -- the products: for the complex scalars the register-blocked product (variant `1`) against the tiles (`0`), for
+  -- the real ones every tile; the sizes cut where the last measured size predicts a call longer than the cap
+  let allM := ([64, 128, 256, 512, 1024, 2048].filter (· ≤ gemmMax)).filter fun m => !quick || m ≤ 512
+  let gemmVariants : List (Nat × DeviceTune) :=
+    if complex then [(0, { base with cxRegB := false }), (1, { base with cxRegB := true, cxMinGroups := 0 })]
+    else [128, 64, 32, 16].map fun b => (b, { base with gemmMinGroups := 0, gemmMaxTile := b })
+  let mut gm : List (Nat × Nat × Float) := []
+  let mut msizes : List Nat := []
+  let mut perM : Option Float := none
+  for m in allM do
+    let work := m.toFloat * m.toFloat * m.toFloat
+    if ← capped perM work then
+      raw s!"# skipped {p} {if complex then "cxgemm" else "gemm"} {m}: call-cap"
+      continue
+    let mut best := 1e30
+    for (v, tn) in gemmVariants do
+      let us ← timeGemm S mk tn m
+      if complex then raw s!"{p} cxgemm {m} {if v == 0 then "tiles" else "regB"} {us}"
+      else raw s!"{p} gemm {m} {v} {us}"
+      gm := gm ++ [(m, v, us)]
+      best := min best us
+    msizes := msizes ++ [m]
+    perM := some (best / work)
   let mut t := { base with reduceOne, reducePer, gemvRows, gemvLgSmall, gemvLg }
   if complex then
-    -- the register-blocked product (variant `1`) against the tiles (`0`)
-    let mut gm : List (Nat × Nat × Float) := []
-    for m in msizes do
-      for (v, tn) in [(0, { base with cxRegB := false }), (1, { base with cxRegB := true, cxMinGroups := 0 })] do
-        let us ← timeGemm S mk tn m
-        raw s!"{p} cxgemm {m} {if v == 0 then "tiles" else "regB"} {us}"
-        gm := gm ++ [(m, v, us)]
     let blocks64 (m : Nat) : Nat := ((m + 63) / 64) * ((m + 63) / 64)
     let cands : List (Bool × Nat) := (false, base.cxMinGroups) ::
       ((List.range 15).map fun i => (true, 2 ^ i))
@@ -240,12 +278,6 @@ def tuneScalar (S : Scalar K) (mk : DeviceTune → TensorRingOps (CLBuffer K) KC
     t := { t with cxRegB, cxMinGroups }
   else
     let tiles := [128, 64, 32, 16]
-    let mut gm : List (Nat × Nat × Float) := []
-    for m in msizes do
-      for b in tiles do
-        let us ← timeGemm S mk { base with gemmMinGroups := 0, gemmMaxTile := b } m
-        raw s!"{p} gemm {m} {b} {us}"
-        gm := gm ++ [(m, b, us)]
     let groups (m b : Nat) : Nat := ((m + b - 1) / b) * ((m + b - 1) / b)
     let tileOf (m minG maxT : Nat) : Nat :=
       (([128, 64, 32].filter fun b => b ≤ maxT && minG ≤ groups m b).head?).getD 16
@@ -267,6 +299,8 @@ def c64 : Scalar Complex64 := ⟨"c64", fun x y => ⟨x, y⟩, fun z => z.re + 0
 (`NUMLEAN_TUNE_RAW`). -/
 def tune (_device : String) : IO String := do
   IO.eprintln s!"tuneOpenCL: {← OpenCL.deviceInfo}"
+  if let some v ← IO.getEnv "NUMLEAN_TUNE_MAX_CALL_MS" then
+    maxCallUs.set ((v.toNat?.getD 0).toFloat * 1000.0)
   let fp64 := ((← OpenCL.deviceInfo).splitOn "fp64 (double precision): yes").length > 1
   let d : OpenCL.Tuning.Tables := {}
   let mut ts := d
