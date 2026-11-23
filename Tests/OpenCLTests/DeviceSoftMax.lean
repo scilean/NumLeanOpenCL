@@ -32,8 +32,8 @@ device's `s`, and one division that is correctly rounded only on some devices) p
 NumLean's `Tensor.softmax` on `Float32^[N]` (`N ≤ 10^6`) with the relative error of its sequential sum added (the
 bound of the sum above divided by `W`). The sum of the outputs is close to 1: `|Σ yᵢ − 1| ≤ 2·2^-20 + 2^-22 + 2·γ(⌈N/P⌉
 + 16)` (the depth of the tree: the terms of a lane and the 14 levels above it). Counters before readback: launches
-on the device only (the fold of the maximum by segments, the gather and the device's sum of `exp (xᵢ - m)`, the
-map), 0 syncs, 0 bytes up and down; for a shared `x` the original is intact and re-checked.
+on the device only (the fold of the maximum by segments, the device's sum of `exp (xᵢ - m)` with the tree at the
+loads of its lanes, the map), 0 syncs, 0 bytes up and down; for a shared `x` the original is intact and re-checked.
 The readback of the output is 1 sync and `4·N` bytes down.
 
 Where the host results are NaN (a NaN entry; a `+∞` maximum, `∞ - ∞`; all entries `-∞`), the device result must
@@ -129,10 +129,12 @@ def sumCase (label : String) (m : Nat) (bits : Array UInt32) (shift : Option Flo
     | none => inside Tensor.maxEntry xD
     | some v => inside CLFloat32.toDevice v
   let mH ← hostVal mD
-  -- the counters of one call: the shift, pending or host, costs no sync and no upload
+  -- the counters of one call: the shift, pending or host, costs no sync and no upload; the sum of the tree at the
+  -- loads of the lanes is one launch below `2 ^ 15` entries, two from there
   let (r, d) ← OpenCL.withCounters
     (inside (fun p : ((CL Float32)^[m + 1]) × CL Float32 => Tensor.sumExpSub p.1 p.2) (xD, mD))
-  check (d.hostSyncs == 0 && d.bytesUp == 0 && d.bytesDown == 0 && d.kernelLaunches ≥ 2) s!"{label}: counters {repr d}"
+  check (d.hostSyncs == 0 && d.bytesUp == 0 && d.bytesDown == 0 &&
+      d.kernelLaunches == (if m + 1 < 2 ^ 15 then 1 else 2)) s!"{label}: counters {repr d}"
   let v ← hostVal r
   let spec : Float32 := OpenCL.Spec.sumExpSub (Ks := Buffer Float32) xH (Layout.id h(m + 1)) mH
   let W := weight (entries xH) mH
@@ -241,14 +243,14 @@ def softmaxCase (label : String) (m : Nat) (bits : Array UInt32) : IO Unit := do
   let N := m + 1
   let xD ← devVec m bits
   let xH : Float32^[m + 1] ← inside (Tensor.toHost (X := Float32)) xD
-  -- a shared `x`: 5 launches, 5 allocations (a device copy), the original intact
+  -- a shared `x`: a device copy, the original intact
   let (y, d) ← OpenCL.withCounters (inside Tensor.softmax xD)
   check (d.hostSyncs == 0 && d.bytesUp == 0 && d.bytesDown == 0) s!"{label}: softmax (shared x) counters {repr d}"
   let (yH, dr) ← OpenCL.withCounters (inside (Tensor.toHost (X := Float32)) y)
   check (dr == { hostSyncs := 1, bytesDown := 4 * N, scalarTransfers := 0 }) s!"{label}: readback counters {repr dr}"
   let xH' : Float32^[m + 1] ← inside (Tensor.toHost (X := Float32)) xD
   check (hashBits (entries xH') == hashBits (entries xH)) s!"{label}: the shared x was modified"
-  -- an exclusive `x`: written in place, 4 allocations, the same bits
+  -- an exclusive `x`: written in place, the same bits
   let x2 ← devVec m bits
   let (y2, d2) ← OpenCL.withCounters (insideOwned Tensor.softmax x2)
   check (d2.hostSyncs == 0 && d2.bytesUp == 0 && d2.bytesDown == 0) s!"{label}: softmax (exclusive x) counters {repr d2}"

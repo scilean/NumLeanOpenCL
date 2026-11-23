@@ -25,8 +25,8 @@ with the same NumLean call on the host tensor:
 
 Parameters: a host scalar captured by the lambda, and a pending one (the result of a device `mapSum`): 0 syncs
 either way. Exact counters for an exclusive input: `map`/`zipWith` 1 launch, 0 allocations (in place);
-`mapMax`/`mapSum` launches on the device only (the fold by segments, the gather and the device's sum): 0 syncs,
-0 bytes up or down. The program of a
+`mapMax`/`mapSum` launches on the device only (the fold by segments; the lanes of the sum with the tree at the loads,
+one launch below `2 ^ 15` entries, two from there): 0 syncs, 0 bytes up or down. The program of a
 printed kernel is built once: running the same map again builds nothing (`OpenCL.programBuilds`). Determinism:
 identical bits over 5 runs and under the local-size caps 64, 7, 1.
 -/
@@ -87,9 +87,15 @@ def back64 {n : Nat} (d : (CL Float64)^[n]) : IO (Array Float64) := do
 
 def one : OpenCL.Counters := { kernelLaunches := 1 }
 /-- A reduction: launches on the device only (no sync, nothing up or down). The number of launches depends on the
-size (the fold of the maximum by segments: three launches into fresh outputs; the sum: a gather and the device's sum). -/
+size (the fold of the maximum by segments: three launches into fresh outputs; the complex sum: a gather and the device's sum). -/
 def two (d : OpenCL.Counters) : Bool :=
   d.hostSyncs == 0 && d.bytesUp == 0 && d.bytesDown == 0 && d.scalarTransfers == 0 && d.kernelLaunches ≥ 2
+
+/-- The sum of a real map (`Ops.mapSumByLanes`): the lanes with the tree at the loads, one launch below `2 ^ 15`
+entries, then the sum of the groups; on the device only. -/
+def sumCounters (n : Nat) (d : OpenCL.Counters) : Bool :=
+  d.hostSyncs == 0 && d.bytesUp == 0 && d.bytesDown == 0 && d.scalarTransfers == 0 &&
+    d.kernelLaunches == (if n < 2 ^ 15 then 1 else 2)
 
 /-- `Float32`, size `n`. -/
 def caseF32 (n : Nat) : IO Unit := do
@@ -117,7 +123,7 @@ def caseF32 (n : Nat) : IO Unit := do
   IO.println s!"KernelMap: Float32 zipWith a*b+a n={n}: 1 launch, bit for bit"
   -- transcendental, a pending parameter (a device `mapSum`)
   let (s, d) ← runCounted (toDev32 xH) fun x => x.mapSum fun v => v * v
-  check (two d) s!"F32 mapSum n={n}: counters {repr d}"
+  check (sumCounters n d) s!"F32 mapSum n={n}: counters {repr d}"
   let sH := xH.mapSum fun v => v * v
   let sD : Float32 ← inside OpenCLType.toHost s
   let absSum := (xH.data.toArray.foldl (fun a v => a + (v * v).toFloat) 0)
@@ -125,7 +131,7 @@ def caseF32 (n : Nat) : IO Unit := do
   let γ := n.toFloat * u / (1 - n.toFloat * u)
   check ((sD.toFloat - sH.toFloat).abs ≤ 2 * γ * absSum + 1e-30)
     s!"F32 mapSum n={n}: {sD} against the host's {sH}"
-  IO.println s!"KernelMap: Float32 mapSum v*v n={n}: 2 launches, 2 allocations, within γ(n)·Σ|t| ({sD} vs {sH})"
+  IO.println s!"KernelMap: Float32 mapSum v*v n={n}: {if n < 2 ^ 15 then 1 else 2} launches, within γ(n)·Σ|t| ({sD} vs {sH})"
   if n > 0 then
     let (r, d) ← runCounted (toDev32 xH) fun x => x.map fun v => 2 * ROps.sin v + ROps.exp v * s
     check (d.hostSyncs == 0 && d.kernelLaunches == 1) s!"F32 map sin/exp n={n}: counters {repr d}"

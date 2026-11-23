@@ -150,6 +150,12 @@ typedef struct {
 // END - START per kernel name, releases them and clears the list. With profiling off there are
 // no events and nothing else changes. Copies and writes are not timed. `local` may be NULL. Returns the OpenCL error code of
 // the first failing call.
+// The global size of a one-dimensional launch whose kernel returns at once beyond its count of work items (a guard
+// `if (i >= count) return;`), rounded up to a multiple of 64: with no local size the driver picks one that divides
+// the global size, and a count with a large prime factor (`10^7 + 1 = 11 * 909091`) gets work-groups of 11 items
+// (measured on the NVIDIA driver: a fill of `10^7 + 1` floats took 458 µs, of `10^7` 28 µs).
+static inline size_t numleanopencl_round_global(size_t count) { return (count + 63) / 64 * 64; }
+
 cl_int numleanopencl_launch(numleanopencl_kernel* k, cl_uint nargs, const numleanopencl_arg* args,
                             cl_uint work_dim, const size_t* global, const size_t* local);
 

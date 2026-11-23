@@ -187,7 +187,7 @@ LEAN_EXPORT lean_obj_res numleanopencl_lookup_copy_gather(b_lean_obj_arg n, b_le
     numleanopencl_arg args[5] = {
         {sizeof smem, &smem}, {sizeof dmem, &dmem}, {sizeof tmem, &tmem}, {sizeof w, &w}, {sizeof tot, &tot},
     };
-    size_t global = total;
+    size_t global = numleanopencl_round_global(total);  // `gather_blocks` returns beyond `total`
     e = numleanopencl_launch(k, 5, args, 1, &global, NULL);
     numleanopencl_view_release(&vs);
     if (e != CL_SUCCESS) {
@@ -234,7 +234,7 @@ LEAN_EXPORT lean_obj_res numleanopencl_lookup_scatter_add(b_lean_obj_arg n, b_le
         {sizeof smem, &smem},       {sizeof dmem, &dmem}, {sizeof t->dests, &t->dests},
         {sizeof t->starts, &t->starts}, {sizeof t->offs, &t->offs}, {sizeof nd, &nd},
     };
-    size_t global = t->ndest;
+    size_t global = numleanopencl_round_global(t->ndest);  // `scatter_csr` returns beyond `ndest`
     e = numleanopencl_launch(k, 6, args, 1, &global, NULL);
     numleanopencl_view_release(&vs);
     if (e != CL_SUCCESS) return numleanopencl_panic_cl(r, "scatter_csr kernel", e);

@@ -147,7 +147,9 @@ All names are in namespace `NumLean` (the runtime in `NumLean.OpenCL`).
   `LawfulRoundingComplexTensorRingOps`); the instances `TensorScatterAddOps` are NumLean's ordered scatter-add
   (`Ops.scatterAddRed`, exact), with the hand-written kernel only where NumLean has none. The kernels fuse (`fma`)
   and add in the order of NumLean's lanes: on floats the results are within NumLean's rounding laws, not those of
-  NumLean's generic loops bit for bit.
+  NumLean's generic loops bit for bit. The complex matrix products are register-blocked with **fused sums**
+  (`Cx.tensorRingOpsLanes … (fused := true)`: four chains of `fma` per entry, `Cx.fusedDot`), within the rounding
+  law of `LawfulRoundingComplexTensorRingOps` (NumLean's `Ops.Lemmas.cgemmNewLF_error_le`, `cgemmLF_error_le`).
 - **The hand-written kernels are a reference for optimisation, not an implementation** (`NumLeanOpenCL/HandWritten/`:
   `HandWritten.tensorRingOps`, `opencl/ring.cl`, `reduce.cl`, `gemv.cl`, `gemm.cl`): no instance uses them; they are
   built, tested for correctness (`RingElementwise`, `RingReduce`, `RingGemv`, `RingGemm`, …) and measured against the
@@ -171,7 +173,9 @@ All names are in namespace `NumLean` (the runtime in `NumLean.OpenCL`).
   exactly `Vector.tensorMap f` in the model of the device scalars (complex maps: NumLean's complex formulas operation by
   operation); `mapMax` is the fold of the maximum by segments on two levels, **exactly the host's left fold** (proved:
   `ROps.max` is associative on the device scalars, `Spec/MaxFloat32.lean`; NaN payloads and signed zeros included);
-  `mapSum` is a gather of the tree and the device's sum (within NumLean's rounding bounds); 0 syncs. Captured scalars
+  `mapSum` is the device's sum of the tree (within NumLean's rounding bounds), with the tree evaluated where the
+  lanes load the entries (`Ops.mapSumByLanes`: the same value as the device's sum of the gathered tree, without the
+  gather); `cmapSum` is a gather of the real tree and the device's sum; 0 syncs. Captured scalars
   are kernel parameters. NumLean's own `Tensor.maxEntry`, `sumExpSub`, `logSumExp` and `softmax` are built on these
   and so run on the device as they are. The hand-written kernels of `opencl/kmap.cl`, `kcmap.cl` are a reference
   (`HandWritten/Map.lean`, `HandWritten/ComplexMap.lean`).
@@ -227,7 +231,8 @@ original is unchanged), `n > 0`; all have 0 syncs, 0 bytes down and 0 scalar tra
 | `Tensor.matVecMul`, `vecMatMul`, `matMul` | 1 | 1 | one launch into a fresh output that it stores entirely (`Ops.gemvNewByLanes`, `Ops.gemmNew`: operands read through their layouts, nothing gathered or filled) |
 | `TensorRingOps.tensorGemm` with a batch | 2 | 1 | the fresh product of the whole batch (one launch of `gemmRegB`), then its update into `C` |
 | `x.map f`, `Tensor.zipWith f x y` (and `cmap`, `czipWith`) | 1 | 0 | the kernel of `f`'s tree, in place |
-| `x.mapMax f`, `x.mapSum f` (and `cmapMax`, `cmapSum`) | 3–6 | 2–3 | the segments (or the gather) and the pending result |
+| `x.mapMax f` (and `cmapMax`, `cmapSum`) | 3–6 | 2–3 | the segments (or the gather) and the pending result |
+| `x.mapSum f` | 1–2 | 1–2 | the lanes with the tree at the loads (one group below `2 ^ 15` entries), then the sum of the groups |
 | `Tensor.maxEntry`, `sumExpSub` / `logSumExp` / `softmax` | 2 / 2 / 6 / 6 | 2 / 2 / 4 / 4 | NumLean's definitions on the kernel maps |
 | `Tensor.gather x map` | 1 | 2 | the table is uploaded per call: `8m` bytes up |
 | `Tensor.scatterAdd`, injective or not (row sums, all into one) | 1 | 0 | NumLean's `scatterRedN`: one work item per destination, its contributions in order; no atomics (where NumLean's plan does not apply, the hand-written kernel: a host-built CSR, 3 allocations) |

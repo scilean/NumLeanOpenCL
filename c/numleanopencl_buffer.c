@@ -381,7 +381,8 @@ cl_int numleanopencl_fill(cl_mem dst, size_t elem_bytes, size_t count, const voi
         {sizeof(cl_mem), on_device ? &pattern_mem : &null_mem},
         {sizeof on_device, &on_device},
     };
-    e = numleanopencl_launch(k, 5, args, 1, &count, NULL);
+    size_t global = numleanopencl_round_global(count);  // `fill.cl` returns beyond `count`
+    e = numleanopencl_launch(k, 5, args, 1, &global, NULL);
     free(zeros);
     if (pattern_mem != dev_pattern) numleanopencl_release_mem(pattern_mem);
     return e;

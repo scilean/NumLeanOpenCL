@@ -114,7 +114,7 @@ static cl_int layout_launch(const numleanopencl_layout* L, size_t eb, const char
         dstr.s[d] = used ? L->str[1][outer + d] : 0;
         inner *= ext.s[d];
     }
-    size_t global = (size_t)inner;
+    size_t global = numleanopencl_round_global((size_t)inner);  // the kernels return beyond `total`
     // The odometer over the outer axes (row-major, the last outer axis fastest).
     size_t idx[NUMLEANOPENCL_LAYOUT_AXES] = {0};
     for (;;) {
@@ -350,7 +350,7 @@ LEAN_EXPORT lean_obj_res numleanopencl_buffer_copy_gather(b_lean_obj_arg n, b_le
     numleanopencl_arg args[5] = {
         {sizeof smem, &smem}, {sizeof dmem, &dmem}, {sizeof tmem, &tmem}, {sizeof w, &w}, {sizeof tot, &tot},
     };
-    size_t global = total;
+    size_t global = numleanopencl_round_global(total);  // `gather_blocks` returns beyond `total`
     e = numleanopencl_launch(k, 5, args, 1, &global, NULL);
     numleanopencl_release_mem(tmem);
     numleanopencl_view_release(&vs);

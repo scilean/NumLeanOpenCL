@@ -26,6 +26,72 @@ Timings of axpy, scal, dot, sum, gemv, ger and gemm on device tensors of `CL Flo
 
 Device: NVIDIA GeForce RTX 5070 Ti, OpenCL 3.0 CUDA, driver 580.196.07; host AMD Ryzen 9 9950X3D.
 
+## The fourth pass (2026-11-24, NumLean `914bfce7`, NumLeanOpenCL `kernel-port`)
+
+What changed in NumLean:
+
+* **The register-blocked complex product `cgemmRegB`** (`Kernel/Complex/Lib/GemmRegB.lean`: `16 x 16` work items of
+  `4 x 4` entries, tiles of `8` of `k` in shared memory), proved like the real `gemmRegB` (every entry is `alpha`
+  times NumLean's left fold `Cx.Tile.entry`: `Cx.RegB.Lemmas.store_mem`, `covers`, `independent`). The unfused
+  instance takes it from `64` blocks of `64 x 64` (`Cx.regBPick`), except for `Complex64` (`wide`, where it measured
+  2–8 % slower than the tiles).
+* **The complex products with fused sums** (`Cx.fusedDot`: four chains of `fma`, `re·re`, `im·im`, `re·im`,
+  `im·re`, then one subtraction and one addition; `cgemmRegBF` with `1 x 1`, `2 x 2` or `4 x 4` entries per work
+  item chosen by the shape, `Cx.fusedTile`). They are not NumLean's left fold, so they promise only the rounding law:
+  `Ops.Lemmas.cgemmNewLF_error_le`, `cgemmLF_error_le` (the fields of `LawfulRoundingComplexTensorRingOps`, from
+  `Cx.Internal.fusedDot_error_le`: `‖fusedDot a b n - Σ a_k b_k‖ ≤ √2·γ(n+1)·Σ‖a_k‖‖b_k‖ + cdotAbsErr n`).
+  `deviceCxLanes32` and `deviceCxLanes64` are `Cx.tensorRingOpsLanes … (fused := true)`.
+* **The sum of a map with the tree at the loads** (`Ops.mapSumByLanes`): `x.mapSum f` without the gather into a
+  fresh tensor, the same value (`Ops.Lemmas.mapSumByLanes_eq`), so `tensorMapSum_eq32/64` keep their statements.
+
+What changed here: the guarded launches of the C driver (fill, the layout copies, the lookups) round their global
+size up to a multiple of `64` (`numleanopencl_round_global`). With the exact count the driver picked work-groups of
+the largest small divisor: the fill of `10^7 + 1 = 11 · 909091` entries took 458 µs against 28 µs for `10^7`.
+
+### Complex matrix products (device µs, `n³`; hand-written and cuBLAS from `Benchmarks/results/2026-11-24/`)
+
+| `n` | `Complex32` third pass | fourth pass (fused) | hand-written / with `fma` | cuBLAS |
+|---|---|---|---|---|
+| 64 | 6.4 | 6.3 | 5.9 / 9.2 | 8.6 |
+| 128 | 8.1 | 9.5 | 8.2 / 9.2 | 8.7 |
+| 256 | 26.1 | 20.1 | 21.9 / 22.8 | 14.8 |
+| 512 | 149 | 73.1 | 129 / 129 | 69.7 |
+| 1024 | 1040 | 401 | 545 / 420 | 439 |
+| 2048 | 8437 | 2954 | 4121 / 3212 | 3631 |
+| 4096 | 72620 | 23928 | 31849 / 27579 | 29237 |
+
+| `n` | `Complex64` third pass | fourth pass (fused) | hand-written / with `fma` | cuBLAS |
+|---|---|---|---|---|
+| 64 | 32.0 | 18.0 | 31.8 / 17.1 | 60.5 |
+| 128 | 60.6 | 34.1 | 60.7 / 30.9 | 114 |
+| 256 | 442 | 212 | 442 / 193 | 227 |
+| 512 | 3264 | 1399 | 3264 / 1394 | 1418 |
+| 1024 | 25587 | 10882 | 25586 / 10866 | 12502 |
+| 2048 | 203811 | 86487 | 203872 / 86415 | 97974 |
+
+The unfused register-blocked `Complex32` product (the instance without `fused`): `512³` 92, `1024³` 534, `2048³`
+3924, `4096³` 31839 µs (parity with the unfused hand-written kernel).
+
+### Map-reductions (device µs, `Float32` `exp (v - c)` and `Complex32`; generated / hand-written)
+
+| operation | `4097` | `10^6 + 1` | `10^7 + 1` |
+|---|---|---|---|
+| `mapSum` third pass | 12.2 | 24.2 | 626 |
+| `mapSum` fourth pass | 5.0 / 7.8 | 9.7 / 12.2 | 21.4 / 27.8 |
+| `mapSum` `Float64` fourth pass | 20.1 / 9.5 | 65.1 / 67.0 | 475 / 522 |
+| `maxEntry` | 25.0 / 7.9 | 32.3 / 11.2 | 74.6 / 27.3 |
+| `cmapMax cabs` (third pass: 721 at `10^7 + 1`) | 32.1 / 8.9 | 48.0 / 22.9 | 270 / 123 |
+| `cmapSum |z|²` (third pass: 631 at `10^7 + 1`) | 12.1 / 7.9 | 22.3 / 13.1 | 214 / 103 |
+
+### The gaps after the fourth pass
+
+| operation | gap | what is open |
+|---|---|---|
+| complex gemm | `Complex32` 0.57–0.95x of the fused hand-written kernel from `512³`, 1.05x of cuBLAS at `512³`; `Complex64` 1.00–1.10x | `Complex32` `256³` 1.35x of cuBLAS (one group per `16 x 16` block: too few groups for a tile of `4 x 4`) |
+| `maxEntry`, `mapMax` | 2.7–3.2x | the fold by segments walks consecutive entries per work item (uncoalesced). A coalesced fold that is still the left fold needs the block of a group staged in shared memory and the segments folded there; a tie-break that is commutative does not exist (`max (+0) (-0)` keeps the first), so a tree of the maximum is not the left fold |
+| `cmapMax`, `cmapSum` | 2.1–2.2x at `10^7 + 1` | the gather of the real tree into a fresh tensor; the lanes with the tree at the loads need the complex tree as an update by a statement |
+| complex axpy, scal, gemv | 1.1–1.4x below `10^6` | the host cost of a complex launch (seven arguments against four): not changed in this pass |
+
 ## The third pass (2026-11-24, NumLean `b1251a1e`, NumLeanOpenCL `kernel-port`)
 
 What changed in NumLean (each kernel proved as before: every entry is the value of the specification, floats
