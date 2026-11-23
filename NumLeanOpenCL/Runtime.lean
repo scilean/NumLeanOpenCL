@@ -58,7 +58,8 @@ opaque deviceInfo : IO String
 
 /-- Asks for a profiling queue: `init` then creates the queue with `CL_QUEUE_PROFILING_ENABLE`. Must come
 before OpenCL is initialised (before any other use of the backend): an IO error if it already was, without
-profiling; a no-op if profiling is already on. -/
+profiling; a no-op if profiling is already on. When another task initialises OpenCL at the same time, it waits
+for that initialisation and fails unless profiling is on: success always means profiling is on. -/
 @[extern "numleanopencl_enable_profiling"]
 opaque enableProfiling : IO Unit
 
@@ -116,7 +117,8 @@ instance : Sub Counters := ⟨Counters.sub⟩
 Deterministic like everything else, but the bits differ from NumLean's host results (which never fuse). Allowed by
 the reductions' specification (admissible values; NumLean's rounding bounds hold with or without FMA); the
 elementwise operations are unaffected. Must be called before OpenCL is initialised (an IO error afterwards, unless
-FMA is already on); the environment variable `NUMLEAN_OPENCL_FMA=1` has the same effect. -/
+FMA is already on; as `enableProfiling` under a concurrent initialisation); the environment variable
+`NUMLEAN_OPENCL_FMA=1` has the same effect. -/
 @[extern "numleanopencl_enable_fma"]
 opaque enableFMA : IO Unit
 
@@ -142,7 +144,8 @@ opaque counters : IO Counters
 @[extern "numleanopencl_counters_reset"]
 opaque resetCounters : IO Unit
 
-/-- The counters accumulated while running `act`. -/
+/-- The counters accumulated while running `act`. The counters are process-wide: work that other tasks do meanwhile
+is counted too, so exact counts are valid only while no other task uses the device. -/
 def withCounters {α : Type} (act : IO α) : IO (α × Counters) := do
   let before ← counters
   let a ← act

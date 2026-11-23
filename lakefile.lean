@@ -9,11 +9,11 @@ package NumLeanOpenCL where
   -- NumLean's generic code specialised here calls `fma` (`NumLean/Interfaces/README.md`)
   moreLeancArgs := #["-mfma", "-ffp-contract=off"]
 
--- NumLean's `kernel-port` with `device-tuning` merged: the fourth pass of the device kernels (the register-blocked
--- complex product, the complex matrix products with fused sums, `Cx.tensorRingOpsLanes … (fused := true)`, the sum of
--- a map with the tree at the loads, `Ops.mapSumByLanes`), the host tuning work and `DeviceTune` (the device choices of
--- the kernels: groups of the reductions, lanes of gemv, tiles of gemm, read from a table).
-require NumLean from git "git@github.com:scilean/NumLean.git" @ "9d6b4e0ddac04ca48419d5d35f109a9a1f178c68"
+-- NumLean's `tune` (to land on `kernel-port`): kernel-port 562e1e6d (the probe flag read and written atomically; the
+-- concurrency of the compiled kernels), `device-tuning` merged (the host tuning work and `DeviceTune`), the tuning
+-- tables fixed at build time (`Kernel/Tuning.lean`: `Tuning.readBuilt`) and the stop of a launch without compiled code
+-- (`Kernel/Run/Semantics.lean`: `runSemantics`, `NUMLEAN_ALLOW_SEMANTICS`).
+require NumLean from git "git@github.com:scilean/NumLean.git" @ "247b9bed6d20400a868d8e8a86dfb314e18ebca4"
 
 def hexByte (b : UInt8) : String :=
   let h := Nat.toDigits 16 b.toNat

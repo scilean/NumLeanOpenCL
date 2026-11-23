@@ -313,6 +313,31 @@ The end-to-end tests assert this on every expression (plan note, "Settled in Pha
 the readback are `hostSyncs = 0`, `bytesDown = 0`, `scalarTransfers = 0`, and the readback of a result is exactly one
 sync (`4n` bytes down for a tensor; one sync, 4 bytes and one scalar transfer for a pending scalar; two reads, two syncs).
 
+## Tasks and threads
+
+The runtime may be used from many Lean tasks at once (`Tests/OpenCLTests/Concurrent.lean` runs every kind of
+operation from eight tasks against a sequential run, bit for bit; ThreadSanitizer finds no race on the runtime's
+state).
+
+* **One in-order queue.** Every task enqueues on the same queue, which is what makes it safe: a command of a later
+  operation runs after every command enqueued before it, whichever task enqueued it, so a buffer is never read before
+  the write that made it, and a pooled buffer is never reused while its earlier owner's commands are pending. The
+  price: a blocking read (`toHost`, observing a pending scalar) waits for **all** work enqueued before it, also the
+  other tasks' work.
+* **Shared objects.** A tensor, a `CLBuffer` or a pending scalar shared with another task is marked multi-threaded by
+  Lean, so it is never exclusive: an operation that would write it in place copies it first (on the device), and
+  the other holders keep their values. A buffer of one task alone is still updated in place.
+* **Kernels and programs.** The lookup of a kernel that exists takes no lock (`c/numleanopencl_programs.c`); a program
+  is built once, without holding the lock of the cache, so a task that launches a built kernel never waits for
+  another task's build (on PoCL a launch during builds took up to 220 ms before, 0.07 ms now; the NVIDIA driver
+  itself holds enqueues back during parts of a build). A `cl_kernel` shared by several tasks is launched under its own
+  mutex (`clSetKernelArg` and the enqueue together).
+* **Requests before init.** `OpenCL.enableProfiling` and `OpenCL.enableFMA` are serialised with the first
+  initialisation: when another task initialises OpenCL at the same time, the request either reaches it or fails with
+  an IO error; it never returns success while being ignored.
+* **Counters are process-wide.** `OpenCL.counters`, `withCounters`, `programBuilds` and `takeKernelTimes` count the
+  work of every task: a check of exact counts is valid only while no other task uses the device.
+
 ## Counters and profiling
 
 **Fused multiply-add (opt-in, hand-written kernels only).** `OpenCL.enableFMA : IO Unit` (before init) or
@@ -342,7 +367,8 @@ requested, pooled or not.
 `OpenCL.Counters` has the fields `kernelLaunches`, `hostSyncs`, `bytesUp`, `bytesDown`, `scalarTransfers` (transfers of a
 single element) and `allocations` (device buffers allocated). `OpenCL.counters : IO Counters` reads them,
 `OpenCL.resetCounters` zeroes them, and `OpenCL.withCounters act : IO (α × Counters)` returns the work done by `act`
-(`Counters` has `Sub`, `BEq` and `Repr`).
+(`Counters` has `Sub`, `BEq` and `Repr`). The counters are process-wide: under concurrency `withCounters` also counts
+the other tasks' work.
 
 ```lean
 let (r, d) ← OpenCL.withCounters (inside (fun x => (RNorm.rnorm x)⁻¹ • x) x)   -- d.kernelLaunches = 5, d.hostSyncs = 0
