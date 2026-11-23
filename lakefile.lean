@@ -12,7 +12,7 @@ package NumLeanOpenCL where
 -- NumLean's `kernel-port` at 914bfce7 (the fourth pass of the device kernels: the register-blocked complex product,
 -- the complex matrix products with fused sums, `Cx.tensorRingOpsLanes … (fused := true)`, and the sum of a map with
 -- the tree at the loads, `Ops.mapSumByLanes`).
-require NumLean from git "git@github.com:scilean/NumLean.git" @ "914bfce7c65660863b97e92b02f165bef8a94189"
+require NumLean from git "git@github.com:scilean/NumLean.git" @ "fb851c2f766b6be0f00774a761266f769cd6fc18"
 
 def hexByte (b : UInt8) : String :=
   let h := Nat.toDigits 16 b.toNat
