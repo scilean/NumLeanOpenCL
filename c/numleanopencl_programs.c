@@ -5,6 +5,18 @@
 // once per process (the key is the printed text, never an expression value).
 // The scalar kernels (`opencl/scalar.cl`, `numleanopencl_scalar.c`) are built and launched through it, and may write
 // their result into an operand's buffer (also the complex program, `T = float2`).
+//
+// Concurrency. Every launch looks its kernel up here, from any task, so the lookup of a kernel that exists takes no
+// lock: the kernels are in a hash table of `_Atomic` bucket heads, an entry is filled in before it is published with
+// a release store and is never changed or freed after, and a reader walks a bucket from an acquire load (comparing
+// the hash, then the strings). Creating a kernel and building a program take `g_cache_mutex`, but never across the
+// OpenCL calls: a program being built has an entry in the `building` state, inserted under the mutex; the task that
+// inserted it builds it with the mutex released, and publishes it (or removes the entry when the build fails:
+// failures are not cached) and wakes the tasks waiting for the same program (`g_cache_cond`). So a build of one
+// program delays only the tasks that need that program, never a launch of another kernel. A kernel is created with
+// the mutex released too; when two tasks create the same kernel at once, the second one releases its copy and takes
+// the published one. The per-kernel `launch_mutex` serialises `clSetKernelArg` + `clEnqueueNDRangeKernel` on a
+// shared `cl_kernel` (`numleanopencl_launch`).
 #include "numleanopencl.h"
 
 #include <pthread.h>
@@ -12,23 +24,36 @@
 #include <stdlib.h>
 #include <string.h>
 
+// The key of a program: the source name (an embedded source, or `<generated>` for a whole generated text), the
+// options and the prelude (or none). Of a kernel: that and the kernel name.
 typedef struct program_entry {
-    char* key;  // "<source>\n<options>" or, with a prelude, "<source>\n<options>\n<prelude>"
+    uint64_t hash;
+    const char* source;  // `numleanopencl_source.name` (static)
+    char* options;
+    char* prelude;  // NULL: none
+    int ready;      // 0: being built by the task that inserted the entry (only read and written under the mutex)
     cl_program program;
     struct program_entry* next;
 } program_entry;
 
 struct numleanopencl_kernel {
     cl_kernel kernel;
-    char* key;   // "<program key>\n<kernel name>"
-    char* name;  // the kernel name, for the profiling list (kernels live as long as the process)
+    uint64_t hash;
+    const char* source;
+    char* options;
+    char* prelude;
+    char* name;  // the kernel name, also for the profiling list (kernels live as long as the process)
     pthread_mutex_t launch_mutex;
-    struct numleanopencl_kernel* next;
+    struct numleanopencl_kernel* next;  // set before the entry is published, never changed after
 };
 
+#define PROGRAM_BUCKETS 1024
+#define KERNEL_BUCKETS 4096
+
 static pthread_mutex_t g_cache_mutex = PTHREAD_MUTEX_INITIALIZER;
-static program_entry* g_programs = NULL;
-static numleanopencl_kernel* g_kernels = NULL;
+static pthread_cond_t g_cache_cond = PTHREAD_COND_INITIALIZER;  // a build finished (published or removed)
+static program_entry* g_programs[PROGRAM_BUCKETS];               // under `g_cache_mutex`
+static numleanopencl_kernel* _Atomic g_kernels[KERNEL_BUCKETS];  // read without a lock, written under the mutex
 static _Atomic uint64_t g_builds = 0;
 
 uint64_t numleanopencl_program_builds(void) {
@@ -41,13 +66,38 @@ static const numleanopencl_source* find_source(const char* name) {
     return NULL;
 }
 
-static char* concat3(const char* a, char sep, const char* b) {
-    size_t la = strlen(a), lb = strlen(b);
-    char* r = malloc(la + 1 + lb + 1);
+// A 64-bit hash of a string, eight bytes at a time (the preludes are kilobytes long and hashed on every launch).
+static uint64_t hash_str(uint64_t h, const char* s) {
+    size_t n = strlen(s);
+    const uint64_t m = 0x9E3779B97F4A7C15ull;
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t w;
+        memcpy(&w, s + i, 8);
+        h = (h ^ w) * m;
+        h ^= h >> 29;
+    }
+    uint64_t w = 0;
+    memcpy(&w, s + i, n - i);
+    h = (h ^ w ^ ((uint64_t)n << 56)) * m;
+    h ^= h >> 32;
+    return h;
+}
+
+static uint64_t hash_program(const char* source, const char* options, const char* prelude) {
+    uint64_t h = hash_str(0x243F6A8885A308D3ull, source);
+    h = hash_str(h, options);
+    return prelude ? hash_str(h, prelude) : (h ^ 0x5bd1e995u) * 0x9E3779B97F4A7C15ull;
+}
+
+static int same_prelude(const char* a, const char* b) {
+    return a == NULL ? b == NULL : (b != NULL && strcmp(a, b) == 0);
+}
+
+static char* dup_str(const char* s) {
+    if (!s) return NULL;
+    char* r = strdup(s);
     if (!r) lean_internal_panic_out_of_memory();
-    memcpy(r, a, la);
-    r[la] = sep;
-    memcpy(r + la + 1, b, lb + 1);
     return r;
 }
 
@@ -55,9 +105,9 @@ static void set_err_cl(char* err, size_t errlen, const char* what, cl_int e) {
     snprintf(err, errlen, "NumLeanOpenCL: %s failed: %s (%d)", what, numleanopencl_error_name(e), (int)e);
 }
 
-// Caller holds `g_cache_mutex`.
-static cl_program build_program_locked(const numleanopencl_runtime* rt, const numleanopencl_source* src,
-                                       const char* prelude, const char* options, char* err, size_t errlen) {
+// Called without `g_cache_mutex`.
+static cl_program build_program(const numleanopencl_runtime* rt, const numleanopencl_source* src,
+                                const char* prelude, const char* options, char* err, size_t errlen) {
     const char* base = rt->fp32_correct_div_sqrt ? "-cl-fp32-correctly-rounded-divide-sqrt " : "";
     size_t n = strlen(base) + strlen(options) + 1;
     char* full = malloc(n);
@@ -107,8 +157,28 @@ static cl_program build_program_locked(const numleanopencl_runtime* rt, const nu
     return p;
 }
 
-static program_entry* get_program_locked(const char* source, const char* prelude, const char* options, char* err,
-                                         size_t errlen) {
+// Caller holds `g_cache_mutex`.
+static program_entry** find_program_locked(uint64_t h, const char* source, const char* options, const char* prelude) {
+    for (program_entry** pp = &g_programs[h % PROGRAM_BUCKETS]; *pp; pp = &(*pp)->next) {
+        program_entry* p = *pp;
+        if (p->hash == h && strcmp(p->source, source) == 0 && strcmp(p->options, options) == 0 &&
+            same_prelude(p->prelude, prelude))
+            return pp;
+    }
+    return NULL;
+}
+
+// The source of a program (`source == NULL`: the prelude alone, a whole generated text,
+// `numleanopencl_get_kernel_text`).
+static const numleanopencl_source generated = {"<generated>", "", 0};
+
+static const numleanopencl_source* resolve_source(const char* source) {
+    return source ? find_source(source) : &generated;
+}
+
+// The built program, or NULL with a message in `err`. Takes `g_cache_mutex` only around the table operations.
+static program_entry* get_program(const char* source, const char* prelude, const char* options, char* err,
+                                  size_t errlen) {
     const numleanopencl_runtime* rt = numleanopencl_rt();
     if (!rt) {
         snprintf(err, errlen, "%s", numleanopencl_init_message());
@@ -124,43 +194,56 @@ static program_entry* get_program_locked(const char* source, const char* prelude
             snprintf(err, errlen, "NumLeanOpenCL: build option %s is not allowed (deterministic kernels)", forbidden[i]);
             return NULL;
         }
-    // `source == NULL`: the program is the prelude alone, a whole generated text (`numleanopencl_get_kernel_text`).
-    static const numleanopencl_source generated = {"<generated>", "", 0};
-    if (!source) source = generated.name;
-    const numleanopencl_source* src = source == generated.name ? &generated : find_source(source);
+    const numleanopencl_source* src = resolve_source(source);
     if (!src) {
         snprintf(err, errlen, "NumLeanOpenCL: no embedded kernel source named \"%s\"", source);
         return NULL;
     }
-    char* key = concat3(source, '\n', options);
-    if (prelude) {
-        char* k2 = concat3(key, '\n', prelude);
-        free(key);
-        key = k2;
-    }
-    for (program_entry* p = g_programs; p; p = p->next)
-        if (strcmp(p->key, key) == 0) {
-            free(key);
+    uint64_t h = hash_program(src->name, options, prelude);
+    pthread_mutex_lock(&g_cache_mutex);
+    program_entry** pp;
+    while ((pp = find_program_locked(h, src->name, options, prelude)) != NULL) {
+        if ((*pp)->ready) {
+            program_entry* p = *pp;
+            pthread_mutex_unlock(&g_cache_mutex);
             return p;
         }
-    cl_program prog = build_program_locked(rt, src, prelude, options, err, errlen);
+        // another task builds it: wait for its result (the entry is published or removed)
+        pthread_cond_wait(&g_cache_cond, &g_cache_mutex);
+    }
+    program_entry* p = malloc(sizeof *p);
+    if (!p) lean_internal_panic_out_of_memory();
+    p->hash = h;
+    p->source = src->name;
+    p->options = dup_str(options);
+    p->prelude = dup_str(prelude);
+    p->ready = 0;
+    p->program = NULL;
+    p->next = g_programs[h % PROGRAM_BUCKETS];
+    g_programs[h % PROGRAM_BUCKETS] = p;
+    pthread_mutex_unlock(&g_cache_mutex);
+    cl_program prog = build_program(rt, src, prelude, options, err, errlen);
+    pthread_mutex_lock(&g_cache_mutex);
+    if (prog) {
+        p->program = prog;
+        p->ready = 1;
+    } else {
+        pp = find_program_locked(h, src->name, options, prelude);  // the entry is still there (only its builder removes it)
+        *pp = p->next;
+    }
+    pthread_cond_broadcast(&g_cache_cond);
+    pthread_mutex_unlock(&g_cache_mutex);
     if (!prog) {
-        free(key);
+        free(p->options);
+        free(p->prelude);
+        free(p);
         return NULL;
     }
-    program_entry* e = malloc(sizeof *e);
-    if (!e) lean_internal_panic_out_of_memory();
-    e->key = key;
-    e->program = prog;
-    e->next = g_programs;
-    g_programs = e;
-    return e;
+    return p;
 }
 
 cl_program numleanopencl_get_program(const char* source, const char* options, char* err, size_t errlen) {
-    pthread_mutex_lock(&g_cache_mutex);
-    program_entry* e = get_program_locked(source, NULL, options, err, errlen);
-    pthread_mutex_unlock(&g_cache_mutex);
+    program_entry* e = get_program(source, NULL, options, err, errlen);
     return e ? e->program : NULL;
 }
 
@@ -174,43 +257,55 @@ numleanopencl_kernel* numleanopencl_get_kernel_text(const char* text, const char
     return numleanopencl_get_kernel_prelude(NULL, text, options, kernel_name, err, errlen);
 }
 
+// The published kernel of the key, or NULL. No lock: the bucket head is loaded with acquire, and an entry is
+// immutable once published.
+static numleanopencl_kernel* find_kernel(uint64_t h, const char* source, const char* options, const char* prelude,
+                                         const char* kernel_name) {
+    for (numleanopencl_kernel* k = atomic_load_explicit(&g_kernels[h % KERNEL_BUCKETS], memory_order_acquire); k;
+         k = k->next)
+        if (k->hash == h && strcmp(k->name, kernel_name) == 0 && strcmp(k->options, options) == 0 &&
+            strcmp(k->source, source) == 0 && same_prelude(k->prelude, prelude))
+            return k;
+    return NULL;
+}
+
 numleanopencl_kernel* numleanopencl_get_kernel_prelude(const char* source, const char* prelude, const char* options,
                                                        const char* kernel_name, char* err, size_t errlen) {
+    // The hot path: the kernel exists (no lock).
+    const char* sname = source ? source : generated.name;
+    uint64_t h = hash_str(hash_program(sname, options, prelude), kernel_name);
+    numleanopencl_kernel* k = find_kernel(h, sname, options, prelude, kernel_name);
+    if (k) return k;
+    // First use: the program (built once, without the lock), then the kernel.
+    program_entry* pe = get_program(source, prelude, options, err, errlen);
+    if (!pe) return NULL;
+    cl_int e;
+    cl_kernel ck = clCreateKernel(pe->program, kernel_name, &e);
+    if (e != CL_SUCCESS) {
+        char what[256];
+        snprintf(what, sizeof what, "clCreateKernel(%s, %s)", sname, kernel_name);
+        set_err_cl(err, errlen, what, e);
+        return NULL;
+    }
     pthread_mutex_lock(&g_cache_mutex);
-    program_entry* pe = get_program_locked(source, prelude, options, err, errlen);
-    numleanopencl_kernel* result = NULL;
-    if (pe) {
-        char* key = concat3(pe->key, '\n', kernel_name);
-        for (numleanopencl_kernel* k = g_kernels; k; k = k->next)
-            if (strcmp(k->key, key) == 0) {
-                result = k;
-                break;
-            }
-        if (result) {
-            free(key);
-        } else {
-            cl_int e;
-            cl_kernel ck = clCreateKernel(pe->program, kernel_name, &e);
-            if (e != CL_SUCCESS) {
-                char what[256];
-                snprintf(what, sizeof what, "clCreateKernel(%s, %s)", source ? source : "<generated>", kernel_name);
-                set_err_cl(err, errlen, what, e);
-                free(key);
-            } else {
-                result = malloc(sizeof *result);
-                if (!result) lean_internal_panic_out_of_memory();
-                result->kernel = ck;
-                result->key = key;
-                result->name = strdup(kernel_name);
-                if (!result->name) lean_internal_panic_out_of_memory();
-                pthread_mutex_init(&result->launch_mutex, NULL);
-                result->next = g_kernels;
-                g_kernels = result;
-            }
-        }
+    k = find_kernel(h, pe->source, options, prelude, kernel_name);
+    if (!k) {
+        k = malloc(sizeof *k);
+        if (!k) lean_internal_panic_out_of_memory();
+        k->kernel = ck;
+        k->hash = h;
+        k->source = pe->source;
+        k->options = pe->options;  // the program's copies live as long as the process
+        k->prelude = pe->prelude;
+        k->name = dup_str(kernel_name);
+        pthread_mutex_init(&k->launch_mutex, NULL);
+        k->next = atomic_load_explicit(&g_kernels[h % KERNEL_BUCKETS], memory_order_relaxed);
+        atomic_store_explicit(&g_kernels[h % KERNEL_BUCKETS], k, memory_order_release);
+        ck = NULL;
     }
     pthread_mutex_unlock(&g_cache_mutex);
-    return result;
+    if (ck) clReleaseKernel(ck);  // another task published the kernel first
+    return k;
 }
 
 // ---------------------------------------------------------------------------------------------

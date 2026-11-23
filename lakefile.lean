@@ -9,10 +9,9 @@ package NumLeanOpenCL where
   -- NumLean's generic code specialised here calls `fma` (`NumLean/Interfaces/README.md`)
   moreLeancArgs := #["-mfma", "-ffp-contract=off"]
 
--- NumLean's `kernel-port` at 914bfce7 (the fourth pass of the device kernels: the register-blocked complex product,
--- the complex matrix products with fused sums, `Cx.tensorRingOpsLanes … (fused := true)`, and the sum of a map with
--- the tree at the loads, `Ops.mapSumByLanes`).
-require NumLean from git "git@github.com:scilean/NumLean.git" @ "fb851c2f766b6be0f00774a761266f769cd6fc18"
+-- NumLean's `kernel-port` at 562e1e6d (the flag of the probe of the host text read and written atomically; the
+-- concurrency of the compiled kernels documented and tested).
+require NumLean from git "git@github.com:scilean/NumLean.git" @ "562e1e6d059ce0b66eaf64caf74e004d86d6eb81"
 
 def hexByte (b : UInt8) : String :=
   let h := Nat.toDigits 16 b.toNat

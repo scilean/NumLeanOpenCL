@@ -39,6 +39,10 @@ typedef struct {
 // Buffers from this size get a release marker (the size of the transfer-queue uploads).
 #define MARKED_BYTES ((size_t)4 << 20)
 
+// Locking: `g_pool_mutex` guards the buckets and `g_pin_mutex` the pinned blocks; neither is ever held across an
+// OpenCL call (a driver may run an event callback, `pin_done`, on its own thread while an OpenCL call of ours waits
+// for it, so a lock held across the call and taken by the callback would deadlock). Buffers and events taken out of
+// the pool are released after the unlock.
 static pthread_mutex_t g_pool_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pool_bucket g_buckets[POOL_MAX_CLASSES];
 static size_t g_pooled_bytes = 0;
@@ -145,8 +149,9 @@ void numleanopencl_release_mem(cl_mem m) {
         return;
     }
     int kept = 0;
+    size_t budget = pool_budget();
     pthread_mutex_lock(&g_pool_mutex);
-    if (g_pooled_bytes + size <= pool_budget()) {
+    if (g_pooled_bytes + size <= budget) {
         pool_bucket* b = find_bucket_locked(size, 1);
         if (b && b->n < POOL_MAX_PER_CLASS) {
             b->mems[b->n] = m;
@@ -182,51 +187,74 @@ typedef struct pin_block {
     struct pin_block* next;
 } pin_block;
 
+static pthread_mutex_t g_pin_mutex = PTHREAD_MUTEX_INITIALIZER;  // `g_pin_free`, `g_pin_total`
 static pin_block* g_pin_free = NULL;
-static size_t g_pin_total = 0;
+static size_t g_pin_total = 0;  // the bytes of every block, free, in flight, or being created (reserved)
+// The side queue: created once (`g_side_once`), read without a lock after.
+static pthread_once_t g_side_once = PTHREAD_ONCE_INIT;
 static cl_command_queue g_side_queue = NULL;
 
-static pin_block* pin_take_locked(size_t cls) {
+static void side_queue_init(void) {
+    const numleanopencl_runtime* rt = numleanopencl_rt();
+    if (!rt) return;
+    cl_int e;
+    cl_command_queue q = clCreateCommandQueueWithProperties(rt->context, rt->device, NULL, &e);
+    g_side_queue = e == CL_SUCCESS ? q : NULL;
+}
+
+// A free block of the class, or a new one. The budget is reserved under `g_pin_mutex`; the block is created and
+// mapped after the unlock (a blocking map on the side queue).
+static pin_block* pin_take(size_t cls) {
+    pthread_mutex_lock(&g_pin_mutex);
     for (pin_block** pp = &g_pin_free; *pp; pp = &(*pp)->next)
         if ((*pp)->size == cls) {
             pin_block* b = *pp;
             *pp = b->next;
             b->next = NULL;
+            pthread_mutex_unlock(&g_pin_mutex);
             return b;
         }
-    if (g_pin_total + cls > PIN_BUDGET) return NULL;
-    const numleanopencl_runtime* rt = numleanopencl_rt();
-    if (!rt) return NULL;
-    cl_int e;
-    if (!g_side_queue) {
-        g_side_queue = clCreateCommandQueueWithProperties(rt->context, rt->device, NULL, &e);
-        if (e != CL_SUCCESS) {
-            g_side_queue = NULL;
-            return NULL;
-        }
-    }
-    cl_mem m = clCreateBuffer(rt->context, CL_MEM_READ_WRITE | CL_MEM_ALLOC_HOST_PTR, cls, NULL, &e);
-    if (e != CL_SUCCESS) return NULL;
-    void* ptr = clEnqueueMapBuffer(g_side_queue, m, CL_TRUE, CL_MAP_WRITE, 0, cls, 0, NULL, NULL, &e);
-    if (e != CL_SUCCESS || !ptr) {
-        clReleaseMemObject(m);
+    if (g_pin_total + cls > PIN_BUDGET) {
+        pthread_mutex_unlock(&g_pin_mutex);
         return NULL;
     }
-    pin_block* b = malloc(sizeof *b);
-    if (!b) lean_internal_panic_out_of_memory();
-    b->mem = m;
-    b->ptr = ptr;
-    b->size = cls;
-    b->next = NULL;
     g_pin_total += cls;
+    pthread_mutex_unlock(&g_pin_mutex);
+    pin_block* b = NULL;
+    const numleanopencl_runtime* rt = numleanopencl_rt();
+    if (rt) pthread_once(&g_side_once, side_queue_init);
+    if (rt && g_side_queue) {
+        cl_int e;
+        cl_mem m = clCreateBuffer(rt->context, CL_MEM_READ_WRITE | CL_MEM_ALLOC_HOST_PTR, cls, NULL, &e);
+        if (e == CL_SUCCESS) {
+            void* ptr = clEnqueueMapBuffer(g_side_queue, m, CL_TRUE, CL_MAP_WRITE, 0, cls, 0, NULL, NULL, &e);
+            if (e != CL_SUCCESS || !ptr) {
+                clReleaseMemObject(m);
+            } else {
+                b = malloc(sizeof *b);
+                if (!b) lean_internal_panic_out_of_memory();
+                b->mem = m;
+                b->ptr = ptr;
+                b->size = cls;
+                b->next = NULL;
+            }
+        }
+    }
+    if (!b) {
+        // give the reservation back
+        pthread_mutex_lock(&g_pin_mutex);
+        g_pin_total -= cls;
+        pthread_mutex_unlock(&g_pin_mutex);
+    }
     return b;
 }
 
+// Also called by `pin_done` on a driver thread: a list push under `g_pin_mutex`, no OpenCL call.
 static void pin_give_back(pin_block* b) {
-    pthread_mutex_lock(&g_pool_mutex);
+    pthread_mutex_lock(&g_pin_mutex);
     b->next = g_pin_free;
     g_pin_free = b;
-    pthread_mutex_unlock(&g_pool_mutex);
+    pthread_mutex_unlock(&g_pin_mutex);
 }
 
 static void CL_CALLBACK pin_done(cl_event ev, cl_int status, void* p) {
@@ -237,9 +265,7 @@ static void CL_CALLBACK pin_done(cl_event ev, cl_int status, void* p) {
 
 cl_int numleanopencl_upload_pinned(cl_mem dst, const void* src, size_t len) {
     size_t cls = numleanopencl_pool_class(len);
-    pthread_mutex_lock(&g_pool_mutex);
-    pin_block* b = pin_take_locked(cls);
-    pthread_mutex_unlock(&g_pool_mutex);
+    pin_block* b = pin_take(cls);
     if (!b) return CL_OUT_OF_RESOURCES;
     memcpy(b->ptr, src, len);
     cl_event ev;
@@ -260,8 +286,11 @@ cl_int numleanopencl_upload_pinned(cl_mem dst, const void* src, size_t len) {
 
 int numleanopencl_pool_relieve(void) {
     pthread_mutex_lock(&g_pool_mutex);
-    int any = g_pooled_bytes > 0 || g_pin_free != NULL;
+    int any = g_pooled_bytes > 0;
     pthread_mutex_unlock(&g_pool_mutex);
+    pthread_mutex_lock(&g_pin_mutex);
+    any = any || g_pin_free != NULL;
+    pthread_mutex_unlock(&g_pin_mutex);
     if (any) numleanopencl_pool_drain();
     return any;
 }
@@ -270,9 +299,7 @@ cl_int numleanopencl_upload_xfer(cl_mem dst, cl_event after, const void* src, si
     const numleanopencl_runtime* rt = numleanopencl_rt();
     if (!rt || !rt->xfer_queue) return CL_OUT_OF_RESOURCES;
     size_t cls = numleanopencl_pool_class(len);
-    pthread_mutex_lock(&g_pool_mutex);
-    pin_block* b = pin_take_locked(cls);
-    pthread_mutex_unlock(&g_pool_mutex);
+    pin_block* b = pin_take(cls);
     if (!b) return CL_OUT_OF_RESOURCES;
     // Submit the commands enqueued so far, so that the device runs them while the copy goes on (a driver may hold
     // unflushed commands back).
@@ -304,23 +331,38 @@ cl_int numleanopencl_upload_xfer(cl_mem dst, cl_event after, const void* src, si
 }
 
 void numleanopencl_pool_drain(void) {
+    // Take everything out under the locks, release it after them.
+    size_t cap = 0;
     pthread_mutex_lock(&g_pool_mutex);
+    for (size_t i = 0; i < POOL_MAX_CLASSES; i++) cap += g_buckets[i].n;
+    cl_mem* mems = cap ? malloc(cap * sizeof *mems) : NULL;
+    cl_event* marks = cap ? malloc(cap * sizeof *marks) : NULL;
+    if (cap && (!mems || !marks)) lean_internal_panic_out_of_memory();
+    size_t nm = 0;
     for (size_t i = 0; i < POOL_MAX_CLASSES; i++) {
         for (size_t k = 0; k < g_buckets[i].n; k++) {
-            clReleaseMemObject(g_buckets[i].mems[k]);
-            if (g_buckets[i].marks[k]) clReleaseEvent(g_buckets[i].marks[k]);
+            mems[nm] = g_buckets[i].mems[k];
+            marks[nm++] = g_buckets[i].marks[k];
             g_buckets[i].marks[k] = NULL;
         }
         g_buckets[i].n = 0;
         g_buckets[i].size = 0;
     }
     g_pooled_bytes = 0;
+    pthread_mutex_unlock(&g_pool_mutex);
+    for (size_t k = 0; k < nm; k++) {
+        clReleaseMemObject(mems[k]);
+        if (marks[k]) clReleaseEvent(marks[k]);
+    }
+    free(mems);
+    free(marks);
     // Free pinned blocks (blocks still in flight come back later and stay pooled).
+    pthread_mutex_lock(&g_pin_mutex);
     pin_block* pins = g_pin_free;
     g_pin_free = NULL;
-    cl_command_queue side = g_side_queue;
     for (pin_block* b = pins; b; b = b->next) g_pin_total -= b->size;
-    pthread_mutex_unlock(&g_pool_mutex);
+    pthread_mutex_unlock(&g_pin_mutex);
+    cl_command_queue side = pins ? g_side_queue : NULL;  // a block exists only once the side queue does
     while (pins) {
         pin_block* next = pins->next;
         if (side) clEnqueueUnmapMemObject(side, pins->mem, pins->ptr, 0, NULL, NULL);

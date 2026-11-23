@@ -66,6 +66,7 @@ import OpenCLTests.KernelCx
 import OpenCLTests.RingGenerated
 import OpenCLTests.Audit
 import OpenCLTests.Forged
+import OpenCLTests.Concurrent
 
 open NumLean
 
@@ -93,6 +94,8 @@ def main (args : List String) : IO UInt32 := do
   if args == ["--fma"] then return (← OpenCLTests.FMA.fmaChild)
   -- Child process of the transfer-queue test (`Tests/OpenCLTests/Transfer.lean`).
   if args == ["--xfer"] then return (← OpenCLTests.Transfer.xferChild)
+  -- Child process of the concurrency test (`Tests/OpenCLTests/Concurrent.lean`).
+  if args == ["--initrace"] then return (← OpenCLTests.Concurrent.initRaceChild)
   let names ← OpenCL.deviceNames
   IO.println s!"OpenCL devices: {names}"
   if names.isEmpty then
@@ -139,6 +142,7 @@ def main (args : List String) : IO UInt32 := do
   let ok₃₆ ← runGroup "Transfer" OpenCLTests.Transfer.run
   let ok₃₇ ← runGroup "KernelMap" OpenCLTests.KernelMap.run
   let ok₃₈ ← runGroup "Launch" OpenCLTests.Launch.run
+  let ok₄₂ ← runGroup "Concurrent" OpenCLTests.Concurrent.run
   -- the kernel language on the device (`NumLeanOpenCL/Kernel/`)
   let kernelGroups : List (String × IO Unit) := [
     ("KernelCodegen", do OpenCLTests.KernelCodegen.run),
@@ -178,4 +182,4 @@ def main (args : List String) : IO UInt32 := do
   let ok₄₀ ← runGroup "Forged" OpenCLTests.Forged.run
   -- the scalar groups and `Forged` with `NUMLEAN_OPENCL_SCALAR_FN=device`, in a child process
   let okFnDev ← runGroup "ScalarFnDevice" OpenCLTests.Forged.runDeviceMode
-  return if okK && ok₁ && ok₂ && ok₃ && ok₄ && ok₅ && ok₆ && ok₇ && ok₈ && ok₉ && ok₁₀ && ok₁₁ && ok₁₂ && ok₁₃ && ok₁₄ && ok₁₅ && ok₁₆ && ok₁₇ && ok₁₈ && ok₁₉ && ok₂₀ && ok₂₁ && ok₂₂ && ok₂₃ && ok₂₄ && ok₂₅ && ok₂₆ && ok₂₇ && ok₂₈ && ok₂₉ && ok₃₀ && ok₃₁ && ok₃₂ && ok₃₃ && ok₃₄ && ok₃₅ && ok₃₆ && ok₃₇ && ok₃₈ && ok₃₉ && ok₄₀ && ok₄₁ && okFnDev then 0 else 1
+  return if okK && ok₁ && ok₂ && ok₃ && ok₄ && ok₅ && ok₆ && ok₇ && ok₈ && ok₉ && ok₁₀ && ok₁₁ && ok₁₂ && ok₁₃ && ok₁₄ && ok₁₅ && ok₁₆ && ok₁₇ && ok₁₈ && ok₁₉ && ok₂₀ && ok₂₁ && ok₂₂ && ok₂₃ && ok₂₄ && ok₂₅ && ok₂₆ && ok₂₇ && ok₂₈ && ok₂₉ && ok₃₀ && ok₃₁ && ok₃₂ && ok₃₃ && ok₃₄ && ok₃₅ && ok₃₆ && ok₃₇ && ok₃₈ && ok₃₉ && ok₄₀ && ok₄₁ && ok₄₂ && okFnDev then 0 else 1

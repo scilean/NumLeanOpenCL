@@ -307,6 +307,14 @@ static numleanopencl_runtime g_rt;
 static _Atomic int g_prof_requested = 0;
 static _Atomic int g_fma_requested = 0;
 static _Atomic int g_init_done = 0;
+// The requests (`enableProfiling`, `enableFMA`) and the start of the initialisation are serialised by
+// `g_request_mutex`: the initialisation reads the requests under it and sets `g_init_started`, so a request either
+// reaches the initialisation or sees that it has started (and then waits for it and reports what it chose). Without
+// it, a request racing a first initialisation in another task could be lost while it returned success. The mutex is
+// never held across OpenCL calls.
+static pthread_mutex_t g_request_mutex = PTHREAD_MUTEX_INITIALIZER;
+static int g_init_started = 0;
+static int g_req_prof = 0, g_req_fma = 0;  // the requests as the initialisation read them
 
 static int init_fail_cl(const char* what, cl_int err) {
     snprintf(g_init_msg, sizeof g_init_msg, "NumLeanOpenCL: %s failed: %s (%d)", what, numleanopencl_error_name(err), (int)err);
@@ -369,9 +377,9 @@ static int do_init(void) {
     memset(rt, 0, sizeof *rt);
     rt->platform = entries[idx].platform;
     rt->device = entries[idx].device;
-    rt->profiling = atomic_load_explicit(&g_prof_requested, memory_order_acquire);
+    rt->profiling = g_req_prof;
     const char* fma_env = getenv("NUMLEAN_OPENCL_FMA");
-    rt->fma = atomic_load_explicit(&g_fma_requested, memory_order_acquire) || (fma_env && strcmp(fma_env, "1") == 0);
+    rt->fma = g_req_fma || (fma_env && strcmp(fma_env, "1") == 0);
     query_capabilities(rt);
     cl_context_properties props[] = {CL_CONTEXT_PLATFORM, (cl_context_properties)rt->platform, 0};
     rt->context = clCreateContext(props, 1, &rt->device, NULL, NULL, &err);
@@ -405,6 +413,11 @@ static int do_init(void) {
 }
 
 static void init_once(void) {
+    pthread_mutex_lock(&g_request_mutex);
+    g_init_started = 1;
+    g_req_prof = atomic_load_explicit(&g_prof_requested, memory_order_relaxed);
+    g_req_fma = atomic_load_explicit(&g_fma_requested, memory_order_relaxed);
+    pthread_mutex_unlock(&g_request_mutex);
     g_init_ok = do_init();
     atomic_store_explicit(&g_init_done, 1, memory_order_release);
 }
@@ -437,32 +450,40 @@ LEAN_EXPORT lean_obj_res numleanopencl_init(lean_obj_arg world) {
     return lean_io_result_mk_ok(lean_box(0));
 }
 
+// A request made before the initialisation (`enableProfiling`, `enableFMA`): recorded under `g_request_mutex` if the
+// initialisation has not started; otherwise it waits for the initialisation to finish, and the caller reads what it
+// chose from `g_rt`. Returns 0 when the request was recorded, 1 when the initialisation had started.
+static int request_before_init(_Atomic int* flag) {
+    pthread_mutex_lock(&g_request_mutex);
+    int started = g_init_started;
+    if (!started) atomic_store_explicit(flag, 1, memory_order_relaxed);
+    pthread_mutex_unlock(&g_request_mutex);
+    if (started) numleanopencl_ensure_init();  // waits for a concurrent first initialisation to finish
+    return started;
+}
+
 // `NumLean.OpenCL.enableProfiling : IO Unit`: the queue is created with CL_QUEUE_PROFILING_ENABLE at
 // init, so this must come first. A no-op when profiling is already on; an IO error when OpenCL was
-// already initialised without profiling (or failed to initialise). Call it before any other use.
+// already initialised without profiling (or failed to initialise), also when another task initialised it at the
+// same time (the request either reaches the initialisation or fails: it is never lost). Call it before any other
+// use.
 LEAN_EXPORT lean_obj_res numleanopencl_enable_profiling(lean_obj_arg world) {
     (void)world;
-    if (atomic_load_explicit(&g_init_done, memory_order_acquire)) {
-        if (!g_init_ok) return numleanopencl_io_error_init();
-        if (g_rt.profiling) return lean_io_result_mk_ok(lean_box(0));
-        return numleanopencl_io_error_msg(
-            "NumLeanOpenCL: enableProfiling must be called before OpenCL is initialised (the queue was created without profiling)");
-    }
-    atomic_store_explicit(&g_prof_requested, 1, memory_order_release);
-    return lean_io_result_mk_ok(lean_box(0));
+    if (!request_before_init(&g_prof_requested)) return lean_io_result_mk_ok(lean_box(0));
+    if (!g_init_ok) return numleanopencl_io_error_init();
+    if (g_rt.profiling) return lean_io_result_mk_ok(lean_box(0));
+    return numleanopencl_io_error_msg(
+        "NumLeanOpenCL: enableProfiling must be called before OpenCL is initialised (the queue was created without profiling)");
 }
 
 // `NumLean.OpenCL.enableFMA : IO Unit`: the reductions' accumulations use fused multiply-add (`-DUSE_FMA=1`).
 // Before init only (an IO error afterwards unless it is already on), as `enableProfiling`.
 LEAN_EXPORT lean_obj_res numleanopencl_enable_fma(lean_obj_arg world) {
     (void)world;
-    if (atomic_load_explicit(&g_init_done, memory_order_acquire)) {
-        if (!g_init_ok) return numleanopencl_io_error_init();
-        if (g_rt.fma) return lean_io_result_mk_ok(lean_box(0));
-        return numleanopencl_io_error_msg("NumLeanOpenCL: enableFMA must be called before OpenCL is initialised");
-    }
-    atomic_store_explicit(&g_fma_requested, 1, memory_order_release);
-    return lean_io_result_mk_ok(lean_box(0));
+    if (!request_before_init(&g_fma_requested)) return lean_io_result_mk_ok(lean_box(0));
+    if (!g_init_ok) return numleanopencl_io_error_init();
+    if (g_rt.fma) return lean_io_result_mk_ok(lean_box(0));
+    return numleanopencl_io_error_msg("NumLeanOpenCL: enableFMA must be called before OpenCL is initialised");
 }
 
 // `NumLean.OpenCL.fmaEnabled : IO Bool`: as `profilingEnabled`, for FMA (also `NUMLEAN_OPENCL_FMA=1`).
