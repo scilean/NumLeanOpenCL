@@ -104,7 +104,7 @@ def testShapes (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [Open
     let betaD : Option KCL := beta.map OpenCLType.toDevice
     for (A, x, y, exact) in [(Ar, xr, yr, false), (Ae, xe, ye, true)] do
      -- both widths of the scalar: the lanes of a row (`Ops.gemvLanesD`) from 512 rows on
-     for wide in [false, true] do
+     for wide in [DeviceTune.f32, DeviceTune.f64] do
       let host := (gemvByLanes alpha beta A amap x xmap y ymap hy wide).data.toArray
       let Ad : Tensor KCL (Fin an) ← up A
       let xd : Tensor KCL (Fin xn) ← up x
@@ -115,12 +115,12 @@ def testShapes (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [Open
           a fresh output, the scatter) and 0"
       let dev := down devT
       check (mism host dev == 0)
-        s!"{tag}, {lname}, wide = {wide}: gemvByLanes: device differs from host: {mism host dev} of {yn} \
+        s!"{tag}, {lname}, wide = {wide.wide}: gemvByLanes: device differs from host: {mism host dev} of {yn} \
           ({firstDiff host dev})"
       if exact then
         let nl : Tensor K (Fin yn) := TensorRingOps.tensorGemv false alpha beta A amap x xmap y ymap hy
         check (mism nl.data.toArray dev == 0)
-          s!"{tag}, {lname}, wide = {wide}: gemvByLanes on the device differs from NumLean's tensorGemv \
+          s!"{tag}, {lname}, wide = {wide.wide}: gemvByLanes on the device differs from NumLean's tensorGemv \
             ({firstDiff nl.data.toArray dev})"
   one (Layout.rowMajor _) (Layout.rowMajor _) (Layout.rowMajor _) (FinHTupleMap.Lemmas.injective_rowMajorMap _) none
     "row-major, no beta"

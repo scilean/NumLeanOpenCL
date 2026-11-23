@@ -200,7 +200,7 @@ def testShapes (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [Open
     let devF := down (gemmNew alphaD Ard amap Brd bmap)
     check (mism dev devF == 0)
       s!"{tag}, {lname}: gemmNew on the device differs from gemmNewRef on the device ({firstDiff dev devF})"
-    let devW := down (gemmNew alphaD Ard amap Brd bmap (wide := true))
+    let devW := down (gemmNew alphaD Ard amap Brd bmap (tune := DeviceTune.f64))
     check (mism dev devW == 0)
       s!"{tag}, {lname}: gemmNew (wide) on the device differs from gemmNewRef on the device ({firstDiff dev devW})"
     if plain then
@@ -286,7 +286,7 @@ def pipelined (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenC
   let dev := down (gemmNew alphaD Ard amap Brd bmap)
   let c := (← OpenCL.counters) - c0
   check (c.kernelLaunches == 1) s!"{tag}: gemmNew: {c.kernelLaunches} launches, expected 1"
-  let devW := down (gemmNew alphaD Ard amap Brd bmap (wide := true))
+  let devW := down (gemmNew alphaD Ard amap Brd bmap (tune := DeviceTune.f64))
   check (mism dev devW == 0)
     s!"{tag}: the pipelined product differs from the tiles of an 8-byte scalar ({firstDiff dev devW})"
   let want : Array K := (List.range nb).foldl (init := #[]) fun acc b =>

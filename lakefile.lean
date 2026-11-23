@@ -9,9 +9,9 @@ package NumLeanOpenCL where
   -- NumLean's generic code specialised here calls `fma` (`NumLean/Interfaces/README.md`)
   moreLeancArgs := #["-mfma", "-ffp-contract=off"]
 
--- NumLean's `kernel-port` at b1251a1e (the third pass of the device kernels: the pipelined product, the lanes of the
--- matrix-vector products by the shape, one group of a reduction up to 2^15 entries, 2^12 for Complex64).
-require NumLean from git "git@github.com:scilean/NumLean.git" @ "b1251a1e40d5a06f0d30157893b8067430197a4b"
+-- NumLean's `device-tuning` at 5811f327 (`kernel-port` afdcffc6, the host tuning work, and `DeviceTune`: the device
+-- choices of the kernels, groups of the reductions, lanes of gemv, tiles of gemm, read from a table).
+require NumLean from git "git@github.com:scilean/NumLean.git" @ "5811f32706b49b13deadf17e2d933c8d0695dede"
 
 def hexByte (b : UInt8) : String :=
   let h := Nat.toDigits 16 b.toNat
@@ -132,4 +132,9 @@ lean_exe copyBenchmark where
 [--quick] [--only <scalar>] [--sides <names>]`. -/
 lean_exe ringBenchmark where
   root := `Benchmarks.RingBenchmark
+  moreLinkLibs := #[libNumLeanOpenCLNative]
+
+/-- The tuner of the OpenCL backend (`Tools/TuneOpenCL.lean`): the tuning file of the selected device. -/
+lean_exe tuneOpenCL where
+  root := `Tools.TuneOpenCL
   moreLinkLibs := #[libNumLeanOpenCLNative]

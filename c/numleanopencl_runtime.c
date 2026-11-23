@@ -294,6 +294,26 @@ static long select_device(const device_entry* es, size_t n, char* msg, size_t ms
     return -1;
 }
 
+// `NumLean.OpenCL.selectedDeviceName : IO String`: "platform / device" of the device that `init` selects (the same
+// enumeration and `NUMLEAN_OPENCL_DEVICE` rule, `select_device`), without creating a context or a queue, so that it
+// can run before `enableProfiling`; "" when there is no device or the variable matches none. The tuning table of the
+// device is read by it (`NumLeanOpenCL/Kernel/Tuning.lean`).
+LEAN_EXPORT lean_obj_res numleanopencl_selected_device_name(lean_obj_arg world) {
+    (void)world;
+    static device_entry entries[MAX_DEVICES];
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    char msg[2048];
+    char line[600] = "";
+    size_t n = 0;
+    pthread_mutex_lock(&mu);
+    if (enumerate_devices(entries, &n) == CL_SUCCESS) {
+        long i = select_device(entries, n, msg, sizeof msg);
+        if (i >= 0) entry_label(&entries[i], line, sizeof line);
+    }
+    pthread_mutex_unlock(&mu);
+    return lean_io_result_mk_ok(lean_mk_string(line));
+}
+
 // ---------------------------------------------------------------------------------------------
 // Lazy initialisation
 // ---------------------------------------------------------------------------------------------
