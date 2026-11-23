@@ -33,10 +33,17 @@ Contents: [Setup](#setup) · [Design rules](#design-rules-in-short) · [API](#ap
   that lists the devices.
 - **Device tuning.** NumLean's generated kernels choose the groups of a reduction, the lanes of a row of `gemv` and
   the tiles of `gemm` by a table per device and scalar (`OpenCL.Tuning.current`, `NumLeanOpenCL/Kernel/Tuning.lean`;
-  the default: the constants measured on an RTX 5070 Ti). `lake exe tuneOpenCL` measures the selected device and
-  writes its table into `~/.cache/numlean/opencl/`; `NUMLEAN_TUNING_OPENCL=native` (or `NUMLEAN_TUNING=native`) makes
-  a program read it. Every table is lawful (NumLean proves the operations for every value); a table changes the
-  order of the sums of the reductions, fixed for a run. Data per device: `Benchmarks/Tuning/`.
+  the default: the constants measured on an RTX 5070 Ti). **The tables are fixed when NumLeanOpenCL is built**: a
+  literal map from devices to tables (`NumLeanOpenCL/Kernel/Tuning/Built.lean`), and a run uses the entry of the
+  device it selects. `lake exe tuneOpenCL` measures the selected device and writes its table into
+  `~/.cache/numlean/opencl/<device>/tuning-v1.txt`; `NUMLEAN_TUNING_OPENCL=native lake build` (or
+  `NUMLEAN_TUNING=native`) bakes every table of that cache in, `NUMLEAN_TUNING_OPENCL=<file> lake build` one table for
+  every device, `NUMLEAN_TUNING_OPENCL=<dir> lake build` the tables of `<dir>/opencl/*/`. Lake reads the setting in
+  every `lake build` and rebuilds the module of the tables and its importers when it changes (a build without the
+  variable goes back to the defaults); no program reads it. The device of a run is selected once per process
+  (`NUMLEAN_OPENCL_DEVICE`), and the same selection is the device that runs and the device whose entry is used.
+  Every table is lawful (NumLean proves the operations for every value); a table changes the order of the sums of
+  the reductions and the tiles of the products. Data per device: `Benchmarks/Tuning/`.
 - **Early errors.** `OpenCL.init : IO Unit` creates the context now and reports setup errors as IO errors;
   `OpenCL.deviceInfo : IO String` prints the platform, device, OpenCL version, whether fp32 division and square root
   are correctly rounded, whether the device has double precision (`fp64`), the compute units, the maximal work-group size,
@@ -137,8 +144,11 @@ All names are in namespace `NumLean` (the runtime in `NumLean.OpenCL`).
   one allocation and one launch; the output is filled with zeros first (one fill on the device) only when the
   driver cannot tell that every scalar is stored (per-element kernels and the reductions over lanes need none).
   `Kernel.deviceWidth` decides per launch between 32-bit integers, 64-bit integers (both proved exact by NumLean's
-  `Kernel.launchWidth` or `Kernel.launchWidthAt`) and the semantics itself on device tensors (correct, slow, with a
-  message on standard error); a launch that NumLean's `Kernel.launchInBounds` accepts runs the code without bounds
+  `Kernel.launchWidth` or `Kernel.launchWidthAt`) and the semantics itself on device tensors (correct, slow): **a
+  launch without generated code stops the program** with a message that says why (a codegen issue, by name; too many
+  axes; a work-group larger than the device allows; integers not stored as machine integers; no integer width),
+  unless `NUMLEAN_ALLOW_SEMANTICS=1` is set, which runs the semantics (sound, slow; NumLean's
+  `Kernel/Run/Semantics.lean`; tested by the group `SemanticsStop`); a launch that NumLean's `Kernel.launchInBounds` accepts runs the code without bounds
   tests (`Kernel.deviceAllIn`). Buffers of integers are host buffers (uploaded per launch) or stay on the device
   (`AnyBuf.ofCLInt32`, …, `AnyBuf.toDevice`, `Ins.toDevice`); give an index buffer its exact range for 32-bit
   launches (`AnyBuf.ofInt32Ranged` before `toDevice`, or `AnyBuf.ofCLInt32Ranged`).
@@ -305,11 +315,13 @@ sync (`4n` bytes down for a tensor; one sync, 4 bytes and one scalar transfer fo
 
 ## Counters and profiling
 
-**Fused multiply-add (opt-in).** `OpenCL.enableFMA : IO Unit` (before init) or `NUMLEAN_OPENCL_FMA=1` makes the
-accumulations of `inner`/`tensorDot`, GEMV and GEMM use `fma(a, b, acc)`; `OpenCL.fmaEnabled` reports it. Still deterministic,
-and allowed by the reductions' specification (NumLean's rounding bounds hold with or without FMA), but no longer bit-equal to
-NumLean's host results; elementwise operations are unaffected. On an RTX 5070 Ti: `Float64` GEMM 188 → 656 GFLOP/s (consumer
-fp64 units are FMA units), `Float32` GEMM about +11%.
+**Fused multiply-add (opt-in, hand-written kernels only).** `OpenCL.enableFMA : IO Unit` (before init) or
+`NUMLEAN_OPENCL_FMA=1` makes the accumulations of the hand-written reductions, GEMV and GEMM (`NumLeanOpenCL/HandWritten/`,
+`c/numleanopencl_ring.c`) use `fma(a, b, acc)`; `OpenCL.fmaEnabled` reports it. No instance of the library uses those
+kernels (the instances are NumLean's generated kernels, whose `fma`s are in the kernels themselves), so the variable
+changes no result of the instances; it changes the bits of `HandWritten.tensorRingOps`, within the rounding bounds. On an
+RTX 5070 Ti the hand-written `Float64` GEMM went from 188 to 656 GFLOP/s (consumer fp64 units are FMA units), `Float32`
+about +11%.
 
 **Transfer queue (opt-in, experimental).** `NUMLEAN_OPENCL_XFER=1` runs uploads of 4 MB or more on a second queue,
 and the main queue waits for each with a barrier, so an upload overlaps with the commands enqueued before it (pooled target

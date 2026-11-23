@@ -20,16 +20,16 @@ sense of NumLean's `Kernel/Tuning.lean`:
 * `OpenCL.Tuning.spec`: the backend `opencl`, version `1`; `OpenCL.Tuning.device`: the `"platform / device"`
   string of the device that the runtime selects (`OpenCL.selectedDeviceName`; the same rule as `init`), so that a
   GPU and a driver that runs on the CPU have tables of their own.
-* **`OpenCL.Tuning.current`: the tables of this run**, read once when the program starts: from the setting of
-  NumLean (`NUMLEAN_TUNING_OPENCL`, else `NUMLEAN_TUNING`: `default`, `native` or a path). With the default setting
-  OpenCL is not touched; otherwise the devices are enumerated (no context is created, so `enableProfiling` may
-  still follow). The structures of the generated kernels read it (`deviceRingOps32`, … in `Kernel/Ring.lean`,
-  `Kernel/Complex.lean`).
+* **`OpenCL.Tuning.current`: the tables of this run** (`Kernel/Tuning/Built.lean`): the entry of the device of the
+  run in a map from devices to tables that is **fixed when NumLeanOpenCL is built** (a literal; the setting
+  `NUMLEAN_TUNING_OPENCL`, else `NUMLEAN_TUNING`, is read by `lake build`, not by a program). The structures of the
+  generated kernels read it (`deviceRingOps32`, … in `Kernel/Ring.lean`, `Kernel/Complex.lean`).
 
-**Determinism and the laws.** As for the host: a table is fixed for a run, so the same device with the same
-setting computes the same bits in every run; a table changes the groups of the reductions and the lanes of the
-matrix-vector products (the order of their sums) and the tiles of the products, and every value is lawful
-(NumLean proves the operations for every `DeviceTune`). For the logic `current` is an opaque constant.
+**Determinism and the laws.** A table changes the groups of the reductions and the lanes of the matrix-vector
+products (the order of their sums) and the tiles of the products, and every value is lawful (NumLean proves the
+operations for every `DeviceTune`). The table of a run is a function of the build and of the device the run
+selects (`NUMLEAN_OPENCL_DEVICE`, a device choice): the same device with the same build computes the same bits in
+every run.
 
 The tuner is `lake exe tuneOpenCL` (`Tools/TuneOpenCL.lean`).
 -/
@@ -134,16 +134,10 @@ def spec : KernelLang.Tuning.Spec Tables where
   parse := Tables.parse
 
 /-- **The device of the backend**: the `"platform / device"` string of the device that the runtime selects
-(`OpenCL.selectedDeviceName`), `none-found` when there is none. -/
+(`OpenCL.selectedDeviceName`: the selection of the process, which `init` uses too), `none-found` when there is
+none. The tuner names its file by it; the table of a run is the entry of this device. -/
 def device : IO String := do
   let d ← OpenCL.selectedDeviceName
   return if d.isEmpty then "none-found" else d
-
-/-- **The tables of this run**, read once when the program starts (the module documentation has the settings).
-With the default setting nothing is read and OpenCL is not touched. For the logic an opaque constant. -/
-initialize current : Tables ← do
-  match ← KernelLang.Tuning.setting spec.backend with
-  | .default => return Tables.default
-  | _ => KernelLang.Tuning.load spec (← device)
 
 end NumLean.OpenCL.Tuning

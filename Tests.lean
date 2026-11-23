@@ -66,8 +66,17 @@ import OpenCLTests.KernelCx
 import OpenCLTests.RingGenerated
 import OpenCLTests.Audit
 import OpenCLTests.Forged
+import OpenCLTests.TuningBuilt
+import OpenCLTests.SemanticsStop
 
 open NumLean
+
+/-- **The groups that run the reference semantics on purpose** (a launch without generated code, which stops a
+program unless `NUMLEAN_ALLOW_SEMANTICS=1`, NumLean's `Kernel/Run/Semantics.lean`): each runs in a child process
+(this program with `NUMLEAN_TEST_ONLY=<group>`) with the opt-in. -/
+def semanticsGroups : List String :=
+  ["EndToEnd", "Forged", "ScalarFnDevice", "KernelCodegen", "KernelExamples", "KernelFunctions", "KernelIntBuffers",
+    "KernelGemv", "KernelStores"]
 
 /-- Runs one test group; a failure is reported and gives a non-zero exit code. With the environment
 variable `NUMLEAN_TEST_ONLY=<group>` (e.g. `NUMLEAN_TEST_ONLY=RingMatrix lake test`) only that group
@@ -77,6 +86,17 @@ def runGroup (name : String) (act : IO Unit) : IO Bool := do
   if let some only ← IO.getEnv "NUMLEAN_TEST_ONLY" then
     let hit := if only.endsWith "*" then name.startsWith (only.dropEnd 1).toString else only == name
     if !hit then return true
+  if semanticsGroups.contains name && (← IO.getEnv "NUMLEAN_TEST_SEMANTICS_CHILD").isNone then
+    let app ← IO.appPath
+    let env := #[("NUMLEAN_TEST_ONLY", some name), ("NUMLEAN_ALLOW_SEMANTICS", some "1"),
+      ("NUMLEAN_TEST_SEMANTICS_CHILD", some "1")]
+    let out ← IO.Process.output { cmd := app.toString, env := env }
+    IO.print out.stdout
+    IO.eprint out.stderr
+    unless out.exitCode == 0 do
+      IO.eprintln s!"FAILED {name}: in a child process with NUMLEAN_ALLOW_SEMANTICS=1, exit code {out.exitCode}"
+      return false
+    return true
   try
     act
     return true
@@ -178,4 +198,7 @@ def main (args : List String) : IO UInt32 := do
   let ok₄₀ ← runGroup "Forged" OpenCLTests.Forged.run
   -- the scalar groups and `Forged` with `NUMLEAN_OPENCL_SCALAR_FN=device`, in a child process
   let okFnDev ← runGroup "ScalarFnDevice" OpenCLTests.Forged.runDeviceMode
-  return if okK && ok₁ && ok₂ && ok₃ && ok₄ && ok₅ && ok₆ && ok₇ && ok₈ && ok₉ && ok₁₀ && ok₁₁ && ok₁₂ && ok₁₃ && ok₁₄ && ok₁₅ && ok₁₆ && ok₁₇ && ok₁₈ && ok₁₉ && ok₂₀ && ok₂₁ && ok₂₂ && ok₂₃ && ok₂₄ && ok₂₅ && ok₂₆ && ok₂₇ && ok₂₈ && ok₂₉ && ok₃₀ && ok₃₁ && ok₃₂ && ok₃₃ && ok₃₄ && ok₃₅ && ok₃₆ && ok₃₇ && ok₃₈ && ok₃₉ && ok₄₀ && ok₄₁ && okFnDev then 0 else 1
+  let okTune ← runGroup "TuningBuilt" OpenCLTests.TuningBuilt.run
+  -- every reason of a fall-back to the semantics stops a child process without the opt-in
+  let okStop ← runGroup "SemanticsStop" OpenCLTests.SemanticsStop.run
+  return if okK && ok₁ && ok₂ && ok₃ && ok₄ && ok₅ && ok₆ && ok₇ && ok₈ && ok₉ && ok₁₀ && ok₁₁ && ok₁₂ && ok₁₃ && ok₁₄ && ok₁₅ && ok₁₆ && ok₁₇ && ok₁₈ && ok₁₉ && ok₂₀ && ok₂₁ && ok₂₂ && ok₂₃ && ok₂₄ && ok₂₅ && ok₂₆ && ok₂₇ && ok₂₈ && ok₂₉ && ok₃₀ && ok₃₁ && ok₃₂ && ok₃₃ && ok₃₄ && ok₃₅ && ok₃₆ && ok₃₇ && ok₃₈ && ok₃₉ && ok₄₀ && ok₄₁ && okFnDev && okTune && okStop then 0 else 1

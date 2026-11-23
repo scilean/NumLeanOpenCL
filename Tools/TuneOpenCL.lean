@@ -7,8 +7,8 @@ import NumLeanOpenCL
 `lake exe tuneOpenCL [--out DIR] [--print] [--quick]`: measures the device that the runtime selects
 (`NUMLEAN_OPENCL_DEVICE`, `OpenCL.Tuning.device`) and writes its tuning file (`OpenCL.Tuning.Tables`,
 `NumLeanOpenCL/Kernel/Tuning.lean`) into the cache of this user (`~/.cache/numlean/opencl/<device>/tuning-v1.txt`),
-below `DIR`, or prints it. `NUMLEAN_TUNING=native` (or `NUMLEAN_TUNING_OPENCL=native`) then makes the programs of
-this user read it. `NUMLEAN_TUNE_RAW=<file>` writes every measurement.
+below `DIR`, or prints it. A build with `NUMLEAN_TUNING=native` (or `NUMLEAN_TUNING_OPENCL=native`) then bakes it into
+NumLeanOpenCL (`Kernel/Tuning/Built.lean`). `NUMLEAN_TUNE_RAW=<file>` writes every measurement.
 
 **What is measured.** For each scalar (`Float32`, `Float64`, `Complex32`, `Complex64`; the 8-byte ones only when
 the device has `fp64`) the methods of the structures of the library (`tensorRingOpsOfKernels tune`,

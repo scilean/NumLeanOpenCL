@@ -4,7 +4,8 @@ NumLean's kernels make their device choices by a table (`DeviceTune`, NumLean's 
 work-groups of a reduction, the lanes of a row of a matrix-vector product, the tile of a real matrix product, the
 register-blocked complex product. The default table holds the constants measured on an RTX 5070 Ti. The backend
 `opencl` reads a table per device (`NumLeanOpenCL/Kernel/Tuning.lean`); `lake exe tuneOpenCL` measures the device
-and writes its file; `NUMLEAN_TUNING=native` (or `NUMLEAN_TUNING_OPENCL=native`) makes a program read it. This
+and writes its file; a build with `NUMLEAN_TUNING=native` (or `NUMLEAN_TUNING_OPENCL=native`) bakes it in (the tables
+are fixed when NumLeanOpenCL is built, `NumLeanOpenCL/Kernel/Tuning/Built.lean`). This
 folder collects, per device, the table, the measurements of the tuner and the benchmark of the tensor algebra with
 the default and the tuned tables, against the hand-written kernels of this library (and cuBLAS where its harness
 builds), so that
@@ -20,12 +21,13 @@ The same for the host (CPUs) is NumLean's `Benchmarks/Tuning/`.
 On an idle machine, on mains power, from the root of the repository:
 
 ```sh
-Benchmarks/Tuning/collect.sh            # about 30 minutes; NUMLEAN_OPENCL_DEVICE=<substring> for another device
+Benchmarks/Tuning/collect.sh            # about 40 minutes; NUMLEAN_OPENCL_DEVICE=<substring> for another device
 ```
 
 It writes `Benchmarks/Tuning/devices/<platform / device>/` (the name is the device as the tuner finds it). Commit
 that folder. Nothing is written into your cache (`~/.cache/numlean`); to use the table yourself copy `tuning-v1.txt`
-to `~/.cache/numlean/opencl/<the same name>/tuning-v1.txt` or point `NUMLEAN_TUNING_OPENCL` at it.
+to `~/.cache/numlean/opencl/<the same name>/tuning-v1.txt` and build with `NUMLEAN_TUNING_OPENCL=native`, or build
+with `NUMLEAN_TUNING_OPENCL` set to the file.
 
 `--quick` makes a short run to try the script (fewer sizes and trials): not data to commit. cuBLAS is measured
 when `Benchmarks/cublas/build.sh` builds (a CUDA toolkit with cuBLAS).

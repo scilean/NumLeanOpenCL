@@ -3,7 +3,7 @@ module
 public import NumLeanOpenCL.Kernel.Run
 public import NumLeanOpenCL.Data.Scalar.Rounding
 public import NumLean.Kernel.Ring.TensorRingOpsLemmas
-public import NumLeanOpenCL.Kernel.Tuning
+public import NumLeanOpenCL.Kernel.Tuning.Built
 
 /-!
 # The tensor algebra of the real device scalars by generated kernels

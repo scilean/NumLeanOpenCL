@@ -239,7 +239,7 @@ unsafe def deviceWidthOf (p : DevPlan) (k : Kernel) (params : Env KCL k.sig.para
       | some w => some w
       | none => k.launchWidthAt params ins gdims (p.osizes ms)
     else none
-  else dbgTrace s!"NumLeanOpenCL: a work-group of {p.lsize} work items is more than the device has" fun _ => none
+  else none
 
 /-- The flag `all_in` of a launch (`Kernel.deviceAllIn`) with the plan of the kernel object: the conditions of
 the plan at the numbers of the launch. -/
@@ -402,7 +402,7 @@ unsafe def Kernel.runDriver (k : Kernel) (params : Env KCL k.sig.params) (ins : 
       let allIn := inBounds.getD allIn
       let io := Ins.objs k.sig.bufs ins
       tensorOf m (x.launch p w gdims io #[init.data.toObj] #[.fresh 0 m] allIn)[0]!
-    | (none, _) => dbgTrace (slowMessage p gdims) fun _ => k.evalTensor params ins gdims init
+    | (none, _) => runSemantics (fun _ => deviceWhat k) (fun _ => slowWhy p k ins gdims (maxLocalSize ())) fun _ => k.evalTensor params ins gdims init
 
 @[inherit_doc Kernel.runDriver]
 unsafe def Kernel.runUnchecked (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
@@ -428,7 +428,7 @@ unsafe def Kernel.runInPlaceDriver (k : Kernel) (params : Env KCL k.sig.params) 
         (precTag (CLReal.prec K)) p k params ins gdims 1 j.idx w allIn
       let io := Ins.objs k.sig.bufs ins
       (tensorOf m (x.launch p w gdims io #[] #[.input j.idx m] allIn)[0]! : Tensor KCL (Fin m))
-    | (none, _) => dbgTrace (slowMessage p gdims) fun _ => k.evalTensor params ins gdims (ins.get j).tensor
+    | (none, _) => runSemantics (fun _ => deviceWhat k) (fun _ => slowWhy p k ins gdims (maxLocalSize ())) fun _ => k.evalTensor params ins gdims (ins.get j).tensor
 
 @[inherit_doc Kernel.runInPlaceDriver]
 unsafe def Kernel.runInPlaceUnchecked (k : Kernel) (params : Env KCL k.sig.params) (ins : Ins KCL k.sig.bufs)
@@ -468,7 +468,7 @@ unsafe def Kernel.runAllInPlaceUnchecked (k : Kernel) (params : Env KCL k.sig.pa
       let fresh := OutDecl.objs ins ds inits
       let io := Ins.objs k.sig.bufs ins
       (Outs.ofObjs ms (x.launch p w gdims io fresh slots allIn).toList : Outs KCL ms)
-    | (none, _) => dbgTrace (slowMessage p gdims) fun _ => k.evalAll params ins gdims (OutDecl.outs ins ds inits)
+    | (none, _) => runSemantics (fun _ => deviceWhat k) (fun _ => slowWhy p k ins gdims (maxLocalSize ())) fun _ => k.evalAll params ins gdims (OutDecl.outs ins ds inits)
 
 /-- One launch into a fresh output of `m` scalars (the body of `launchNewCL` for one output, without the
 proofs): one allocation, no zeros when the launch stores every scalar (`DevPlan.fresh`, or `covered`: the caller's
@@ -485,7 +485,7 @@ unsafe def Kernel.runNewDriver (k : Kernel) (params : Env KCL k.sig.params) (ins
       let out := freshObj (K := K) (KCL := KCL) m (covered || p.fresh (axesSize gdims) 0 m)
       tensorOf m (x.launch p w gdims io #[out] #[.fresh 0 m] allIn)[0]!
     | (none, _) =>
-      dbgTrace (slowMessage p gdims) fun _ =>
+      runSemantics (fun _ => deviceWhat k) (fun _ => slowWhy p k ins gdims (maxLocalSize ())) fun _ =>
         k.evalTensor params ins gdims (tensorOf (K := K) m (freshObj (K := K) (KCL := KCL) m false))
 
 @[inherit_doc Kernel.runNewDriver]
@@ -513,7 +513,7 @@ unsafe def Kernel.runAllNewUnchecked (k : Kernel) (params : Env KCL k.sig.params
       let ng := axesSize gdims
       let fresh := (ms.zipIdx.map fun (m, j) => freshObj (K := K) (KCL := KCL) m (covered || p.fresh ng j m)).toArray
       Outs.ofObjs ms (x.launch p w gdims io fresh slots allIn).toList
-    | (none, _) => dbgTrace (slowMessage p gdims) fun _ => k.evalAll params ins gdims (zeros ())
+    | (none, _) => runSemantics (fun _ => deviceWhat k) (fun _ => slowWhy p k ins gdims (maxLocalSize ())) fun _ => k.evalAll params ins gdims (zeros ())
 
 /-- One launch that reads and stores into the flat storage of the input `j` of small arrays (the body of
 `launchCL` for the one output `OutDecl.bufArr j`, without the proofs). -/
@@ -530,7 +530,7 @@ unsafe def Kernel.runInPlaceArrDriver (k : Kernel) (params : Env KCL k.sig.param
         (precTag (CLReal.prec K)) p k params ins gdims 1 j.idx w allIn
       let io := Ins.objs k.sig.bufs ins
       (tensorOf m (x.launch p w gdims io #[] #[.input j.idx m] allIn)[0]! : Tensor KCL (Fin m))
-    | (none, _) => dbgTrace (slowMessage p gdims) fun _ => k.evalTensor params ins gdims (ins.get j).flat
+    | (none, _) => runSemantics (fun _ => deviceWhat k) (fun _ => slowWhy p k ins gdims (maxLocalSize ())) fun _ => k.evalTensor params ins gdims (ins.get j).flat
 
 /-- One launch that reads and stores into the flat storage of the input `j` of small arrays, without the proofs:
 the launch by the runtime (`CLBuffer.kfast`), and else `Kernel.runInPlaceArrDriver`. -/

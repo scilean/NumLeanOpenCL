@@ -13,7 +13,7 @@ package NumLeanOpenCL where
 -- complex product, the complex matrix products with fused sums, `Cx.tensorRingOpsLanes … (fused := true)`, the sum of
 -- a map with the tree at the loads, `Ops.mapSumByLanes`), the host tuning work and `DeviceTune` (the device choices of
 -- the kernels: groups of the reductions, lanes of gemv, tiles of gemm, read from a table).
-require NumLean from git "git@github.com:scilean/NumLean.git" @ "c5e821dbd0efb27c4fc222a716972979d3a0fa73"
+require NumLean from git "git@github.com:scilean/NumLean.git" @ "9d6b4e0ddac04ca48419d5d35f109a9a1f178c68"
 
 def hexByte (b : UInt8) : String :=
   let h := Nat.toDigits 16 b.toNat
@@ -95,6 +95,79 @@ lean_lib NumLeanOpenCL.Unsafe where
   globs := #[.andSubmodules `NumLeanOpenCL.Unsafe]
   precompileModules := true
   moreLinkLibs := #[libNumLeanOpenCLNative]
+
+/-! ## The tuning of the device kernels, fixed at build time
+
+The tuning tables of the device kernels (`NumLeanOpenCL/Kernel/Tuning.lean`, `Kernel/Tuning/Built.lean`) are a
+literal map from devices to tables, made when NumLeanOpenCL is built: the target `numleanTuningOpenCL` reads the
+setting (`NUMLEAN_TUNING_OPENCL`, else `NUMLEAN_TUNING`: unset or `default`, `native`, a directory or a file) and the
+files it selects, and writes the built file `.lake/numlean-tuning/opencl.txt`, which `Kernel.Tuning.Built` reads
+when it is elaborated. The content of that file is the trace of the library `NumLeanOpenCLTuningBuilt`: a new
+setting rebuilds the table and everything that imports it. -/
+
+/-- The setting of the tuning of a backend: `NUMLEAN_TUNING_<BACKEND>`, else `NUMLEAN_TUNING`. -/
+def tuningSetting (backend : String) : IO (Option String) := do
+  match ← IO.getEnv ("NUMLEAN_TUNING_" ++ backend.toUpper) with
+  | some v => return some v
+  | none => IO.getEnv "NUMLEAN_TUNING"
+
+/-- The cache of the tuning files of this user (as `NumLean.KernelLang.Tuning.cacheDir`). -/
+def tuningCacheDir : IO (Option System.FilePath) := do
+  if let some d ← IO.getEnv "XDG_CACHE_HOME" then
+    if d ≠ "" then return some (System.FilePath.mk d / "numlean")
+  if let some h ← IO.getEnv "HOME" then
+    if h ≠ "" then return some (System.FilePath.mk h / ".cache" / "numlean")
+  return none
+
+/-- The sections of every device below `<dir>/opencl/`: `@device <directory name>` and the file `tuning-v1.txt`
+of that directory, sorted by name. -/
+def openclSections (dir : System.FilePath) : IO String := do
+  let root := dir / "opencl"
+  unless ← root.isDir do return ""
+  let ds := (← root.readDir).qsort (·.fileName < ·.fileName)
+  let mut out := ""
+  for d in ds do
+    let f := d.path / "tuning-v1.txt"
+    if ← f.pathExists then
+      out := out ++ s!"@device {d.fileName}\n" ++ (← IO.FS.readFile f)
+  return out
+
+/-- **The built file of the device tuning**: comments that name the setting, then a section per device. -/
+def openclTuningText : IO String := do
+  let head := "# The tuning of the backend `opencl` for this build: written by NumLeanOpenCL's lakefile.lean\n" ++
+    "# (target numleanTuningOpenCL) from NUMLEAN_TUNING_OPENCL, else NUMLEAN_TUNING; read by\n" ++
+    "# NumLeanOpenCL.Kernel.Tuning.Built.\n"
+  match ← tuningSetting "opencl" with
+  | none | some "" | some "default" => return head ++ "# setting: default (the default tables for every device)\n"
+  | some "native" =>
+    match ← tuningCacheDir with
+    | some d => return head ++ s!"# setting: native, the files below {d / "opencl"}\n" ++ (← openclSections d)
+    | none => return head ++ "# setting: native, but neither XDG_CACHE_HOME nor HOME is set: the default tables\n"
+  | some p =>
+    let p : System.FilePath := p
+    if ← p.isDir then
+      return head ++ s!"# setting: the directory {p}\n" ++ (← openclSections p)
+    else
+      unless ← p.pathExists do
+        throw <| IO.userError s!"NumLeanOpenCL: the tuning setting names the file {p}, which does not exist"
+      return head ++ s!"# setting: the file {p}, for every device\n@device *\n" ++ (← IO.FS.readFile p)
+
+/-- **The built file of the device tuning**: written (when its content changes) and traced by its content. -/
+target numleanTuningOpenCL pkg : System.FilePath := do
+  let text ← openclTuningText
+  let f := pkg.dir / ".lake" / "numlean-tuning" / "opencl.txt"
+  IO.FS.createDirAll (pkg.dir / ".lake" / "numlean-tuning")
+  -- written only when it changes (the nested actions of `&&` would both run: no `(← …) && (← …)`)
+  let old ← if ← f.pathExists then some <$> IO.FS.readFile f else pure none
+  unless old == some text do
+    IO.FS.writeFile f text
+  inputTextFile f
+
+/-- The tables of the build (`Kernel/Tuning/Built.lean`), whose trace is the built file. Declared after
+`NumLeanOpenCL`: Lake gives a module to the last library that can build it. -/
+lean_lib NumLeanOpenCLTuningBuilt where
+  roots := #[`NumLeanOpenCL.Kernel.Tuning.Built]
+  extraDepTargets := #[`numleanTuningOpenCL]
 
 /-- The test modules. Not `Tests.*`: NumLean has `Tests` libraries, which capture that prefix. -/
 lean_lib OpenCLTests where

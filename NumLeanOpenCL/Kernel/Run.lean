@@ -32,8 +32,9 @@ Two definitions are attached to run-time bodies: `launchCL` and `launchNewCL`.
   arrays: `LaunchSig.deviceEntry`).
 * **The decision** (`Kernel.deviceWidth`, `Kernel/Plan.lean`): the generated code runs with 32-bit or 64-bit
   integers when `Kernel.launchWidth`, or else `Kernel.launchWidthAt`, proves them exact for the launch; otherwise, or when the code generator
-  cannot compile the kernel for a device, the reference itself runs on the device tensors (correct and slow, with
-  a message on standard error).
+  cannot compile the kernel for a device, the reference itself runs on the device tensors (correct and slow) through
+  NumLean's `runSemantics`: the program stops with the launch and the reason (`slowWhy`) unless
+  `NUMLEAN_ALLOW_SEMANTICS=1`; logically `runSemantics` is the reference, so nothing is trusted about it here.
 * The proofs of independence and of the update in place are erased arguments: a launch checks nothing.
 * **One output** (`[.fresh m]`, `[.buf j]`, `[.bufArr j]`, `launchNew … [m]`: every launch of the definitions of
   one output) takes a path of its own, which tries the launch by the runtime (`CLBuffer.kfast`) first.

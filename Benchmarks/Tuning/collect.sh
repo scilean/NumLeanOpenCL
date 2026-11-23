@@ -11,8 +11,11 @@
 # DEVICE_DIR names the directory of the device for --no-tune.
 #
 # Nothing is written into the cache of the user (`~/.cache/numlean`): the tuner writes into a temporary directory, the
-# file is copied into the device directory, and the tuned run reads it (`NUMLEAN_TUNING_OPENCL=<file>`). Run it on an
-# idle machine on mains power; it takes about 30 minutes.
+# file is copied into the device directory. The tables are fixed when NumLeanOpenCL is built
+# (`NumLeanOpenCL/Kernel/Tuning/Built.lean`), so the benchmark is built twice, with `NUMLEAN_TUNING_OPENCL=default` and
+# with `NUMLEAN_TUNING_OPENCL=<that file>`; the checkout is left built with the tuned table, and the next `lake build`
+# without the variable goes back to the default one. Run it on an idle machine on mains power; it takes about 40
+# minutes.
 set -e
 cd "$(dirname "$0")/../.."
 TUNE=1
@@ -25,7 +28,7 @@ for a in "$@"; do
   esac
 done
 
-lake build tuneOpenCL ringBenchmark >&2
+lake build tuneOpenCL >&2
 BIN=.lake/build/bin
 # the executables link the runtime of this library dynamically (`lake exe` sets this path)
 LD_LIBRARY_PATH="$(pwd)/.lake/build/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
@@ -55,6 +58,11 @@ else
 fi
 [ -e "$DIR/tuning-v1.txt" ] || { echo "collect.sh: no $DIR/tuning-v1.txt (run without --no-tune)" >&2; exit 1; }
 TUNED="$(pwd)/$DIR/tuning-v1.txt"
+# the benchmark under the two tables: two builds
+NUMLEAN_TUNING_OPENCL=default lake build ringBenchmark >&2
+cp "$BIN/ringBenchmark" "$TMP/bench-default"
+NUMLEAN_TUNING_OPENCL="$TUNED" lake build ringBenchmark >&2
+cp "$BIN/ringBenchmark" "$TMP/bench-tuned"
 echo "collect.sh: $SAFE -> $DIR" >&2
 
 # The two tables operation by operation, one right after the other, so that both see the same state of the device
@@ -63,9 +71,9 @@ echo "collect.sh: $SAFE -> $DIR" >&2
 : > "$DIR/table-tuned.txt"
 for op in axpy scal dot sum gemv ger gemm; do
   echo "collect.sh: $op: the default tables (generated and hand-written kernels), then the tuned tables" >&2
-  NUMLEAN_TUNING_OPENCL=default "$BIN/ringBenchmark" $QUICK --ops "$op" --sides gen,hand 2>> "$TMP/default.log" \
+  "$TMP/bench-default" $QUICK --ops "$op" --sides gen,hand 2>> "$TMP/default.log" \
     | grep '^RESULT' >> "$DIR/table-default.txt" || true
-  NUMLEAN_TUNING_OPENCL="$TUNED" "$BIN/ringBenchmark" $QUICK --ops "$op" --sides gen 2>> "$TMP/tuned.log" \
+  "$TMP/bench-tuned" $QUICK --ops "$op" --sides gen 2>> "$TMP/tuned.log" \
     | grep '^RESULT' | sed 's/ gen / tuned /' >> "$DIR/table-tuned.txt" || true
 done
 CUBLAS="not measured (no CUDA toolkit: Benchmarks/cublas/build.sh)"

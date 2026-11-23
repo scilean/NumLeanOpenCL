@@ -294,23 +294,30 @@ static long select_device(const device_entry* es, size_t n, char* msg, size_t ms
     return -1;
 }
 
-// `NumLean.OpenCL.selectedDeviceName : IO String`: "platform / device" of the device that `init` selects (the same
-// enumeration and `NUMLEAN_OPENCL_DEVICE` rule, `select_device`), without creating a context or a queue, so that it
-// can run before `enableProfiling`; "" when there is no device or the variable matches none. The tuning table of the
-// device is read by it (`NumLeanOpenCL/Kernel/Tuning.lean`).
+// **The selection of the device, once per process**: the enumeration and the rule of `NUMLEAN_OPENCL_DEVICE`
+// (`select_device`) run once, and both the tuning of the device (`selectedDeviceName`, read by
+// `NumLeanOpenCL/Kernel/Tuning/Built.lean`) and `init` use that result: the device whose tuning entry a run uses is
+// the device it runs on, whatever happens to the environment later in the process.
+static device_entry g_sel_entries[MAX_DEVICES];
+static size_t g_sel_n = 0;
+static long g_sel_idx = -1;
+static cl_int g_sel_err = CL_SUCCESS;
+static char g_sel_msg[2048] = "";
+static pthread_once_t g_sel_once = PTHREAD_ONCE_INIT;
+
+static void select_once(void) {
+    g_sel_err = enumerate_devices(g_sel_entries, &g_sel_n);
+    if (g_sel_err == CL_SUCCESS) g_sel_idx = select_device(g_sel_entries, g_sel_n, g_sel_msg, sizeof g_sel_msg);
+}
+
+// `NumLean.OpenCL.selectedDeviceName : IO String`: "platform / device" of the device that `init` selects (the
+// selection of the process, `select_once`), without creating a context or a queue, so that it can run before
+// `enableProfiling`; "" when there is no device or the variable matches none.
 LEAN_EXPORT lean_obj_res numleanopencl_selected_device_name(lean_obj_arg world) {
     (void)world;
-    static device_entry entries[MAX_DEVICES];
-    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
-    char msg[2048];
     char line[600] = "";
-    size_t n = 0;
-    pthread_mutex_lock(&mu);
-    if (enumerate_devices(entries, &n) == CL_SUCCESS) {
-        long i = select_device(entries, n, msg, sizeof msg);
-        if (i >= 0) entry_label(&entries[i], line, sizeof line);
-    }
-    pthread_mutex_unlock(&mu);
+    pthread_once(&g_sel_once, select_once);
+    if (g_sel_err == CL_SUCCESS && g_sel_idx >= 0) entry_label(&g_sel_entries[g_sel_idx], line, sizeof line);
     return lean_io_result_mk_ok(lean_mk_string(line));
 }
 
@@ -379,12 +386,16 @@ static void query_capabilities(numleanopencl_runtime* rt) {
 }
 
 static int do_init(void) {
-    device_entry entries[MAX_DEVICES];
-    size_t n = 0;
-    cl_int err = enumerate_devices(entries, &n);
-    if (err != CL_SUCCESS) return init_fail_cl("clGetPlatformIDs", err);
-    long idx = select_device(entries, n, g_init_msg, sizeof g_init_msg);
-    if (idx < 0) return 0;
+    // the selection of the process (`select_once`): the device of the tuning entry is the device of the run
+    pthread_once(&g_sel_once, select_once);
+    if (g_sel_err != CL_SUCCESS) return init_fail_cl("clGetPlatformIDs", g_sel_err);
+    if (g_sel_idx < 0) {
+        snprintf(g_init_msg, sizeof g_init_msg, "%s", g_sel_msg);
+        return 0;
+    }
+    const device_entry* entries = g_sel_entries;
+    long idx = g_sel_idx;
+    cl_int err;
     numleanopencl_runtime* rt = &g_rt;
     memset(rt, 0, sizeof *rt);
     rt->platform = entries[idx].platform;

@@ -15,8 +15,8 @@ code (`Kernel.launchSig`), the dimensions of the device launch and the work-grou
 once per kernel object (`Internal/Launch.lean`).
 
 **The decision of a launch** is `Kernel.deviceWidth`: `some w` when the launch runs the generated code with the
-machine integers `w`, `none` when it runs the semantics on the host side (slow, and it says so on standard
-error). It is `some w` exactly when
+machine integers `w`, `none` when it would run the semantics on the host side (slow): the program then stops with
+the launch and the reason (`slowWhy`), unless `NUMLEAN_ALLOW_SEMANTICS=1` (NumLean's `runSemantics`). It is `some w` exactly when
 
 * the code generator has no issue with the kernel on a device (`DevPlan.issues`);
 * the device can launch the grid: a kernel that is handed its position along the axes of the grid
@@ -519,14 +519,25 @@ def OutDecl.places {Γ : List Ty} (ins : Ins R Γ) :
 
 end
 
-/-- Printed on standard error when a launch runs the semantics instead of the generated code: the result is
-right, but it takes one device operation per scalar operation. -/
-def slowMessage (p : DevPlan) (gdims : List Nat) : String :=
-  let why :=
-    if !p.issues.isEmpty then s!"the generated code cannot compute this kernel ({"; ".intercalate p.issues})"
-    else if !p.gridOK gdims then
-      s!"the launch has {gdims.length} axes and the kernel reads its position on {p.rank}"
-    else "an integer of this launch has no bound that fits 64 bits, or a buffer of integers is not in machine integers"
-  s!"NumLeanOpenCL: {why}: running the semantics on the device tensors, which is slow"
+/-- **What the stop of a launch without generated code names** (`runSemantics`, NumLean's
+`Kernel/Run/Semantics.lean`): a kernel on the device, by its signature (kernels have no names). -/
+def deviceWhat (k : Kernel) : String :=
+  s!"a kernel on the OpenCL device ({k.sig.bufs.length} buffers, {k.sig.params.length} parameters, work-group " ++
+    s!"{k.laxes})"
+
+/-- **Why a launch runs the semantics instead of the generated code**, for the message of the stop: the conditions
+of `deviceWidthOf` in its order. `wgMax` is the largest work-group of the device (`maxLocalSize`). -/
+def slowWhy {R Rs : Type} {Rt : {r : Rank} → Shape r → Type} [SmallTensorOps R Rt] [HasDefaultFlatRepr R Rs]
+    [ArrayType Rs R] (p : DevPlan) (k : Kernel) (ins : Ins R k.sig.bufs) (gdims : List Nat) (wgMax : Nat) :
+    String :=
+  if !p.wg.isEmpty && wgMax < p.lsize then
+    s!"a work-group of {p.lsize} work items is more than the device allows ({wgMax})"
+  else if !p.issues.isEmpty then s!"the generated code cannot compute this kernel ({"; ".intercalate p.issues})"
+  else if !p.gridOK gdims then
+    s!"the launch has {gdims.length} axes and the kernel reads its position on {p.rank}"
+  else if !Ins.devStoresOK k.sig.bufs ins then
+    "a buffer of integers is not stored in 4- or 8-byte machine integers (`HostInts.elems`: no compiled code " ++
+      "reads it)"
+  else "an integer of this launch has no bound that fits 64 bits (no machine integer width, `Kernel.launchWidth`)"
 
 end NumLean.KernelLang
