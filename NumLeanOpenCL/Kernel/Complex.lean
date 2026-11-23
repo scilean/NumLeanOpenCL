@@ -164,29 +164,30 @@ theorem lawful_deviceCxRingOps64 :
     @LawfulTensorRingOps (CLBuffer Complex64) CLComplex64 _ _ _ _ deviceCxRingOps64 :=
   Cx.Lemmas.lawfulTensorRingOps (R := CLFloat64)
 
-/-- **The tensor algebra of `CL Complex32` by NumLean's complex kernels with lanes** (`Cx.tensorRingOpsLanes`):
-parallel reductions and matrix-vector products, register-blocked matrix products with fused sums (`fused`: four
-chains of fused multiply-adds per entry, `Cx.fusedDot`, within the rounding law). The instance of the library
-(`Kernel/RingInstance.lean`). -/
+/-- **The tensor algebra of `CL Complex32` by NumLean's complex kernels with lanes** (`Cx.tensorRingOpsLanes` with
+the table `OpenCL.Tuning.current.c32`): parallel reductions and matrix-vector products, register-blocked matrix
+products with fused sums (`fused`: four chains of fused multiply-adds per entry, `Cx.fusedDot`, within the rounding
+law). The instance of the library (`Kernel/RingInstance.lean`). -/
 @[reducible] def deviceCxLanes32 : TensorRingOps (CLBuffer Complex32) CLComplex32 :=
-  Cx.tensorRingOpsLanes (R := CLFloat32) false true
+  Cx.tensorRingOpsLanes (R := CLFloat32) OpenCL.Tuning.current.c32 true
 
-/-- **The tensor algebra of `CL Complex64` by NumLean's complex kernels with lanes** (`Cx.tensorRingOpsLanes true`:
-the reductions with more groups from fewer entries, `Cx.reduceOne`, since one group of complex `double` products is
-bound by the rate of one compute unit), and the matrix products with fused sums (`fused`). -/
+/-- **The tensor algebra of `CL Complex64` by NumLean's complex kernels with lanes** (`Cx.tensorRingOpsLanes` with
+the table `OpenCL.Tuning.current.c64`; by default `DeviceTune.c64`: the reductions with more groups from fewer
+entries, since one group of complex `double` products is bound by the rate of one compute unit), and the matrix
+products with fused sums (`fused`). -/
 @[reducible] def deviceCxLanes64 : TensorRingOps (CLBuffer Complex64) CLComplex64 :=
-  Cx.tensorRingOpsLanes (R := CLFloat64) true true
+  Cx.tensorRingOpsLanes (R := CLFloat64) OpenCL.Tuning.current.c64 true
 
 /-- **The rounding laws of `deviceCxLanes32`**: NumLean's `Cx.Lemmas.lawfulRoundingComplexTensorRingOpsLanes` at
 the device scalars (adding a zero is exact on `CL Float32`: `addZeroExact32`). -/
 theorem lawfulRounding_deviceCxLanes32 :
     @LawfulRoundingComplexTensorRingOps (CLBuffer Complex32) CLComplex32 CLFloat32 _ _ _ _ _ deviceCxLanes32 :=
-  Cx.Lemmas.lawfulRoundingComplexTensorRingOpsLanes addZeroExact32 false true
+  Cx.Lemmas.lawfulRoundingComplexTensorRingOpsLanes addZeroExact32 OpenCL.Tuning.current.c32 true
 
 /-- **The rounding laws of `deviceCxLanes64`.** -/
 theorem lawfulRounding_deviceCxLanes64 :
     @LawfulRoundingComplexTensorRingOps (CLBuffer Complex64) CLComplex64 CLFloat64 _ _ _ _ _ deviceCxLanes64 :=
-  Cx.Lemmas.lawfulRoundingComplexTensorRingOpsLanes addZeroExact64 true true
+  Cx.Lemmas.lawfulRoundingComplexTensorRingOpsLanes addZeroExact64 OpenCL.Tuning.current.c64 true
 
 end KernelLang
 

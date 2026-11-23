@@ -3,6 +3,7 @@ module
 public import NumLeanOpenCL.Kernel.Run
 public import NumLeanOpenCL.Data.Scalar.Rounding
 public import NumLean.Kernel.Ring.TensorRingOpsLemmas
+public import NumLeanOpenCL.Kernel.Tuning
 
 /-!
 # The tensor algebra of the real device scalars by generated kernels
@@ -10,7 +11,9 @@ public import NumLean.Kernel.Ring.TensorRingOpsLemmas
 `deviceRingOps32 : TensorRingOps (CLBuffer Float32) CLFloat32` and `deviceRingOps64` are NumLean's
 `tensorRingOpsOfKernels` (`NumLean/Kernel/Ring/TensorRingOps.lean`) over the instances `KernelOps (CL Float32)`
 and `KernelOps (CL Float64)` of this library (`Kernel/Run.lean`): every method of the tensor algebra is launches
-of the generated kernels of `NumLean/Kernel/Ops/` on the device.
+of the generated kernels of `NumLean/Kernel/Ops/` on the device, their device choices (groups of the reductions,
+lanes of the matrix-vector products, tiles of the matrix products) by the tuning table of this run
+(`OpenCL.Tuning.current`, `Kernel/Tuning.lean`; by default the constants measured on the RTX 5070 Ti).
 
 * `addZeroExact32`, `addZeroExact64`: adding a zero is exact on the device scalars (the hypothesis of NumLean's
   theorem), from the host scalars;
@@ -35,13 +38,17 @@ namespace NumLean.KernelLang
 
 open NumLean
 
-/-- **The tensor algebra of `CL Float32` by generated kernels** (`tensorRingOpsOfKernels`). Not an instance. -/
-@[reducible] def deviceRingOps32 : TensorRingOps (CLBuffer Float32) CLFloat32 := tensorRingOpsOfKernels
+/-- **The tensor algebra of `CL Float32` by generated kernels** (`tensorRingOpsOfKernels` with the table
+`OpenCL.Tuning.current.f32`). Not an instance. -/
+@[reducible] def deviceRingOps32 : TensorRingOps (CLBuffer Float32) CLFloat32 :=
+  tensorRingOpsOfKernels OpenCL.Tuning.current.f32
 
-/-- **The tensor algebra of `CL Float64` by generated kernels** (`tensorRingOpsOfKernels true`: the tiles of the
-matrix products for a scalar of 8 bytes, which the device multiplies at a small fraction of the rate of 4-byte
-ones: many small tiles keep its compute units busy). Not an instance. -/
-@[reducible] def deviceRingOps64 : TensorRingOps (CLBuffer Float64) CLFloat64 := tensorRingOpsOfKernels true
+/-- **The tensor algebra of `CL Float64` by generated kernels** (`tensorRingOpsOfKernels` with the table
+`OpenCL.Tuning.current.f64`; by default `DeviceTune.f64`: the tiles of the matrix products for a scalar of 8 bytes,
+which the device multiplies at a small fraction of the rate of 4-byte ones: many small tiles keep its compute units
+busy). Not an instance. -/
+@[reducible] def deviceRingOps64 : TensorRingOps (CLBuffer Float64) CLFloat64 :=
+  tensorRingOpsOfKernels OpenCL.Tuning.current.f64
 
 /-- Adding a zero is exact on `CL Float32`: it is on `Float32`. -/
 theorem addZeroExact32 : AddZeroExact CLFloat32 := fun a b h => by
@@ -59,11 +66,11 @@ theorem addZeroExact64 : AddZeroExact CLFloat64 := fun a b h => by
 `LawfulRoundingTensorRingOps`, from NumLean's theorem. -/
 theorem lawfulRounding_deviceRingOps32 :
     @LawfulRoundingTensorRingOps (CLBuffer Float32) CLFloat32 _ _ _ _ deviceRingOps32 :=
-  Lemmas.lawfulRoundingTensorRingOps false addZeroExact32
+  Lemmas.lawfulRoundingTensorRingOps OpenCL.Tuning.current.f32 addZeroExact32
 
 /-- **The rounding laws of the tensor algebra by generated kernels on `CL Float64`.** -/
 theorem lawfulRounding_deviceRingOps64 :
     @LawfulRoundingTensorRingOps (CLBuffer Float64) CLFloat64 _ _ _ _ deviceRingOps64 :=
-  Lemmas.lawfulRoundingTensorRingOps true addZeroExact64
+  Lemmas.lawfulRoundingTensorRingOps OpenCL.Tuning.current.f64 addZeroExact64
 
 end NumLean.KernelLang

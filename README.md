@@ -31,6 +31,12 @@ Contents: [Setup](#setup) · [Design rules](#design-rules-in-short) · [API](#ap
   digits is an index into `OpenCL.deviceNames` (strings `"platform / device"`); anything else is a case-insensitive
   substring of such a string (the first match). A value that matches no device makes `OpenCL.init` fail with an IO error
   that lists the devices.
+- **Device tuning.** NumLean's generated kernels choose the groups of a reduction, the lanes of a row of `gemv` and
+  the tiles of `gemm` by a table per device and scalar (`OpenCL.Tuning.current`, `NumLeanOpenCL/Kernel/Tuning.lean`;
+  the default: the constants measured on an RTX 5070 Ti). `lake exe tuneOpenCL` measures the selected device and
+  writes its table into `~/.cache/numlean/opencl/`; `NUMLEAN_TUNING_OPENCL=native` (or `NUMLEAN_TUNING=native`) makes
+  a program read it. Every table is lawful (NumLean proves the operations for every value); a table changes the
+  order of the sums of the reductions, fixed for a run. Data per device: `Benchmarks/Tuning/`.
 - **Early errors.** `OpenCL.init : IO Unit` creates the context now and reports setup errors as IO errors;
   `OpenCL.deviceInfo : IO String` prints the platform, device, OpenCL version, whether fp32 division and square root
   are correctly rounded, whether the device has double precision (`fp64`), the compute units, the maximal work-group size,

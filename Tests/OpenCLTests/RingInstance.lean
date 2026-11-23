@@ -334,7 +334,7 @@ def smoke : IO Unit := do
   run "(2 : CL Float32) • x" (fun p => (2 : CLFloat32) • p.1) ((2 : Float32) • xH)
   -- the reference is NumLean's kernel structure interpreted on the host (the same kernels, fused: `fma(a, x, y)`),
   -- not the generic loop `a * x + y`: the instance of the device is the kernel structure since 2026-11-22
-  run "Axpy.axpy a x y" (fun p => Axpy.axpy (3 : CLFloat32) p.1 p.2) (letI : TensorRingOps (Buffer Float32) Float32 := KernelLang.tensorRingOpsOfKernels; Axpy.axpy (3 : Float32) xH yH)
+  run "Axpy.axpy a x y" (fun p => Axpy.axpy (3 : CLFloat32) p.1 p.2) (letI : TensorRingOps (Buffer Float32) Float32 := KernelLang.tensorRingOpsOfKernels OpenCL.Tuning.current.f32; Axpy.axpy (3 : Float32) xH yH)
 
 /-- The counters of the real structures (`deviceRingOps32/64`): one launch per method below `2 ^ 14` entries, a
 fresh output of one entry for the reductions; `gemv` and `gemm` with `beta` are the fresh product and its update
@@ -365,7 +365,7 @@ def wantComplex : Want :=
 
 /-- The counters of `deviceCxLanes64` (`Cx.tensorRingOpsLanes true`): as `wantComplex`, but the reductions of the
 `4096` entries of the test are two launches (lanes, then the tree) into two fresh outputs: for `Complex64` one
-group is one launch only below `2 ^ 12` entries (`Cx.reduceOne`; one group of complex `double` products is bound
+group is one launch only below `2 ^ 12` entries (`DeviceTune.c64`; one group of complex `double` products is bound
 by the rate of one compute unit). -/
 def wantComplex64 : Want :=
   { wantComplex with sum := { kernelLaunches := 2, allocations := 2 } }

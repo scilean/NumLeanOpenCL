@@ -117,11 +117,11 @@ def genAxpy {n : Nat} (a : KCL) (x y : KCL^[n]) : KCL^[n] :=
 /-- The dot product by the generated lane kernels: the partial products of `reduceGroups n` groups, then their
 sum (one launch for one group). -/
 def genDot {n : Nat} (x y : KCL^[n]) : KCL^[1] :=
-  Ops.dotByLanes (reduceGroups n) x (Layout.id h(n)) y (Layout.id h(n))
+  Ops.dotByLanes (reduceGroups {} n) x (Layout.id h(n)) y (Layout.id h(n))
 
 /-- The sum by the generated lane kernels. -/
 def genSum {n : Nat} (x : KCL^[n]) : KCL^[1] :=
-  Ops.sumByLanes (reduceGroups n) x (Layout.id h(n))
+  Ops.sumByLanes (reduceGroups {} n) x (Layout.id h(n))
 
 /-- The rows of `A x` for a row-major `m x m` matrix by the generated lane kernel `gemvLanesN8` (a group of 256 lanes
 per row), into a filled tensor of zeros: `Ops.gemvNewByLanes` without `alpha`, by the lane kernel of the rows. -/

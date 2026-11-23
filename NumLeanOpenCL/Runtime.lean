@@ -38,6 +38,12 @@ def loopStrides {r : Nat} (strides : Vector USize r) : Vector USize (max r 1) :=
 @[extern "numleanopencl_device_names"]
 opaque deviceNames : IO (Array String)
 
+/-- **The `"platform / device"` string of the device that `init` selects** (the rule of `NUMLEAN_OPENCL_DEVICE`
+above), found without creating a context: it may run before `enableProfiling`. Empty when there is no device or the
+variable matches none. The tuning table of the backend is the one of this device (`Kernel/Tuning.lean`). -/
+@[extern "numleanopencl_selected_device_name"]
+opaque selectedDeviceName : IO String
+
 /-- Creates the context and queue now, instead of on first use. Setup failures (no platform, no
 device, an invalid `NUMLEAN_OPENCL_DEVICE`, context or queue creation errors) are IO errors that
 carry the OpenCL error name. The result of the first attempt is kept for the whole process. -/

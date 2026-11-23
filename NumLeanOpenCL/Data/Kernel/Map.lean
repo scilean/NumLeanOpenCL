@@ -67,7 +67,7 @@ instance (priority := high) instTensorKernelOpsCLFloat32 : TensorKernelOps (CLBu
   tensorZip _ k params _ _ _ _ _ xs xmap hx ys ymap := Ops.zip k params xs xmap hx ys ymap
   tensorMapMax _ k params _ m _ xs xmap :=
     Ops.mapMaxSeg2 (CLKernel.segLen (m + 1)) (CLKernel.segLen (m + 1)) k params xs xmap
-  tensorMapSum _ k params _ _ _ shape xs xmap := (Ops.mapSumByLanes (reduceGroups shape.numel) k params xs xmap)[(0 : Fin 1)]
+  tensorMapSum _ k params _ _ _ shape xs xmap := (Ops.mapSumByLanes (reduceGroups OpenCL.Tuning.current.f32 shape.numel) k params xs xmap)[(0 : Fin 1)]
 
 /-- **The element-wise maps and map-reductions of `CL Float64`**: as for `CL Float32`. -/
 instance (priority := high) instTensorKernelOpsCLFloat64 : TensorKernelOps (CLBuffer Float64) CLFloat64 where
@@ -75,7 +75,7 @@ instance (priority := high) instTensorKernelOpsCLFloat64 : TensorKernelOps (CLBu
   tensorZip _ k params _ _ _ _ _ xs xmap hx ys ymap := Ops.zip k params xs xmap hx ys ymap
   tensorMapMax _ k params _ m _ xs xmap :=
     Ops.mapMaxSeg2 (CLKernel.segLen (m + 1)) (CLKernel.segLen (m + 1)) k params xs xmap
-  tensorMapSum _ k params _ _ _ shape xs xmap := (Ops.mapSumByLanes (reduceGroups shape.numel) k params xs xmap)[(0 : Fin 1)]
+  tensorMapSum _ k params _ _ _ shape xs xmap := (Ops.mapSumByLanes (reduceGroups OpenCL.Tuning.current.f64 shape.numel) k params xs xmap)[(0 : Fin 1)]
 
 /-- **The code of the map of a tree at a call site, `CL Float32`**: the launch of the instance, inlined. -/
 @[inline] instance instMapCode₁CLFloat32 {nparam : Nat} (k : MapExpr CLFloat32 1 nparam) :
