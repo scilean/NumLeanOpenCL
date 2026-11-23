@@ -1,0 +1,52 @@
+{
+  "comment": "The device tuning constants of NumLean's kernels (hard-coded in NumLean core) with the measurements that chose them, for the NVIDIA GeForce RTX 5070 Ti (70 compute units, OpenCL 3.0 CUDA, driver 580.196.07). Data for a later device tuning table; nothing reads this file. Times in microseconds per call, device time unless noted. See ai/notes/kernel_benchmarks.md, 'The third pass'.",
+  "device": "NVIDIA GeForce RTX 5070 Ti",
+  "constants": {
+    "Ops.gemmTileD": {
+      "rule": "4-byte scalar: the largest block of 128, 64, 32, 16 with at least 64 groups; 8-byte scalar: 16, and 32 from 4096 groups of 32",
+      "min_groups_4byte": 64,
+      "wide_tile_32_from_groups": 4096
+    },
+    "Ops.gemmPickPD": {
+      "rule": "blocks of 128 (bk = 8) and 64 (bk = 16): the pipelined product gemmPipe for the exact launches (Gemm.ExactOK)",
+      "pipe128": {"wy": 16, "wx": 16, "gm": 2, "gn": 2, "kv": 2, "v": 4},
+      "pipe64": {"wy": 16, "wx": 16, "gm": 1, "gn": 1, "kv": 4, "v": 4}
+    },
+    "Ops.gemvLanesD": {
+      "rule": "lanes per row: 256 below 512 rows, else 64 (4-byte scalar) or 32 (8-byte scalar)",
+      "rows_threshold": 512, "lg_small_rows": 8, "lg_4byte": 6, "lg_8byte": 5
+    },
+    "reduceGroups": {
+      "rule": "one group below `one` entries, else min 1024 (max 64 (n / 2^13))",
+      "one_default": 32768,
+      "one_complex64": 4096,
+      "entries_per_group": 8192, "min_groups": 64, "max_groups": 1024
+    }
+  },
+  "measurements": {
+    "gemm_pipe_lab_float32_kernel_alone": {
+      "comment": "one launch, median of 11, Benchmarks/gemm-like harness on the generated text",
+      "4096": {"gemmRegB_128_bk16": 4955, "gemmPipe_128_bk8": 4465, "gemm_rc_hand_64x128_bk8_fma": 4431},
+      "1024": {"gemmRegB_128_bk16": 98.0, "gemmPipe_128_bk8": 87.8, "gemm_rc_hand_64x128_bk8_fma": 91.6},
+      "512_tile64": {"gemmRegB_64_bk16": 26.4, "gemmPipe_64_bk16": 20.6}
+    },
+    "gemv_lanes_lab": {
+      "comment": "rows x columns: [256, 64, 32 lanes]",
+      "float32": {"64x65536": [18.2, 51.1, 96.1], "256x16384": [11.3, 16.3, 26.7], "512x512": [6.0, 4.1, 5.5],
+                  "1024x1024": [7.2, 6.0, 6.0], "1024x4096": [10.3, 10.1, 12.1], "2048x2048": [12.2, 10.1, 12.0],
+                  "16384x256": [41.0, 16.0, 16.2]},
+      "float64": {"64x65536": [30.7, 98.3, 141], "256x16384": [20.3, 28.5, 39.0], "512x512": [9.8, 6.3, 6.0],
+                  "1024x1024": [14.2, 9.9, 8.0], "1024x4096": [24.3, 20.3, 18.2], "2048x2048": [30.7, 22.3, 20.4],
+                  "16384x256": [125, 39.0, 26.7]},
+      "complex32_square": {"512": [6.02, 5.92, 5.95], "1024": [8.22, 8.06, 8.10], "2048": [18.30, 18.30, 18.34]},
+      "complex64_square": {"512": [20.26, 14.14, 13.76], "1024": [47.10, 36.70, 35.30], "2048": [146.98, 126.50, 130.50]}
+    },
+    "reduction_one_group_vs_64_wall": {
+      "comment": "dot product, wall us per call: [one group, 64 groups]",
+      "float32": {"3000": [7.61, 14.59], "10000": [7.87, 15.22], "30000": [10.42, 14.66], "60000": [15.85, 14.70], "100000": [22.76, 14.64]},
+      "float64": {"3000": [7.87, 14.70], "10000": [8.27, 15.15], "30000": [12.72, 15.26], "60000": [20.86, 15.15], "100000": [32.58, 14.60]},
+      "complex32": {"3000": [9.78, 16.60], "10000": [9.58, 16.62], "30000": [11.29, 16.64], "60000": [18.51, 16.70], "100000": [26.74, 16.59]},
+      "complex64": {"3000": [12.43, 17.10], "10000": [24.79, 16.57], "30000": [61.58, 16.59], "60000": [114.0, 16.63], "100000": [190.68, 16.44]}
+    }
+  }
+}

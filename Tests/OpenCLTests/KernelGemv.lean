@@ -15,7 +15,8 @@ library kernels (`Lib/ReduceN.lean`: `gemvLanesN8`, `dotLanesN8`; `Ops/Gemv.lean
 * the instance: `gemvT` (`ElemKernel.run`, from NumLean's `Tests/Kernel/Lib/GemvTheorems.lean`) on device tensors
   against host tensors and against the fold over `k` in plain Lean (`acc + A[i, k] * x[k]`, two roundings per
   term); 1 launch, 0 syncs;
-* the instance: `gemvByLanes` (the operation of the device: one launch of `gemvLanesAN8` into a fresh output, one
+* the instance: `gemvByLanes` (the operation of the device: one launch of `gemvLanesANc lg` into a fresh output (`256`
+  lanes per row, or `64`, `32` with `wide`, from `512` rows on), one
   into `y`) for two groups of axes (ranks 1 and 2) through row-major and column-major layouts of `A`, `x` and `y`,
   with and without `beta`, and `dotByLanes` of two tensors over `rows x cols`: the device against the host, and
   with small integers (the arithmetic is exact) both against NumLean's `tensorGemv` and `tensorDot`.
@@ -102,21 +103,24 @@ def testShapes (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [Open
     let alphaD : KCL := OpenCLType.toDevice alpha
     let betaD : Option KCL := beta.map OpenCLType.toDevice
     for (A, x, y, exact) in [(Ar, xr, yr, false), (Ae, xe, ye, true)] do
-      let host := (gemvByLanes alpha beta A amap x xmap y ymap hy).data.toArray
+     -- both widths of the scalar: the lanes of a row (`Ops.gemvLanesD`) from 512 rows on
+     for wide in [false, true] do
+      let host := (gemvByLanes alpha beta A amap x xmap y ymap hy wide).data.toArray
       let Ad : Tensor KCL (Fin an) ← up A
       let xd : Tensor KCL (Fin xn) ← up x
       let (devT, c) ← counted (fun (y : Tensor KCL (Fin yn)) =>
-        gemvByLanes alphaD betaD Ad amap xd xmap y ymap hy) (← up y)
+        gemvByLanes alphaD betaD Ad amap xd xmap y ymap hy wide) (← up y)
       check (c.kernelLaunches == 2 && c.hostSyncs == 0)
         s!"{tag}, {lname}: gemvByLanes: {c.kernelLaunches} launches, {c.hostSyncs} syncs, expected 2 (the rows into \
           a fresh output, the scatter) and 0"
       let dev := down devT
       check (mism host dev == 0)
-        s!"{tag}, {lname}: gemvByLanes: device differs from host: {mism host dev} of {yn} ({firstDiff host dev})"
+        s!"{tag}, {lname}, wide = {wide}: gemvByLanes: device differs from host: {mism host dev} of {yn} \
+          ({firstDiff host dev})"
       if exact then
         let nl : Tensor K (Fin yn) := TensorRingOps.tensorGemv false alpha beta A amap x xmap y ymap hy
         check (mism nl.data.toArray dev == 0)
-          s!"{tag}, {lname}: gemvByLanes on the device differs from NumLean's tensorGemv \
+          s!"{tag}, {lname}, wide = {wide}: gemvByLanes on the device differs from NumLean's tensorGemv \
             ({firstDiff nl.data.toArray dev})"
   one (Layout.rowMajor _) (Layout.rowMajor _) (Layout.rowMajor _) (FinHTupleMap.Lemmas.injective_rowMajorMap _) none
     "row-major, no beta"
@@ -159,6 +163,8 @@ def launches (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCL
   testShapes K h(37) h(53) "37 x 53"
   testShapes K h(3, 4) h(5, 2) "(3, 4) x (5, 2)"
   testShapes K h(300) h(700) "300 x 700"
+  -- `64` lanes per row (`32` with `wide`)
+  testShapes K h(600) h(70) "600 x 70"
 
 end
 

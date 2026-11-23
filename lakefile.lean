@@ -9,8 +9,9 @@ package NumLeanOpenCL where
   -- NumLean's generic code specialised here calls `fma` (`NumLean/Interfaces/README.md`)
   moreLeancArgs := #["-mfma", "-ffp-contract=off"]
 
--- NumLean's `kernel-port` at 65548fd1 (complex maps and map-reductions as kernels, the fold of the maximum by segments; the device pass).
-require NumLean from git "git@github.com:scilean/NumLean.git" @ "65548fd1c835468875d7d7c1cd7943df609b8380"
+-- NumLean's `kernel-port` at b1251a1e (the third pass of the device kernels: the pipelined product, the lanes of the
+-- matrix-vector products by the shape, one group of a reduction up to 2^15 entries, 2^12 for Complex64).
+require NumLean from git "git@github.com:scilean/NumLean.git" @ "b1251a1e40d5a06f0d30157893b8067430197a4b"
 
 def hexByte (b : UInt8) : String :=
   let h := Nat.toDigits 16 b.toNat

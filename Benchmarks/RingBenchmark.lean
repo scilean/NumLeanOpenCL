@@ -13,7 +13,7 @@ import NumLeanOpenCL
 * `hand`: the hand-written kernels, kept as a reference for optimisation (`HandWritten.tensorRingOps`). With
   `NUMLEAN_OPENCL_FMA=1` its reductions fuse (`ai/notes/kernel_benchmarks.md` calls that run `handfma`);
 * `gen`: the generated kernels, the instances of the library: `deviceRingOps32/64` (`tensorRingOpsOfKernels`) for
-  the real scalars, `deviceCxLanes32/64` (`Cx.tensorRingOpsLanes`) for the complex ones;
+  the real scalars, `deviceCxLanes32/64` (`Cx.tensorRingOpsLanes`, `true` for `Complex64`) for the complex ones;
 * `built` (only with `--sides built`, `Float32`, the vector rows): `gen` with `tensorAxpy` launched by the
   kernel object built once (`updN.built .axpy`), to measure what the kernel object built per launch costs.
 
@@ -208,8 +208,8 @@ end
 
 /-- `--gemm-tiles`: the product of row-major `m x m` matrices by one launch of each tile of `Ops.gemmNew`
 (`Ops.gemmRunD`, the aligned loads when `m` is a multiple of `4`), with the exact loads where the launch allows
-them and without, to choose the tile by the size (`Ops.gemmTileD`; rows
-`RESULT <scalar> gemm<size>[x] <m> gen …`, `x`: the exact loads). -/
+them (for blocks of `128` and `64` the pipelined product `gemmPipe`) and without, to choose the tile by the size
+(`Ops.gemmTileD`; rows `RESULT <scalar> gemm<size>[x] <m> gen …`, `x`: the exact loads). -/
 def gemmTiles {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL] [CLScalar K (CL K)]
     [HasDefaultFlatRepr K (Buffer K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)]
     {Rt : {r : Rank} → Shape r → Type} [SmallTensorOps (CL K) Rt] [KernelOps (CL K)] (S : Scalar K) (one : CL K) (quick : Bool) (sizes : List Nat) : IO Unit := do
@@ -353,7 +353,7 @@ def main (args : List String) : IO UInt32 := do
     pr "gemmRegB64" Ops.gemmRegB64
     pr "gemmRegB32" Ops.gemmRegB32
     pr "gemmRegB16" Ops.gemmRegB16
-    pr "gemmRegB128x" Ops.gemmRegB128x
+    pr "gemmPipe128" Ops.gemmPipe128
     return 0
   if args.contains "--micro" then
     micro

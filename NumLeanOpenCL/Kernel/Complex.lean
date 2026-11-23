@@ -170,9 +170,11 @@ parallel reductions and matrix-vector products, tiled matrix products. The insta
 @[reducible] def deviceCxLanes32 : TensorRingOps (CLBuffer Complex32) CLComplex32 :=
   Cx.tensorRingOpsLanes (R := CLFloat32)
 
-/-- **The tensor algebra of `CL Complex64` by NumLean's complex kernels with lanes** (`Cx.tensorRingOpsLanes`). -/
+/-- **The tensor algebra of `CL Complex64` by NumLean's complex kernels with lanes** (`Cx.tensorRingOpsLanes true`:
+the reductions with more groups from fewer entries, `Cx.reduceOne`, since one group of complex `double` products is
+bound by the rate of one compute unit). -/
 @[reducible] def deviceCxLanes64 : TensorRingOps (CLBuffer Complex64) CLComplex64 :=
-  Cx.tensorRingOpsLanes (R := CLFloat64)
+  Cx.tensorRingOpsLanes (R := CLFloat64) true
 
 /-- **The rounding laws of `deviceCxLanes32`**: NumLean's `Cx.Lemmas.lawfulRoundingComplexTensorRingOpsLanes` at
 the device scalars (adding a zero is exact on `CL Float32`: `addZeroExact32`). -/
@@ -183,7 +185,7 @@ theorem lawfulRounding_deviceCxLanes32 :
 /-- **The rounding laws of `deviceCxLanes64`.** -/
 theorem lawfulRounding_deviceCxLanes64 :
     @LawfulRoundingComplexTensorRingOps (CLBuffer Complex64) CLComplex64 CLFloat64 _ _ _ _ _ deviceCxLanes64 :=
-  Cx.Lemmas.lawfulRoundingComplexTensorRingOpsLanes addZeroExact64
+  Cx.Lemmas.lawfulRoundingComplexTensorRingOpsLanes addZeroExact64 true
 
 end KernelLang
 

@@ -24,7 +24,10 @@ form `gemmNewRef`) and the register-blocked product of one matrix `gemmReg` (Num
   device against the host for the small shapes, and for all shapes with small integers (the arithmetic is exact)
   against NumLean's `tensorGemmNew` and `tensorGemm`; with rounding data on every shape `gemmNew` (both tilings)
   on the device against `gemmNewRef` on the device, and `gemmNewRef` with row-major operands against `alpha` times
-  `Gemm.entry` in plain Lean.
+  `Gemm.entry` in plain Lean;
+* the pipelined product (`gemmPipe`, the launches of `gemmNew` with the exact loads and blocks of `128` or `64`):
+  against the register-blocked product and the fused fold over `k` in plain Lean, with even and odd numbers of
+  tiles of `k`.
 
 The initial output of `Layout.gather` is made by `Tensor.ofFn` (`ElemKernel.run`), which on device tensors is one
 push per element: the largest shape of the source test (`3 x 128 x 128`) is kept, and takes most of the time of
@@ -256,6 +259,43 @@ def testShapes (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [Open
     (row- and column-major destination, with and without beta) = NumLean's tensorGemm; operands row/row, col/row, \
     row/col, col/col")
 
+/-- **The pipelined product** (`gemmPipe`): `gemmNew` of `nb` row-major products of `I x K` and `K x J` whose numbers
+are those of the exact loads (the tile of `gemmTileD` is `128` or `64`, `I`, `J`, `K` multiples of the block and of
+the depth of a tile), on the device against the register-blocked product of the tiles of an 8-byte scalar
+(`wide := true`) and against `alpha` times the fused fold over `k` in plain Lean, bit for bit; one launch. -/
+def pipelined (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLType K KCL] [CLScalar K (CL K)]
+    [CLReal K] [ROps K] [ROps KCL] {Kt KCLt : {r : Rank} → Shape r → Type} [SmallTensorOps K Kt]
+    [SmallTensorOps KCL KCLt] [HasDefaultFlatRepr K (Buffer K)] [HasDefaultFlatRepr KCL (CLBuffer K)]
+    [TestReal K] [KernelOps K] [KernelOps KCL] (nb I J KK : Nat) : IO Unit := do
+  let tag := s!"GemmPipe {TestReal.name K} {nb} x ({I} x {KK}) ({KK} x {J})"
+  let bs : Shape .leaf := h(nb)
+  let is : Shape .leaf := h(I)
+  let js : Shape .leaf := h(J)
+  let ks : Shape .leaf := h(KK)
+  let an := (bs.prod (is.prod ks)).numel
+  let bn := (bs.prod (ks.prod js)).numel
+  let Ar : Tensor K (Fin an) := vec an (g K 27)
+  let Br : Tensor K (Fin bn) := vec bn (g K 28)
+  let Ard : Tensor KCL (Fin an) ← up Ar
+  let Brd : Tensor KCL (Fin bn) ← up Br
+  let amap : Layout (bs.prod (is.prod ks)) h(an) := Layout.rowMajor _
+  let bmap : Layout (bs.prod (ks.prod js)) h(bn) := Layout.rowMajor _
+  let alpha : K := TestReal.ofFloat 0.731
+  let alphaD : KCL := OpenCLType.toDevice alpha
+  let c0 ← OpenCL.counters
+  let dev := down (gemmNew alphaD Ard amap Brd bmap)
+  let c := (← OpenCL.counters) - c0
+  check (c.kernelLaunches == 1) s!"{tag}: gemmNew: {c.kernelLaunches} launches, expected 1"
+  let devW := down (gemmNew alphaD Ard amap Brd bmap (wide := true))
+  check (mism dev devW == 0)
+    s!"{tag}: the pipelined product differs from the tiles of an 8-byte scalar ({firstDiff dev devW})"
+  let want : Array K := (List.range nb).foldl (init := #[]) fun acc b =>
+    acc ++ (entries I J KK (Ar.data.toArray.extract (b * (I * KK)) ((b + 1) * (I * KK)))
+      (Br.data.toArray.extract (b * (KK * J)) ((b + 1) * (KK * J)))).map (alpha * ·)
+  check (mism want dev == 0)
+    s!"{tag}: the pipelined product differs from alpha times the fold over k: {mism want dev} ({firstDiff want dev})"
+  IO.println s!"Kernel: {tag}: the pipelined product (1 launch) = the register-blocked one = the fused fold over k, bit for bit"
+
 /-- **The checks**, at one precision. -/
 def launches (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLType K KCL] [CLScalar K (CL K)]
     [CLReal K] [ROps K] [ROps KCL] {Kt KCLt : {r : Rank} → Shape r → Type} [SmallTensorOps K Kt]
@@ -276,6 +316,13 @@ def launches (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCL
   testShapes K h(1) h(150) h(131) h(37) "1 x (150 x 37) (37 x 131)" false
   testShapes K h(3) h(128) h(128) h(128) "3 x (128 x 128) (128 x 128)" false
   testShapes K h(1, 1) h(5, 30) h(141) h(3, 7) "(1, 1) x ((5, 30) x (3, 7)) ((3, 7) x 141)" false
+  -- the pipelined product (`gemmPipe`, the exact launches): blocks of `128` (64 groups) with an even and an odd
+  -- number of tiles of `8`, blocks of `64` with one, two and three tiles of `16`
+  pipelined K 64 128 128 16
+  pipelined K 64 128 128 24
+  pipelined K 16 128 128 16
+  pipelined K 16 128 128 32
+  pipelined K 16 128 128 48
 
 end
 

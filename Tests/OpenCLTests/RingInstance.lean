@@ -348,7 +348,7 @@ def wantReal : Want :=
     gemmNew := { kernelLaunches := 1, allocations := 1 } }
 
 /-- The counters of the complex structures (`deviceCxLanes32/64`, NumLean's `Cx.tensorRingOpsLanes`): the
-reductions are one launch below `2 ^ 14` entries into a fresh pair read as the complex scalar, `gemv` is the
+reductions are one launch below `2 ^ 15` entries into a fresh pair read as the complex scalar, `gemv` is the
 product and its update, `ger` is one launch over the entries of the matrix, the matrix products read plain
 operands as they are and store every entry of the fresh product (no fill), and `gemm` with `beta` is the fresh
 product and its update into `C` (2026-11-23; before: three launches and five allocations per reduction, four
@@ -363,11 +363,18 @@ def wantComplex : Want :=
     gemmNew := { kernelLaunches := 1, allocations := 1 }
     scatter := { kernelLaunches := 2 } }
 
+/-- The counters of `deviceCxLanes64` (`Cx.tensorRingOpsLanes true`): as `wantComplex`, but the reductions of the
+`4096` entries of the test are two launches (lanes, then the tree) into two fresh outputs: for `Complex64` one
+group is one launch only below `2 ^ 12` entries (`Cx.reduceOne`; one group of complex `double` products is bound
+by the rate of one compute unit). -/
+def wantComplex64 : Want :=
+  { wantComplex with sum := { kernelLaunches := 2, allocations := 2 } }
+
 def run : IO Unit := do
   runType (KCL := CLFloat32) OpenCLTests.RingElementwise.f32Ty KernelLang.deviceRingOps32 wantReal
   runType (KCL := CLComplex32) OpenCLTests.RingElementwise.c32Ty KernelLang.deviceCxLanes32 wantComplex
   runType (KCL := CLFloat64) OpenCLTests.RingElementwise.f64Ty KernelLang.deviceRingOps64 wantReal
-  runType (KCL := CLComplex64) OpenCLTests.RingElementwise.c64Ty KernelLang.deviceCxLanes64 wantComplex
+  runType (KCL := CLComplex64) OpenCLTests.RingElementwise.c64Ty KernelLang.deviceCxLanes64 wantComplex64
   let fs ← counterFailures.get
   check fs.isEmpty s!"counters:\n{"\n".intercalate fs.toList}"
   smoke
