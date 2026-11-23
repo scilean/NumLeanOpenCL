@@ -61,6 +61,15 @@ def read4 : OpenCL.Counters := { hostSyncs := 1, bytesDown := 4, scalarTransfers
 /-- One 8-byte read. -/
 def read8 : OpenCL.Counters := { hostSyncs := 1, bytesDown := 8, scalarTransfers := 1 }
 
+/-- Where the elementary functions of the device scalars run in this process (`NumLean.scalarFnOnDevice`):
+`NUMLEAN_OPENCL_SCALAR_FN=device` on the device, otherwise on the host. -/
+def fnOnDevice : IO Bool := return (← IO.getEnv "NUMLEAN_OPENCL_SCALAR_FN") == some "device"
+
+/-- The counters of an elementary function on the host (the default mode) with `n` pending operands of `eb`
+bytes: one read of each, no launch, no allocation. -/
+def hostFnCounters (n eb : Nat) : OpenCL.Counters :=
+  { hostSyncs := n, bytesDown := n * eb, scalarTransfers := n }
+
 /-- The `Float32` values of the round trips: normal, signed zeros, infinities, subnormals, NaN. -/
 def specials : List Float32 :=
   [0, Float32.ofBits 0x80000000, 1, -1.5, 3.25, 1e-3, 1e30, Float32.ofBits 0x7f7fffff,

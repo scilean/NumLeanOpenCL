@@ -213,6 +213,26 @@ A scalar can be a kernel argument without a sync: `alpha`/`beta` of the tensor k
 (`2 • x` uploads nothing) and read from device memory when pending. Details: `ai/notes/opencl_backend_plan.md`,
 "Phase 2 closing summary".
 
+**Elementary functions of a scalar** (`exp`, `log`, `sin`, `cos`, `tan`, the hyperbolic and inverse functions, `exp2`,
+`log2`, `log10`, `cbrt`, `pow`, `atan2`, `npow`/`zpow` of `CLFloat32`/`CLFloat64`; `exp`, `log`, the trigonometric and
+hyperbolic functions, `pow` and `arg` of `CLComplex32`/`CLComplex64`) have the host's function as their logical body
+(`(CLFloat32.exp a).toHost = Float32.exp a.toHost`). Where they run is chosen once per process by the environment
+variable `NUMLEAN_OPENCL_SCALAR_FN`, read at run time (`NumLean.scalarFnOnDevice`, `Data/Scalar/Basic.lean`). The
+default is sound for the scalars; **`device` is an explicitly unsound opt-in**: the scalar results then differ from the
+CPU's, and from their logical bodies, in the last bit on some arguments.
+
+| `NUMLEAN_OPENCL_SCALAR_FN` | where | host operand | pending operand | bits |
+|---|---|---|---|---|
+| unset (default), or anything but `device` | the host's C library | no OpenCL call (`exp` and read back: 37 ns) | read back first: 1 sync, no launch | the host's, the logical body |
+| `device` (unsound) | the device's OpenCL built-in | 1 launch, a pending result (`exp` and read back: 10 µs) | 1 launch, no sync | the device's, those of a kernel; not the logical body |
+
+Either way the result does not depend on where the operand lives (one function per process and machine). A device
+kernel that calls an elementary function (`x.map fun v => ROps.exp v`, `softmax`, the `exp`/`log`/… primitives of a
+kernel) always runs on the device with the device's built-ins: a tensor map never moves to the host. No standard fixes
+the last bit of these functions, and a device's differs from the host's C library on some arguments, so **by default a
+scalar `ROps.exp x` and the same `exp` in a kernel may differ in the last bit** (in the device mode the scalar matches
+the kernel and differs from its logical body instead). This is a known unsoundness, see Limitations.
+
 ## Which operations are kernels
 
 Counts are for operands on the device, an exclusive output (a shared output adds one allocation, a device copy; the
@@ -400,6 +420,16 @@ short measurements) are in the plan note, "Settled in Phase 6" (e) and (f).
 
 ## Limitations
 
+- **The device's elementary functions are a known unsoundness.** The semantics of a device kernel is NumLean's
+  reference at the scalar `CL K`, whose `exp`, `log`, `sin`, `cos`, `pow`, … are the host's functions (the logical bodies
+  of the scalar functions), but a device kernel computes them with the OpenCL built-ins, which differ from the host's C
+  library in the last bit on some arguments (an NVIDIA GPU and PoCL: `Tests/OpenCLTests/Forged.lean` counts 54 of 256
+  values of `exp(x) + sin(x) * cos(x) + log(x * x + 1)`, 20 of 48 elementary functions of literals at `Float32`). A
+  `native_decide` that compares such a kernel with its semantics can prove `False` (NumLeanNativeFalse `device/exp`,
+  `device/log`, `device/sin`, `device/cos`). With `NUMLEAN_OPENCL_SCALAR_FN=device` the scalar functions are wrong in the
+  same way instead of the kernels' being inconsistent with them (`CLFloat32/exp`, …). Accepted (owner, 2026-11-23: an
+  inconsistency, documented, rather than non-determinism or tensor maps on the host); correctly rounded `exp`/`log`
+  shared by host and device would close it.
 - **Device float semantics are taken to be the host's.** The logical model of a device scalar is
   the host `Float32`/`Complex32`, so the proofs are sound only relative to the assumption that the
   OpenCL device computes every float operation (including `/`, `sqrt` and transcendentals) exactly
@@ -414,8 +444,8 @@ short measurements) are in the plan note, "Settled in Phase 6" (e) and (f).
   (and so `Tensor.maxEntry`) is exactly the host's left fold (the fold by segments, `ROps.max` being associative).
 - **Kernel maps are not lawful.** There is no `LawfulTensorKernelOps` / `LawfulComplexTensorKernelOps` instance: the
   sums add in the device's order. The maps, zips and maxima are exactly the laws in the model of the device scalars
-  (`CLKernel.Lemmas.toVector_tensorMap32`, `tensorMapMax_eq_foldl32`, …); the device's `exp`, `sin`, `log`, … are
-  the device's own functions of that model.
+  (`CLKernel.Lemmas.toVector_tensorMap32`, `tensorMapMax_eq_foldl32`, …); except for the device's `exp`, `sin`, `log`, …,
+  which are the host's functions in the model and the device's built-ins at run time (the first limitation).
 - **Scalar types.** `Float32`, `Complex32`, `Float64` and `Complex64` (the last two need `cl_khr_fp64`), for the algebra and
   the kernel maps alike. Data-movement kernels work for any `ByteRepr` element.
 - **One device, one queue.** No streams, no multiple devices. Lean lambdas become kernels only through NumLean's

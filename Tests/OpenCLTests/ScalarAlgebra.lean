@@ -71,7 +71,7 @@ end Instances
 namespace OpenCLTests.ScalarAlgebra
 
 open OpenCLTests.CLBuffer (inside)
-open OpenCLTests.Scalar (check same read4 ofElemAt)
+open OpenCLTests.Scalar (check same read4 ofElemAt fnOnDevice hostFnCounters)
 open OpenCLTests.ScalarOps (pendingOf acceptable)
 
 /-- A host or a pending scalar holding `x`. -/
@@ -80,16 +80,21 @@ def operandOf (pending : Bool) (x : Float32) : IO CLFloat32 :=
 
 /-- One device operation `f` on one operand against the host operation: nothing on a host operand
 (bit for bit), one launch and at most one allocation (none when the operand is consumed in place), no upload
-and no sync on a pending one (within
-`tol` ulp). -/
+and no sync on a pending one (within `tol` ulp). `fn`: an elementary function, on the host with the bits of `host`
+for both operand states (a pending operand is read back first) unless `NUMLEAN_OPENCL_SCALAR_FN=device`, then on
+the device for a host operand too (within `tol` ulp). -/
 def unCase (label : String) (tol : Nat) (f : CLFloat32 → CLFloat32) (host : Float32 → Float32)
-    (x : Float32) (onDevice : Bool := false) : IO Unit := do
+    (x : Float32) (fn : Bool := false) : IO Unit := do
+  let onDev ← fnOnDevice
   for pending in [false, true] do
     let a ← operandOf pending x
     let (r, d) ← OpenCL.withCounters (inside f a)
     let (v, dr) ← OpenCL.withCounters (inside CLFloat32.toHost r)
     let tag := s!"{label} {x.toBits} pending={pending}"
-    if pending || onDevice then
+    if fn && !onDev then
+      check (d == hostFnCounters (if pending then 1 else 0) 4 && dr == {}) s!"{tag}: counters {repr d} {repr dr}"
+      check (v.toBits == (host x).toBits) s!"{tag}: {v}, host {host x}"
+    else if pending || fn then
       -- the operand may be consumed in place (rule 4), so 0 or 1 allocations
       check (d.kernelLaunches == 1 && d.allocations ≤ 1 && d.hostSyncs == 0 && d.bytesUp == 0 &&
         d.bytesDown == 0 && d.scalarTransfers == 0) s!"{tag}: counters {repr d}"
@@ -129,10 +134,10 @@ def factorTests : IO Unit := do
   for x in values do
     for n in [0, 1, 3, 10] do
       unCase s!"nsmul {n}" 0 (fun a => n • a) (fun a => n • a) x
-      unCase s!"npow {n}" 18 (fun a => a ^ n) (fun a => a ^ n) x (onDevice := true)
+      unCase s!"npow {n}" 18 (fun a => a ^ n) (fun a => a ^ n) x (fn := true)
     for n in [(0 : Int), 2, -3] do
       unCase s!"zsmul {n}" 0 (fun a => n • a) (fun a => n • a) x
-      unCase s!"zpow {n}" 18 (fun a => a ^ n) (fun a => a ^ n) x (onDevice := true)
+      unCase s!"zpow {n}" 18 (fun a => a ^ n) (fun a => a ^ n) x (fn := true)
     for q in [(0 : ℚ≥0), 1 / 3, 22 / 7] do
       unCase s!"nnqsmul {(q : ℚ)}" 0 (fun a => q • a) (fun a => q • a) x
     for q in [(0 : ℚ), -1 / 3, 22 / 7] do
@@ -195,9 +200,9 @@ def classTests : IO Unit := do
   let (v2, _) ← OpenCL.withCounters (inside CLFloat32.toHost r2)
   let (vz, dz) ← OpenCL.withCounters (inside CLFloat32.toHost z)
   check (v == 2.5 && v2 == 2.5 && vz == 0 && dz == {}) s!"re/make/im values: {v} {v2} {vz}"
-  -- the class functions are the device functions: one launch each, same results
+  -- the class functions are the functions of `CLFloat32`, with the same dispatch
   let host := (2.5 : Float32)
-  unCase "ROps.exp" 5 (fun a => ROps.exp a) Float32.exp host (onDevice := true)
+  unCase "ROps.exp" 5 (fun a => ROps.exp a) Float32.exp host (fn := true)
   unCase "ROps.sqrt" 5 (fun a => ROps.sqrt a) Float32.sqrt host
   unCase "RCOps.csqrt" 5 (fun a => RCOps.csqrt a) Float32.sqrt host
   unCase "RCOps.cabs" 0 (fun a => RCOps.cabs a) Float32.abs (-host)
@@ -209,7 +214,7 @@ def classTests : IO Unit := do
   check (d == {}) s!"star of a pending scalar: {repr d}"
   let (vs, _) ← OpenCL.withCounters (inside CLFloat32.toHost s)
   check (vs == 2.5) s!"star: {vs}"
-  unCase "RCOps.cexp" 5 (fun a => RCOps.cexp a) Float32.exp host (onDevice := true)
+  unCase "RCOps.cexp" 5 (fun a => RCOps.cexp a) Float32.exp host (fn := true)
 
 /-! ### `CLComplex32` -/
 

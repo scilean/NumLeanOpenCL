@@ -32,7 +32,7 @@ open NumLean
 namespace OpenCLTests.ScalarOps
 
 open OpenCLTests.CLBuffer (inside)
-open OpenCLTests.Scalar (check same read4 ofElemAt)
+open OpenCLTests.Scalar (check same read4 ofElemAt fnOnDevice hostFnCounters)
 
 def values : Array Float32 :=
   #[0, Float32.ofBits 0x80000000, 1, -1, 0.1, -3.75, 1e-3, 123456.789, 3,
@@ -100,10 +100,13 @@ def mkOperands (vals : Array Float32) : IO Operands := do
     pends := pends.push (← inside (fun p : CLBuffer Float32 × Nat => ofElemAt p.1 p.2) (xs, i))
   return { vals, hosts := vals.map CLFloat32.toDevice, pends }
 
-/-- One binary op over all value pairs and all four operand combinations. -/
+/-- One binary op over all value pairs and all four operand combinations. `fn`: an elementary function, on the
+host with the bits of `host` (pending operands read back first) unless `NUMLEAN_OPENCL_SCALAR_FN=device`, then on
+the device for host operands too. -/
 def binopTests (ops : Operands) (name : String) (tolUlp : Nat)
-    (dev : CLFloat32 → CLFloat32 → CLFloat32) (host : Float32 → Float32 → Float32) (onDevice : Bool := false) :
+    (dev : CLFloat32 → CLFloat32 → CLFloat32) (host : Float32 → Float32 → Float32) (fn : Bool := false) :
     IO Unit := do
+  let onDev ← fnOnDevice
   let mut stats : Stats := {}
   for i in [0:ops.vals.size] do
     for j in [0:ops.vals.size] do
@@ -116,7 +119,11 @@ def binopTests (ops : Operands) (name : String) (tolUlp : Nat)
         let tag := s!"{name} {x.toBits} {y.toBits} pending=({pa},{pb})"
         let (r, d) ← OpenCL.withCounters (inside (fun p : CLFloat32 × CLFloat32 => dev p.1 p.2) (a, b))
         let (v, dr) ← OpenCL.withCounters (inside CLFloat32.toHost r)
-        if !pa && !pb && !onDevice then
+        if fn && !onDev then
+          let reads := (if pa then 1 else 0) + (if pb then 1 else 0)
+          check (d == hostFnCounters reads 4 && dr == {}) s!"{tag}: host function counters {repr d} {repr dr}"
+          check (v.toBits == expected.toBits) s!"{tag}: host function result {v.toBits}, expected {expected.toBits}"
+        else if !pa && !pb && !fn then
           check (d == {} && dr == {}) s!"{tag}: host-host counters {repr d} {repr dr}"
           check (v.toBits == expected.toBits) s!"{tag}: host-host result {v.toBits}, expected {expected.toBits}"
         else
@@ -126,8 +133,10 @@ def binopTests (ops : Operands) (name : String) (tolUlp : Nat)
           stats := stats.add tag expected v
   stats.report s!"{name} (pending combinations)"
 
+/-- One unary op over all values in both operand states; `fn` as for `binopTests`. -/
 def unopTests (ops : Operands) (name : String) (tolUlp : Nat)
-    (dev : CLFloat32 → CLFloat32) (host : Float32 → Float32) (onDevice : Bool := false) : IO Unit := do
+    (dev : CLFloat32 → CLFloat32) (host : Float32 → Float32) (fn : Bool := false) : IO Unit := do
+  let onDev ← fnOnDevice
   let mut stats : Stats := {}
   for i in [0:ops.vals.size] do
     let x := ops.vals[i]!
@@ -137,7 +146,10 @@ def unopTests (ops : Operands) (name : String) (tolUlp : Nat)
       let tag := s!"{name} {x.toBits} pending={pa}"
       let (r, d) ← OpenCL.withCounters (inside dev a)
       let (v, dr) ← OpenCL.withCounters (inside CLFloat32.toHost r)
-      if !pa && !onDevice then
+      if fn && !onDev then
+        check (d == hostFnCounters (if pa then 1 else 0) 4 && dr == {}) s!"{tag}: host function counters {repr d} {repr dr}"
+        check (v.toBits == expected.toBits) s!"{tag}: host function result {v.toBits}, expected {expected.toBits}"
+      else if !pa && !fn then
         check (d == {} && dr == {}) s!"{tag}: host counters {repr d} {repr dr}"
         check (v.toBits == expected.toBits) s!"{tag}: host result {v.toBits}, expected {expected.toBits}"
       else
@@ -204,7 +216,10 @@ def chainCounts : IO Unit := do
 The tolerance table (ulp). The base is the OpenCL 3.0 full-profile single-precision bound of the
 built-in (`floor`/`ceil`/`round`, `fabs`, the comparisons and the constant `carg`: exact, 0, tested
 bit for bit); the tolerance is the base plus 2, which covers the error of the host `libm` result
-that it is compared with. `inv` is a division (base 2.5, taken as 3).
+that it is compared with. `inv` is a division (base 2.5, taken as 3). The elementary functions (`exp` … `cbrt`,
+`pow`, `atan2`) run on the host by default, with the bits of the host function for both operand states (a pending
+operand is read back first: one sync, no launch); the table applies to them with `NUMLEAN_OPENCL_SCALAR_FN=device`
+(the test group `ScalarFnDevice` runs this group again in that mode).
 
 | op | base | tol | op | base | tol | op | base | tol |
 |---|---|---|---|---|---|---|---|---|
@@ -243,32 +258,32 @@ def moreOps : IO Unit := do
   let ops ← mkOperands unaryValues
   unopTests ops "abs" 0 CLFloat32.abs Float32.abs
   unopTests ops "sqrt" 5 CLFloat32.sqrt Float32.sqrt
-  unopTests ops "exp" 5 CLFloat32.exp Float32.exp (onDevice := true)
-  unopTests ops "log" 5 CLFloat32.log Float32.log (onDevice := true)
-  unopTests ops "sin" 6 CLFloat32.sin Float32.sin (onDevice := true)
-  unopTests ops "cos" 6 CLFloat32.cos Float32.cos (onDevice := true)
-  unopTests ops "tan" 7 CLFloat32.tan Float32.tan (onDevice := true)
-  unopTests ops "sinh" 6 CLFloat32.sinh Float32.sinh (onDevice := true)
-  unopTests ops "cosh" 6 CLFloat32.cosh Float32.cosh (onDevice := true)
-  unopTests ops "tanh" 7 CLFloat32.tanh Float32.tanh (onDevice := true)
-  unopTests ops "asin" 6 CLFloat32.asin Float32.asin (onDevice := true)
-  unopTests ops "acos" 6 CLFloat32.acos Float32.acos (onDevice := true)
-  unopTests ops "atan" 7 CLFloat32.atan Float32.atan (onDevice := true)
-  unopTests ops "asinh" 6 CLFloat32.asinh Float32.asinh (onDevice := true)
-  unopTests ops "acosh" 6 CLFloat32.acosh Float32.acosh (onDevice := true)
-  unopTests ops "atanh" 7 CLFloat32.atanh Float32.atanh (onDevice := true)
-  unopTests ops "exp2" 5 CLFloat32.exp2 Float32.exp2 (onDevice := true)
-  unopTests ops "log2" 5 CLFloat32.log2 Float32.log2 (onDevice := true)
-  unopTests ops "log10" 5 CLFloat32.log10 Float32.log10 (onDevice := true)
-  unopTests ops "cbrt" 4 CLFloat32.cbrt Float32.cbrt (onDevice := true)
+  unopTests ops "exp" 5 CLFloat32.exp Float32.exp (fn := true)
+  unopTests ops "log" 5 CLFloat32.log Float32.log (fn := true)
+  unopTests ops "sin" 6 CLFloat32.sin Float32.sin (fn := true)
+  unopTests ops "cos" 6 CLFloat32.cos Float32.cos (fn := true)
+  unopTests ops "tan" 7 CLFloat32.tan Float32.tan (fn := true)
+  unopTests ops "sinh" 6 CLFloat32.sinh Float32.sinh (fn := true)
+  unopTests ops "cosh" 6 CLFloat32.cosh Float32.cosh (fn := true)
+  unopTests ops "tanh" 7 CLFloat32.tanh Float32.tanh (fn := true)
+  unopTests ops "asin" 6 CLFloat32.asin Float32.asin (fn := true)
+  unopTests ops "acos" 6 CLFloat32.acos Float32.acos (fn := true)
+  unopTests ops "atan" 7 CLFloat32.atan Float32.atan (fn := true)
+  unopTests ops "asinh" 6 CLFloat32.asinh Float32.asinh (fn := true)
+  unopTests ops "acosh" 6 CLFloat32.acosh Float32.acosh (fn := true)
+  unopTests ops "atanh" 7 CLFloat32.atanh Float32.atanh (fn := true)
+  unopTests ops "exp2" 5 CLFloat32.exp2 Float32.exp2 (fn := true)
+  unopTests ops "log2" 5 CLFloat32.log2 Float32.log2 (fn := true)
+  unopTests ops "log10" 5 CLFloat32.log10 Float32.log10 (fn := true)
+  unopTests ops "cbrt" 4 CLFloat32.cbrt Float32.cbrt (fn := true)
   unopTests ops "floor" 0 CLFloat32.floor NumLean.Float32.exactFloor
   unopTests ops "ceil" 0 CLFloat32.ceil NumLean.Float32.exactCeil
   unopTests ops "round" 0 CLFloat32.round NumLean.Float32.exactRound
   unopTests ops "inv" 5 CLFloat32.inv (fun x => x⁻¹)
   unopTests ops "carg" 0 CLFloat32.carg (fun x => RCOps.carg (R := Float32) x)
   let bops ← mkOperands binaryValues
-  binopTests bops "pow" 18 CLFloat32.pow Float32.pow (onDevice := true)
-  binopTests bops "atan2" 8 CLFloat32.atan2 Float32.atan2 (onDevice := true)
+  binopTests bops "pow" 18 CLFloat32.pow Float32.pow (fn := true)
+  binopTests bops "atan2" 8 CLFloat32.atan2 Float32.atan2 (fn := true)
   binopTests bops "max" 0 CLFloat32.max (fun x y => ROps.max x y)
   binopTests bops "min" 0 CLFloat32.min (fun x y => ROps.min x y)
   -- the host semantics the kernels must follow: NaN-propagating max and min, `carg`

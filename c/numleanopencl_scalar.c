@@ -20,6 +20,21 @@ uint8_t numleanopencl_scalar_is_host(b_lean_obj_arg x) {
     return lean_is_sarray(x);
 }
 
+// `NumLean.scalarFnOnDevice (u : Unit) : Bool` (`NumLeanOpenCL/Data/Scalar/Basic.lean`): where the elementary
+// functions of the device scalars run, the environment variable `NUMLEAN_OPENCL_SCALAR_FN` equal to `device`. Read
+// once per process (every thread that reads it first computes the same value).
+uint8_t numleanopencl_scalar_fn_on_device(b_lean_obj_arg unit) {
+    (void)unit;
+    static int mode = -1;
+    int m = __atomic_load_n(&mode, __ATOMIC_RELAXED);
+    if (m < 0) {
+        const char* s = getenv("NUMLEAN_OPENCL_SCALAR_FN");
+        m = (s != NULL && strcmp(s, "device") == 0) ? 1 : 0;
+        __atomic_store_n(&mode, m, __ATOMIC_RELAXED);
+    }
+    return (uint8_t)m;
+}
+
 void numleanopencl_scalar_read(b_lean_obj_arg x, size_t eb, void* out) {
     numleanopencl_view v;
     numleanopencl_view_of(lean_box(eb), x, &v);

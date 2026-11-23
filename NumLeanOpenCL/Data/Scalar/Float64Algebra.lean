@@ -16,8 +16,8 @@ does not see, it is `ext; simp` with the `toHost_*` lemmas.
 * `nsmul`, `zsmul`, `nnqsmul`, `qsmul` and the mixed `•` have the logical body
   `toDevice (op … (toHost x))` and run as `mul` with the host scalar passed by value: a
   pending `x` costs one launch and no upload, a host `x` no launch.
-* `npow`, `zpow` are the device's `pow` with the exponent as a float (`pow x (toDevice n)`): the power is the
-  device's elementary function (`devFn₂ .pow`), one launch also for a host `x`.
+* `npow`, `zpow` are `pow` with the exponent as a float (`pow x (toDevice n.toFloat)`), as NumLean's
+  `NatPow Float64`: the host's `pow` unless `NUMLEAN_OPENCL_SCALAR_FN=device` (`Data/Scalar/Basic.lean`).
 * `floorInt`, `cellIndex`, `isNaN`, `isFinite`, `isInf` are host data through `toHost`: they sync
   only for a pending scalar.
 -/
@@ -78,11 +78,10 @@ def qsmulImpl (q : ℚ) (x : CLFloat64) : CLFloat64 := mul (toDevice (Rat.cast q
 @[implemented_by qsmulImpl] def qsmul (q : ℚ) (x : CLFloat64) : CLFloat64 :=
   toDevice ((Rat.cast q : Float64) * toHost x)
 
-/-- `x ^ n`: the device's `pow` with the exponent `n.toFloat`, as NumLean's `NatPow Float64` with the host's `pow`:
-the power is the device's (`devFn₂ .pow`, `Data/Scalar/Float64.lean`). -/
+/-- `x ^ n`: `pow` with the exponent `n.toFloat`, as NumLean's `NatPow Float64`. -/
 def npow (n : Nat) (x : CLFloat64) : CLFloat64 := pow x (toDevice n.toFloat)
 
-/-- `x ^ n` for an integer `n`: the device's `pow`. -/
+/-- `x ^ n` for an integer `n`: `pow` with the exponent `n.toFloat`. -/
 def zpow (n : Int) (x : CLFloat64) : CLFloat64 := pow x (toDevice n.toFloat)
 
 /-- The real action of a host `Float64` on a device scalar: `toDevice (a * toHost x)`, run as `mul`
@@ -102,12 +101,12 @@ def hsmulImpl (a : Float64) (x : CLFloat64) : CLFloat64 := mul (toDevice a) x
 @[simp] theorem toHost_qsmul (q : ℚ) (x : CLFloat64) :
     (qsmul q x).toHost = (Rat.cast q : Float64) * x.toHost := by
   simp [qsmul]
-@[simp] theorem toHost_npow (n : Nat) (x : CLFloat64) :
-    (npow n x).toHost = devFn₂ .pow x.toHost n.toFloat := by
-  simp [npow]
-@[simp] theorem toHost_zpow (n : Int) (x : CLFloat64) :
-    (zpow n x).toHost = devFn₂ .pow x.toHost n.toFloat := by
-  simp [zpow]
+@[simp] theorem toHost_npow (n : Nat) (x : CLFloat64) : (npow n x).toHost = x.toHost ^ n := by
+  simp only [npow, toHost_pow, toHost_toDevice]
+  rfl
+@[simp] theorem toHost_zpow (n : Int) (x : CLFloat64) : (zpow n x).toHost = x.toHost ^ n := by
+  simp only [zpow, toHost_pow, toHost_toDevice]
+  rfl
 @[simp] theorem toHost_hsmul (a : Float64) (x : CLFloat64) :
     (hsmul a x).toHost = a * x.toHost := by
   simp [hsmul]

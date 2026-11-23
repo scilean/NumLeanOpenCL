@@ -458,6 +458,7 @@ lean_obj_res numleanopencl_scalar_host(const void* bytes, size_t eb);
 
 // Whether the (borrowed) scalar is in the host state (`lean_is_sarray`).
 uint8_t numleanopencl_scalar_is_host(b_lean_obj_arg x);
+uint8_t numleanopencl_scalar_fn_on_device(b_lean_obj_arg unit);
 
 // Copies the `eb` bytes of the (borrowed) scalar to `out`. Host: a copy, nothing counted.
 // Pending: a blocking `clEnqueueReadBuffer`, counted as 1 host sync, `eb` bytes down and 1 scalar

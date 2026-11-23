@@ -8,20 +8,18 @@ public import NumLeanOpenCL.Data.Scalar.Complex64
 NumLean's `Complex64.abs`, `arg`, `log`, `exp`, `sqrt`, `sin`, `cos`, `tan`, `sinh`, `cosh`, `tanh`
 and `pow` (`NumLean/Data/Scalars/Complex64/Algebra.lean`) on device scalars, with the pattern of
 `Scalar/Complex64.lean`: each is a `def` whose logical body is the host function on `toHost`,
-`@[implemented_by]` an `unsafe` implementation that runs the body when every operand is a host
-scalar and otherwise calls a kernel of the complex program of `opencl/scalar.cl` (one launch, a
-pending result, no sync; evaluated on the device, owner 2026-10-22). `abs` and `arg` go through the
-complex-to-real kernel `scalar_c2r`, the unary functions through `scalar_unop`, `pow` through
-`scalar_binop`.
+`@[implemented_by]` an `unsafe` implementation which, when it computes on the device, calls a kernel of the complex
+program of `opencl/scalar.cl` (one launch, a pending result, no sync): `abs` and `arg` through the complex-to-real
+kernel `scalar_c2r`, the unary functions through `scalar_unop`, `pow` through `scalar_binop`.
 
 The kernels are a branch-by-branch port of NumLean's definitions (the `isInf`/`isNaN` cases and the
 scaled hypot of `abs`, the branches of `tan`/`tanh`, the zero tests of `pow`, the left-to-right association of the
-Lean terms) with the OpenCL built-ins in place of the host functions. **The functions that use the device's
-elementary functions are the device's**: `log`, `exp`, `sin`, `cos`, `tan`, `sinh`, `cosh`, `tanh`, `pow` and
-`arg` have the logical bodies `devFn`, `devPow`, `devArg` (opaque constants with no law, run on the device for host
-operands too), not NumLean's host functions, whose last bits are the host C library's (see `CLFn`,
-`Data/Scalar/Basic.lean`). `abs` and `sqrt` use only correctly rounded operations, and are NumLean's. The op codes
-`Op.*` must equal the `SCALAR_OP_*` of the complex program.
+Lean terms) with the OpenCL built-ins in place of the host functions. `abs` and `sqrt` use only correctly rounded
+operations and have the dispatch of `+`. **The functions that use elementary functions** (`log`, `exp`, `sin`,
+`cos`, `tan`, `sinh`, `cosh`, `tanh`, `pow`, `arg`) run by `fnImpl`: on the host with NumLean's `Complex64` functions,
+their logical bodies, unless `NUMLEAN_OPENCL_SCALAR_FN=device`, in which case they run on the device with the
+device's built-ins (`scalarFnOnDevice`, `Data/Scalar/Basic.lean`: there the last bits may differ from the logical
+bodies). The op codes `Op.*` must equal the `SCALAR_OP_*` of the complex program.
 -/
 
 public section
@@ -63,37 +61,28 @@ end Op
     CLFloat64 :=
   if isHost z then CLFloat64.toDevice (f (toHost z)) else devToReal op z
 
-/-- Run-time body of `devFn`: the device computes `f z` (one launch and one sync). -/
-unsafe def devFnImpl (f : CLCFn) (z : Complex64) : Complex64 := toHost (devUnop f.op (toDevice z))
-
-/-- **The device's complex elementary function `f`** (`CLCFn`): logically an opaque constant with no law (the
-device's formula with the device's built-ins), at run time the device (`devFnImpl`), for host operands too. -/
-@[implemented_by devFnImpl] opaque devFn (f : CLCFn) (z : Complex64) : Complex64
-
-/-- Run-time body of `devPow`: the device computes `z ^ w` (one launch and one sync). -/
-unsafe def devPowImpl (z w : Complex64) : Complex64 := toHost (devBinop Op.pow (toDevice z) (toDevice w))
-
-/-- **The device's complex power**: as `devFn`. -/
-@[implemented_by devPowImpl] opaque devPow (z w : Complex64) : Complex64
-
-/-- Run-time body of `devArg`: the device computes the argument (one launch and one sync). -/
-unsafe def devArgImpl (z : Complex64) : Float64 := CLFloat64.toHost (devToReal Op.arg (toDevice z))
-
-/-- **The device's argument of a complex number** (its `atan2`): as `devFn`. -/
-@[implemented_by devArgImpl] opaque devArg (z : Complex64) : Float64
-
-/-- Run-time body of `devApply`: one launch of the scalar kernel, for a host operand too (a pending result). -/
-unsafe def devApplyImpl (f : CLCFn) (z : CLComplex64) : CLComplex64 := devUnop f.op z
-
-/-- **The device's complex elementary function `f` on a device scalar**: logically `devFn f` of the value, at run
-time one launch on the device (`devApplyImpl`: a pending result, no sync), whether the operand is host or pending. -/
-@[implemented_by devApplyImpl] def devApply (f : CLCFn) (z : CLComplex64) : CLComplex64 :=
-  toDevice (devFn f z.toHost)
+/-- Run-time body of a complex elementary function (op code `op`), whose logical body is NumLean's host function
+`f` of the value: by default `f` on the host (a pending operand is read back first, one blocking read); with
+`NUMLEAN_OPENCL_SCALAR_FN=device` (`scalarFnOnDevice`) one launch of the scalar kernel, for a host operand too (a
+pending result), whose bits may differ from the logical body in the last bit (trusted, known to be wrong in this
+mode). -/
+@[inline] unsafe def fnImpl (op : UInt32) (f : Complex64 → Complex64) (z : CLComplex64) : CLComplex64 :=
+  if scalarFnOnDevice () then devUnop op z else toDevice (f (toHost z))
 
 unsafe def absImpl (z : CLComplex64) : CLFloat64 := toRealImpl Op.abs Complex64.abs z
-unsafe def argImpl (z : CLComplex64) : CLFloat64 := devToReal Op.arg z
+unsafe def argImpl (z : CLComplex64) : CLFloat64 :=
+  if scalarFnOnDevice () then devToReal Op.arg z else CLFloat64.toDevice (Complex64.arg (toHost z))
+unsafe def logImpl (z : CLComplex64) : CLComplex64 := fnImpl Op.log Complex64.log z
+unsafe def expImpl (z : CLComplex64) : CLComplex64 := fnImpl Op.exp Complex64.exp z
 unsafe def sqrtImpl (z : CLComplex64) : CLComplex64 := unopImpl Op.sqrt Complex64.sqrt z
-unsafe def powImpl (z w : CLComplex64) : CLComplex64 := devBinop Op.pow z w
+unsafe def sinImpl (z : CLComplex64) : CLComplex64 := fnImpl Op.sin Complex64.sin z
+unsafe def cosImpl (z : CLComplex64) : CLComplex64 := fnImpl Op.cos Complex64.cos z
+unsafe def tanImpl (z : CLComplex64) : CLComplex64 := fnImpl Op.tan Complex64.tan z
+unsafe def sinhImpl (z : CLComplex64) : CLComplex64 := fnImpl Op.sinh Complex64.sinh z
+unsafe def coshImpl (z : CLComplex64) : CLComplex64 := fnImpl Op.cosh Complex64.cosh z
+unsafe def tanhImpl (z : CLComplex64) : CLComplex64 := fnImpl Op.tanh Complex64.tanh z
+unsafe def powImpl (z w : CLComplex64) : CLComplex64 :=
+  if scalarFnOnDevice () then devBinop Op.pow z w else toDevice (Complex64.pow (toHost z) (toHost w))
 
 /-- The modulus (NumLean's scaled hypot), a real scalar. -/
 @[implemented_by absImpl] def abs (z : CLComplex64) : CLFloat64 :=
@@ -101,75 +90,83 @@ unsafe def powImpl (z w : CLComplex64) : CLComplex64 := devBinop Op.pow z w
 
 /-- The principal argument `atan2 im re`, a real scalar. -/
 @[implemented_by argImpl] def arg (z : CLComplex64) : CLFloat64 :=
-  CLFloat64.toDevice (devArg z.toHost)
+  CLFloat64.toDevice (Complex64.arg z.toHost)
 
 /-- The principal logarithm. -/
-def log (z : CLComplex64) : CLComplex64 := devApply .log z
+@[implemented_by logImpl] def log (z : CLComplex64) : CLComplex64 :=
+  toDevice (Complex64.log z.toHost)
 
 /-- The exponential. -/
-def exp (z : CLComplex64) : CLComplex64 := devApply .exp z
+@[implemented_by expImpl] def exp (z : CLComplex64) : CLComplex64 :=
+  toDevice (Complex64.exp z.toHost)
 
 /-- The principal square root (Kahan). -/
 @[implemented_by sqrtImpl] def sqrt (z : CLComplex64) : CLComplex64 :=
   toDevice (Complex64.sqrt z.toHost)
 
 /-- The sine. -/
-def sin (z : CLComplex64) : CLComplex64 := devApply .sin z
+@[implemented_by sinImpl] def sin (z : CLComplex64) : CLComplex64 :=
+  toDevice (Complex64.sin z.toHost)
 
 /-- The cosine. -/
-def cos (z : CLComplex64) : CLComplex64 := devApply .cos z
+@[implemented_by cosImpl] def cos (z : CLComplex64) : CLComplex64 :=
+  toDevice (Complex64.cos z.toHost)
 
 /-- The tangent. -/
-def tan (z : CLComplex64) : CLComplex64 := devApply .tan z
+@[implemented_by tanImpl] def tan (z : CLComplex64) : CLComplex64 :=
+  toDevice (Complex64.tan z.toHost)
 
 /-- The hyperbolic sine. -/
-def sinh (z : CLComplex64) : CLComplex64 := devApply .sinh z
+@[implemented_by sinhImpl] def sinh (z : CLComplex64) : CLComplex64 :=
+  toDevice (Complex64.sinh z.toHost)
 
 /-- The hyperbolic cosine. -/
-def cosh (z : CLComplex64) : CLComplex64 := devApply .cosh z
+@[implemented_by coshImpl] def cosh (z : CLComplex64) : CLComplex64 :=
+  toDevice (Complex64.cosh z.toHost)
 
 /-- The hyperbolic tangent. -/
-def tanh (z : CLComplex64) : CLComplex64 := devApply .tanh z
+@[implemented_by tanhImpl] def tanh (z : CLComplex64) : CLComplex64 :=
+  toDevice (Complex64.tanh z.toHost)
 
 /-- `z ^ w = exp (w * log z)`, with `0 ^ w = if w = 0 then 1 else 0`. -/
 @[implemented_by powImpl] def pow (z w : CLComplex64) : CLComplex64 :=
-  toDevice (devPow z.toHost w.toHost)
+  toDevice (Complex64.pow z.toHost w.toHost)
 
 @[simp] theorem toHost_abs (z : CLComplex64) : (abs z).toHost = Complex64.abs z.toHost := by
   simp [abs]
 
-@[simp] theorem toHost_arg (z : CLComplex64) : (arg z).toHost = devArg z.toHost := by
+@[simp] theorem toHost_arg (z : CLComplex64) : (arg z).toHost = Complex64.arg z.toHost := by
   simp [arg]
 
-@[simp] theorem toHost_log (z : CLComplex64) : (log z).toHost = devFn .log z.toHost := by
-  simp [log, devApply]
+@[simp] theorem toHost_log (z : CLComplex64) : (log z).toHost = Complex64.log z.toHost := by
+  simp [log]
 
-@[simp] theorem toHost_exp (z : CLComplex64) : (exp z).toHost = devFn .exp z.toHost := by
-  simp [exp, devApply]
+@[simp] theorem toHost_exp (z : CLComplex64) : (exp z).toHost = Complex64.exp z.toHost := by
+  simp [exp]
 
 @[simp] theorem toHost_sqrt (z : CLComplex64) : (sqrt z).toHost = Complex64.sqrt z.toHost := by
   simp [sqrt]
 
-@[simp] theorem toHost_sin (z : CLComplex64) : (sin z).toHost = devFn .sin z.toHost := by
-  simp [sin, devApply]
+@[simp] theorem toHost_sin (z : CLComplex64) : (sin z).toHost = Complex64.sin z.toHost := by
+  simp [sin]
 
-@[simp] theorem toHost_cos (z : CLComplex64) : (cos z).toHost = devFn .cos z.toHost := by
-  simp [cos, devApply]
+@[simp] theorem toHost_cos (z : CLComplex64) : (cos z).toHost = Complex64.cos z.toHost := by
+  simp [cos]
 
-@[simp] theorem toHost_tan (z : CLComplex64) : (tan z).toHost = devFn .tan z.toHost := by
-  simp [tan, devApply]
+@[simp] theorem toHost_tan (z : CLComplex64) : (tan z).toHost = Complex64.tan z.toHost := by
+  simp [tan]
 
-@[simp] theorem toHost_sinh (z : CLComplex64) : (sinh z).toHost = devFn .sinh z.toHost := by
-  simp [sinh, devApply]
+@[simp] theorem toHost_sinh (z : CLComplex64) : (sinh z).toHost = Complex64.sinh z.toHost := by
+  simp [sinh]
 
-@[simp] theorem toHost_cosh (z : CLComplex64) : (cosh z).toHost = devFn .cosh z.toHost := by
-  simp [cosh, devApply]
+@[simp] theorem toHost_cosh (z : CLComplex64) : (cosh z).toHost = Complex64.cosh z.toHost := by
+  simp [cosh]
 
-@[simp] theorem toHost_tanh (z : CLComplex64) : (tanh z).toHost = devFn .tanh z.toHost := by
-  simp [tanh, devApply]
+@[simp] theorem toHost_tanh (z : CLComplex64) : (tanh z).toHost = Complex64.tanh z.toHost := by
+  simp [tanh]
 
 @[simp] theorem toHost_pow (z w : CLComplex64) :
-    (pow z w).toHost = devPow z.toHost w.toHost := by
+    (pow z w).toHost = Complex64.pow z.toHost w.toHost := by
   simp [pow]
 
 end CLComplex64

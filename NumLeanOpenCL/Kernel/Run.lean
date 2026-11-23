@@ -66,13 +66,17 @@ arguments bound as `DevPlan.launch` binds them and the integers that `Kernel.dev
   those of the storage, and a device handle has the type `DevInts c` of the integers `c` it holds, so no input
   says it has other elements or another length than what the device reads; a storage that no compiled code reads
   (`HostInts.elems`) runs the semantics (`Ins.devStoresOK`);
-* the device's elementary functions (`exp`, `log`, …: OpenCL built-ins) being one function: in a generated kernel
-  and in the scalar kernel they are the same built-in, the logical model of the device scalars (`devFn`,
-  `Data/Scalar/Float32.lean`), not the host's. **The device compiler does not evaluate them when it builds a
-  kernel**: NVIDIA's compiler folded `exp(0.7f)` (and other calls on literals) with other bits than the device
-  computes at run time (NumLeanNativeFalse `device/device-fn/literals`), so the printer passes an argument that
-  reads no memory through `k_opq` (a `volatile` local, `C.Helper.opaque`); trusted: that no device compiler folds
-  through a `volatile` (tested: `Tests/OpenCLTests/Forged.lean`, 48 calls on literals at both precisions);
+* the device's elementary functions (`exp`, `log`, …: OpenCL built-ins) being the host's: **known to be false**.
+  The semantics evaluates them with `ROps (CL K)`, the scalar functions, whose logical bodies are the host's C
+  library (`Data/Scalar/Float32.lean`), while a generated kernel calls the device's built-ins, which differ in the
+  last bit on some arguments. A `native_decide` over a device kernel with an elementary function can prove `False`;
+  accepted and documented (`NumLean.scalarFnOnDevice`, `Data/Scalar/Basic.lean`; `README.md`, Limitations). **The
+  device compiler does not evaluate them when it builds a kernel**: NVIDIA's compiler folded `exp(0.7f)` (and other
+  calls on literals) with other bits than the device computes at run time (NumLeanNativeFalse
+  `device/device-fn/literals`), so the printer passes an argument that reads no memory through `k_opq` (a `volatile`
+  local, `C.Helper.opaque`); trusted: that no device compiler folds through a `volatile` (tested with
+  `NUMLEAN_OPENCL_SCALAR_FN=device`, where the semantics is the device's built-in: `Tests/OpenCLTests/Forged.lean`,
+  48 calls on literals at both precisions);
 * the binding of the arguments and the device grid (`DevPlan.launch`), the runtime (`CLBuffer.launchArgs`,
   `c/numleanopencl_launch.c`) and the memo of the plan and of the text by kernel object (`memoFor`);
 * the packed text (`packText`, `Kernel/Plan.lean`): a rewrite of the header of the text that NumLean prints, in
@@ -87,9 +91,8 @@ arguments bound as `DevPlan.launch` binds them and the integers that `Kernel.dev
   launch) the runtime has, reading the parameters and the inputs as the compiled code represents them (checked at
   every node; anything else is a miss, which runs the driver in Lean);
 * the OpenCL compiler and device: `+ - * /`, `sqrt` and `fma` correctly rounded and nothing contracted
-  (`FP_CONTRACT OFF`, no relaxed-math option), as for the device scalars `CL K` themselves; the device's `exp`,
-  `log`, `sin`, `cos`, `pow` are not the host's, the limitation of the device scalars of this library
-  (`ai/notes/opencl_backend_plan.md`, Phase 2 (f));
+  (`FP_CONTRACT OFF`, no relaxed-math option), as for the device scalars `CL K` themselves (the elementary
+  functions: above);
 * the caller's proofs (`Kernel.IndependentAll`, `Kernel.InPlaceAll`): without them the result of a device launch would
   depend on the order of the work items.
 

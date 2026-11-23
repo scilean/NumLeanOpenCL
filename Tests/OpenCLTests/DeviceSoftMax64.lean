@@ -86,7 +86,8 @@ def softTests : IO Unit := do
       let x : (CL Float64)^[m + 1] ← inside Tensor.ofHost xH
       -- logSumExp
       let (l, d) ← OpenCL.withCounters (inside (fun t : (CL Float64)^[m + 1] => Tensor.logSumExp t) x)
-      check (d.hostSyncs == 0) s!"logSumExp n={n}: counters {repr d}"
+      -- the scalar `log` of the pending sum runs on the host (one read back) unless `NUMLEAN_OPENCL_SCALAR_FN=device`
+      check (d.hostSyncs == (if (← OpenCLTests.Scalar.fnOnDevice) then 0 else 1)) s!"logSumExp n={n}: counters {repr d}"
       let lg ← inside CLFloat64.toHost l
       let lw := Tensor.logSumExp xH
       check (relClose lg lw) s!"logSumExp n={n}: device {lg}, host {lw}"
