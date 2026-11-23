@@ -18,13 +18,14 @@ Every operation is a `def` whose logical body is the host operation on `toHost`,
 The dispatch is run-time only and invisible to the logic: the laws are about `toHost`. The op codes
 `Op.*` must equal the `SCALAR_OP_*` constants of `opencl/scalar.cl`.
 
-**The elementary functions are the device's** (`exp`, `log`, the trigonometric and hyperbolic functions and their
-inverses, `exp2`, `log2`, `log10`, `cbrt`, `pow`, `atan2`): their last bit is not fixed by any standard, and a
-device's differs from the host's C library (NumLeanNativeFalse `CLFloat32/exp`, …). Their logical body is the
-device's own function, the opaque constant `devFn f` (`devFn₂ f`), not the host's, and they run on the device for
-host operands too (`devUnop`: one launch, a pending result), so that the constant is one function. Nothing is
-claimed of `devFn` beyond that it is a function; NumLean's error bounds of the elementary functions are a
-hypothesis (`ElementaryFnAccuracy`), for the device scalars as for the host's.
+**The elementary functions** (`exp`, `log`, the trigonometric and hyperbolic functions and their inverses,
+`exp2`, `log2`, `log10`, `cbrt`, `pow`, `atan2`) have the host's function as their logical body,
+`toDevice (Float.exp (toHost a))`, and run on the **host** by default (`fnImpl`): a pending operand is read back first
+(one sync) and the result is a host scalar with the bits of `Float.exp`. With `NUMLEAN_OPENCL_SCALAR_FN=device` they
+run on the device instead (one launch, a pending result, no sync), with the bits of the device's built-in, which may
+differ from the logical body in the last bit (`scalarFnOnDevice`, `Data/Scalar/Basic.lean`). Either way the result
+does not depend on where the operand lives. A device kernel that calls them (`Tensor.map`, …) always runs the
+device's built-ins, whose bits may differ from these: a documented inconsistency (`scalarFnOnDevice`).
 -/
 
 public section
@@ -160,35 +161,20 @@ unsafe opaque devBinop (op : UInt32) (a b : CLFloat64) : CLFloat64
 @[inline] unsafe def unopImpl (op : UInt32) (f : Float64 → Float64) (a : CLFloat64) : CLFloat64 :=
   if isHost a then toDevice (f (toHost a)) else devUnop op a
 
-/-- Run-time body of `devFn`: the device computes `f x` (one launch and one sync). -/
-unsafe def devFnImpl (f : CLFn) (x : Float) : Float := toHost (devUnop f.op (toDevice x))
+/-- Run-time body of an elementary function (`exp`, `log`, …, the op code `op`), whose logical body is the host's
+function `f` of the value, `toDevice (f (toHost a))`:
 
-/-- **The device's elementary function `f`** (`CLFn`), as a function of floats: logically an opaque constant with
-no law (a device's last bit is its own), at run time the device's built-in (`devFnImpl`). Every evaluation of it,
-of a host operand too, runs on the device: the constant is one function. -/
-@[implemented_by devFnImpl] opaque devFn (f : CLFn) (x : Float) : Float
+* by default, that body: `f` (the host's C library) on the host value, a host scalar; a pending operand is read
+  back first (one blocking read). No launch.
+* with `NUMLEAN_OPENCL_SCALAR_FN=device` (`scalarFnOnDevice`): one launch of the scalar kernel, for a host operand
+  too (a pending result, no sync), with the device's built-in. Trusted in this mode, and known to differ from the
+  logical body in the last bit on some operands (`scalarFnOnDevice`). -/
+@[inline] unsafe def fnImpl (op : UInt32) (f : Float64 → Float64) (a : CLFloat64) : CLFloat64 :=
+  if scalarFnOnDevice () then devUnop op a else toDevice (f (toHost a))
 
-/-- Run-time body of `devFn₂`: the device computes `f x y` (one launch and one sync). -/
-unsafe def devFn₂Impl (f : CLFn₂) (x y : Float) : Float := toHost (devBinop f.op (toDevice x) (toDevice y))
-
-/-- **The device's binary elementary function `f`** (`pow`, `atan2`): as `devFn`. -/
-@[implemented_by devFn₂Impl] opaque devFn₂ (f : CLFn₂) (x y : Float) : Float
-
-/-- Run-time body of `devApply`: one launch of the scalar kernel, for a host operand too (a pending result). -/
-unsafe def devApplyImpl (f : CLFn) (a : CLFloat64) : CLFloat64 := devUnop f.op a
-
-/-- **The device's elementary function `f` on a device scalar** (`exp`, `log`, …): logically `devFn f` of the
-value, at run time one launch on the device (`devApplyImpl`: a pending result, no sync), whether the operand is
-host or pending. -/
-@[implemented_by devApplyImpl] def devApply (f : CLFn) (a : CLFloat64) : CLFloat64 :=
-  toDevice (devFn f (toHost a))
-
-/-- Run-time body of `devApply₂`: one launch of the scalar kernel (a pending result). -/
-unsafe def devApply₂Impl (f : CLFn₂) (a b : CLFloat64) : CLFloat64 := devBinop f.op a b
-
-/-- **The device's binary elementary function `f` on device scalars** (`pow`, `atan2`): as `devApply`. -/
-@[implemented_by devApply₂Impl] def devApply₂ (f : CLFn₂) (a b : CLFloat64) : CLFloat64 :=
-  toDevice (devFn₂ f (toHost a) (toHost b))
+/-- Run-time body of a binary elementary function (`pow`, `atan2`): as `fnImpl`. -/
+@[inline] unsafe def fn₂Impl (op : UInt32) (f : Float64 → Float64 → Float64) (a b : CLFloat64) : CLFloat64 :=
+  if scalarFnOnDevice () then devBinop op a b else toDevice (f (toHost a) (toHost b))
 
 unsafe def addImpl (a b : CLFloat64) : CLFloat64 := binopImpl Op.add (· + ·) a b
 unsafe def subImpl (a b : CLFloat64) : CLFloat64 := binopImpl Op.sub (· - ·) a b
@@ -239,10 +225,11 @@ instance : Neg CLFloat64 := ⟨neg⟩
 
 /-! ### The remaining real operations
 
-The same dispatch for the functions of `ROps Float64`/`RCOps Float64 Float64`: the logical body is
-the host function those instances use; on a pending operand the device evaluates the OpenCL
-built-in of the same name (no sync). Device accuracy is the OpenCL one (plan note, "Settled in
-Phase 2", (f), (k)). -/
+The functions of `ROps Float64`/`RCOps Float64 Float64`, whose logical body is the host function those instances
+use. The exact ones (`abs`, `sqrt`, `floor`, `ceil`, `round`, `inv`, `carg`, `max`, `min`: correctly rounded or
+exact on the host and on the device) have the dispatch of `+`: on a pending operand the device evaluates the OpenCL
+built-in of the same name (no sync). The elementary functions run by `fnImpl` (on the host unless
+`NUMLEAN_OPENCL_SCALAR_FN=device`). -/
 
 unsafe def absImpl (a : CLFloat64) : CLFloat64 := unopImpl Op.abs Float.abs a
 
@@ -262,113 +249,167 @@ unsafe def sqrtImpl (a : CLFloat64) : CLFloat64 := unopImpl Op.sqrt Float.sqrt a
 @[simp] theorem toHost_sqrt (a : CLFloat64) : (sqrt a).toHost = Float.sqrt a.toHost := by
   simp [sqrt]
 
-/-- `exp a`. -/
-def exp (a : CLFloat64) : CLFloat64 := devApply .exp a
+unsafe def expImpl (a : CLFloat64) : CLFloat64 := fnImpl Op.exp Float.exp a
 
-@[simp] theorem toHost_exp (a : CLFloat64) : (exp a).toHost = devFn .exp a.toHost := by
-  simp [exp, devApply]
+/-- `exp a`. -/
+@[implemented_by expImpl] def exp (a : CLFloat64) : CLFloat64 :=
+  toDevice (Float.exp (toHost a))
+
+@[simp] theorem toHost_exp (a : CLFloat64) : (exp a).toHost = Float.exp a.toHost := by
+  simp [exp]
+
+unsafe def logImpl (a : CLFloat64) : CLFloat64 := fnImpl Op.log Float.log a
 
 /-- `log a`. -/
-def log (a : CLFloat64) : CLFloat64 := devApply .log a
+@[implemented_by logImpl] def log (a : CLFloat64) : CLFloat64 :=
+  toDevice (Float.log (toHost a))
 
-@[simp] theorem toHost_log (a : CLFloat64) : (log a).toHost = devFn .log a.toHost := by
-  simp [log, devApply]
+@[simp] theorem toHost_log (a : CLFloat64) : (log a).toHost = Float.log a.toHost := by
+  simp [log]
+
+unsafe def sinImpl (a : CLFloat64) : CLFloat64 := fnImpl Op.sin Float.sin a
 
 /-- `sin a`. -/
-def sin (a : CLFloat64) : CLFloat64 := devApply .sin a
+@[implemented_by sinImpl] def sin (a : CLFloat64) : CLFloat64 :=
+  toDevice (Float.sin (toHost a))
 
-@[simp] theorem toHost_sin (a : CLFloat64) : (sin a).toHost = devFn .sin a.toHost := by
-  simp [sin, devApply]
+@[simp] theorem toHost_sin (a : CLFloat64) : (sin a).toHost = Float.sin a.toHost := by
+  simp [sin]
+
+unsafe def cosImpl (a : CLFloat64) : CLFloat64 := fnImpl Op.cos Float.cos a
 
 /-- `cos a`. -/
-def cos (a : CLFloat64) : CLFloat64 := devApply .cos a
+@[implemented_by cosImpl] def cos (a : CLFloat64) : CLFloat64 :=
+  toDevice (Float.cos (toHost a))
 
-@[simp] theorem toHost_cos (a : CLFloat64) : (cos a).toHost = devFn .cos a.toHost := by
-  simp [cos, devApply]
+@[simp] theorem toHost_cos (a : CLFloat64) : (cos a).toHost = Float.cos a.toHost := by
+  simp [cos]
+
+unsafe def tanImpl (a : CLFloat64) : CLFloat64 := fnImpl Op.tan Float.tan a
 
 /-- `tan a`. -/
-def tan (a : CLFloat64) : CLFloat64 := devApply .tan a
+@[implemented_by tanImpl] def tan (a : CLFloat64) : CLFloat64 :=
+  toDevice (Float.tan (toHost a))
 
-@[simp] theorem toHost_tan (a : CLFloat64) : (tan a).toHost = devFn .tan a.toHost := by
-  simp [tan, devApply]
+@[simp] theorem toHost_tan (a : CLFloat64) : (tan a).toHost = Float.tan a.toHost := by
+  simp [tan]
+
+unsafe def sinhImpl (a : CLFloat64) : CLFloat64 := fnImpl Op.sinh Float.sinh a
 
 /-- `sinh a`. -/
-def sinh (a : CLFloat64) : CLFloat64 := devApply .sinh a
+@[implemented_by sinhImpl] def sinh (a : CLFloat64) : CLFloat64 :=
+  toDevice (Float.sinh (toHost a))
 
-@[simp] theorem toHost_sinh (a : CLFloat64) : (sinh a).toHost = devFn .sinh a.toHost := by
-  simp [sinh, devApply]
+@[simp] theorem toHost_sinh (a : CLFloat64) : (sinh a).toHost = Float.sinh a.toHost := by
+  simp [sinh]
+
+unsafe def coshImpl (a : CLFloat64) : CLFloat64 := fnImpl Op.cosh Float.cosh a
 
 /-- `cosh a`. -/
-def cosh (a : CLFloat64) : CLFloat64 := devApply .cosh a
+@[implemented_by coshImpl] def cosh (a : CLFloat64) : CLFloat64 :=
+  toDevice (Float.cosh (toHost a))
 
-@[simp] theorem toHost_cosh (a : CLFloat64) : (cosh a).toHost = devFn .cosh a.toHost := by
-  simp [cosh, devApply]
+@[simp] theorem toHost_cosh (a : CLFloat64) : (cosh a).toHost = Float.cosh a.toHost := by
+  simp [cosh]
+
+unsafe def tanhImpl (a : CLFloat64) : CLFloat64 := fnImpl Op.tanh Float.tanh a
 
 /-- `tanh a`. -/
-def tanh (a : CLFloat64) : CLFloat64 := devApply .tanh a
+@[implemented_by tanhImpl] def tanh (a : CLFloat64) : CLFloat64 :=
+  toDevice (Float.tanh (toHost a))
 
-@[simp] theorem toHost_tanh (a : CLFloat64) : (tanh a).toHost = devFn .tanh a.toHost := by
-  simp [tanh, devApply]
+@[simp] theorem toHost_tanh (a : CLFloat64) : (tanh a).toHost = Float.tanh a.toHost := by
+  simp [tanh]
+
+unsafe def asinImpl (a : CLFloat64) : CLFloat64 := fnImpl Op.asin Float.asin a
 
 /-- `asin a`. -/
-def asin (a : CLFloat64) : CLFloat64 := devApply .asin a
+@[implemented_by asinImpl] def asin (a : CLFloat64) : CLFloat64 :=
+  toDevice (Float.asin (toHost a))
 
-@[simp] theorem toHost_asin (a : CLFloat64) : (asin a).toHost = devFn .asin a.toHost := by
-  simp [asin, devApply]
+@[simp] theorem toHost_asin (a : CLFloat64) : (asin a).toHost = Float.asin a.toHost := by
+  simp [asin]
+
+unsafe def acosImpl (a : CLFloat64) : CLFloat64 := fnImpl Op.acos Float.acos a
 
 /-- `acos a`. -/
-def acos (a : CLFloat64) : CLFloat64 := devApply .acos a
+@[implemented_by acosImpl] def acos (a : CLFloat64) : CLFloat64 :=
+  toDevice (Float.acos (toHost a))
 
-@[simp] theorem toHost_acos (a : CLFloat64) : (acos a).toHost = devFn .acos a.toHost := by
-  simp [acos, devApply]
+@[simp] theorem toHost_acos (a : CLFloat64) : (acos a).toHost = Float.acos a.toHost := by
+  simp [acos]
+
+unsafe def atanImpl (a : CLFloat64) : CLFloat64 := fnImpl Op.atan Float.atan a
 
 /-- `atan a`. -/
-def atan (a : CLFloat64) : CLFloat64 := devApply .atan a
+@[implemented_by atanImpl] def atan (a : CLFloat64) : CLFloat64 :=
+  toDevice (Float.atan (toHost a))
 
-@[simp] theorem toHost_atan (a : CLFloat64) : (atan a).toHost = devFn .atan a.toHost := by
-  simp [atan, devApply]
+@[simp] theorem toHost_atan (a : CLFloat64) : (atan a).toHost = Float.atan a.toHost := by
+  simp [atan]
+
+unsafe def asinhImpl (a : CLFloat64) : CLFloat64 := fnImpl Op.asinh Float.asinh a
 
 /-- `asinh a`. -/
-def asinh (a : CLFloat64) : CLFloat64 := devApply .asinh a
+@[implemented_by asinhImpl] def asinh (a : CLFloat64) : CLFloat64 :=
+  toDevice (Float.asinh (toHost a))
 
-@[simp] theorem toHost_asinh (a : CLFloat64) : (asinh a).toHost = devFn .asinh a.toHost := by
-  simp [asinh, devApply]
+@[simp] theorem toHost_asinh (a : CLFloat64) : (asinh a).toHost = Float.asinh a.toHost := by
+  simp [asinh]
+
+unsafe def acoshImpl (a : CLFloat64) : CLFloat64 := fnImpl Op.acosh Float.acosh a
 
 /-- `acosh a`. -/
-def acosh (a : CLFloat64) : CLFloat64 := devApply .acosh a
+@[implemented_by acoshImpl] def acosh (a : CLFloat64) : CLFloat64 :=
+  toDevice (Float.acosh (toHost a))
 
-@[simp] theorem toHost_acosh (a : CLFloat64) : (acosh a).toHost = devFn .acosh a.toHost := by
-  simp [acosh, devApply]
+@[simp] theorem toHost_acosh (a : CLFloat64) : (acosh a).toHost = Float.acosh a.toHost := by
+  simp [acosh]
+
+unsafe def atanhImpl (a : CLFloat64) : CLFloat64 := fnImpl Op.atanh Float.atanh a
 
 /-- `atanh a`. -/
-def atanh (a : CLFloat64) : CLFloat64 := devApply .atanh a
+@[implemented_by atanhImpl] def atanh (a : CLFloat64) : CLFloat64 :=
+  toDevice (Float.atanh (toHost a))
 
-@[simp] theorem toHost_atanh (a : CLFloat64) : (atanh a).toHost = devFn .atanh a.toHost := by
-  simp [atanh, devApply]
+@[simp] theorem toHost_atanh (a : CLFloat64) : (atanh a).toHost = Float.atanh a.toHost := by
+  simp [atanh]
+
+unsafe def exp2Impl (a : CLFloat64) : CLFloat64 := fnImpl Op.exp2 Float.exp2 a
 
 /-- `2 ^ a`. -/
-def exp2 (a : CLFloat64) : CLFloat64 := devApply .exp2 a
+@[implemented_by exp2Impl] def exp2 (a : CLFloat64) : CLFloat64 :=
+  toDevice (Float.exp2 (toHost a))
 
-@[simp] theorem toHost_exp2 (a : CLFloat64) : (exp2 a).toHost = devFn .exp2 a.toHost := by
-  simp [exp2, devApply]
+@[simp] theorem toHost_exp2 (a : CLFloat64) : (exp2 a).toHost = Float.exp2 a.toHost := by
+  simp [exp2]
+
+unsafe def log2Impl (a : CLFloat64) : CLFloat64 := fnImpl Op.log2 Float.log2 a
 
 /-- `log₂ a`. -/
-def log2 (a : CLFloat64) : CLFloat64 := devApply .log2 a
+@[implemented_by log2Impl] def log2 (a : CLFloat64) : CLFloat64 :=
+  toDevice (Float.log2 (toHost a))
 
-@[simp] theorem toHost_log2 (a : CLFloat64) : (log2 a).toHost = devFn .log2 a.toHost := by
-  simp [log2, devApply]
+@[simp] theorem toHost_log2 (a : CLFloat64) : (log2 a).toHost = Float.log2 a.toHost := by
+  simp [log2]
+
+unsafe def log10Impl (a : CLFloat64) : CLFloat64 := fnImpl Op.log10 Float.log10 a
 
 /-- `log₁₀ a`. -/
-def log10 (a : CLFloat64) : CLFloat64 := devApply .log10 a
+@[implemented_by log10Impl] def log10 (a : CLFloat64) : CLFloat64 :=
+  toDevice (Float.log10 (toHost a))
 
-@[simp] theorem toHost_log10 (a : CLFloat64) : (log10 a).toHost = devFn .log10 a.toHost := by
-  simp [log10, devApply]
+@[simp] theorem toHost_log10 (a : CLFloat64) : (log10 a).toHost = Float.log10 a.toHost := by
+  simp [log10]
+
+unsafe def cbrtImpl (a : CLFloat64) : CLFloat64 := fnImpl Op.cbrt Float.cbrt a
 
 /-- `∛a`. -/
-def cbrt (a : CLFloat64) : CLFloat64 := devApply .cbrt a
+@[implemented_by cbrtImpl] def cbrt (a : CLFloat64) : CLFloat64 :=
+  toDevice (Float.cbrt (toHost a))
 
-@[simp] theorem toHost_cbrt (a : CLFloat64) : (cbrt a).toHost = devFn .cbrt a.toHost := by
-  simp [cbrt, devApply]
+@[simp] theorem toHost_cbrt (a : CLFloat64) : (cbrt a).toHost = Float.cbrt a.toHost := by
+  simp [cbrt]
 
 unsafe def floorImpl (a : CLFloat64) : CLFloat64 := unopImpl Op.floor NumLean.Float64.exactFloor a
 
@@ -415,17 +456,23 @@ unsafe def cargImpl (a : CLFloat64) : CLFloat64 := unopImpl Op.carg (fun x : Flo
 @[simp] theorem toHost_carg (a : CLFloat64) : (carg a).toHost = RCOps.carg (R := Float64) a.toHost := by
   simp [carg]
 
-/-- `a ^ b`. -/
-def pow (a b : CLFloat64) : CLFloat64 := devApply₂ .pow a b
+unsafe def powImpl (a b : CLFloat64) : CLFloat64 := fn₂Impl Op.pow Float.pow a b
 
-@[simp] theorem toHost_pow (a b : CLFloat64) : (pow a b).toHost = devFn₂ .pow a.toHost b.toHost := by
-  simp [pow, devApply₂]
+/-- `a ^ b`. -/
+@[implemented_by powImpl] def pow (a b : CLFloat64) : CLFloat64 :=
+  toDevice (Float.pow (toHost a) (toHost b))
+
+@[simp] theorem toHost_pow (a b : CLFloat64) : (pow a b).toHost = Float.pow a.toHost b.toHost := by
+  simp [pow]
+
+unsafe def atan2Impl (a b : CLFloat64) : CLFloat64 := fn₂Impl Op.atan2 Float.atan2 a b
 
 /-- `atan2 a b` (`a` is `y`, `b` is `x`). -/
-def atan2 (a b : CLFloat64) : CLFloat64 := devApply₂ .atan2 a b
+@[implemented_by atan2Impl] def atan2 (a b : CLFloat64) : CLFloat64 :=
+  toDevice (Float.atan2 (toHost a) (toHost b))
 
-@[simp] theorem toHost_atan2 (a b : CLFloat64) : (atan2 a b).toHost = devFn₂ .atan2 a.toHost b.toHost := by
-  simp [atan2, devApply₂]
+@[simp] theorem toHost_atan2 (a b : CLFloat64) : (atan2 a b).toHost = Float.atan2 a.toHost b.toHost := by
+  simp [atan2]
 
 unsafe def maxImpl (a b : CLFloat64) : CLFloat64 := binopImpl Op.max (fun x y : Float64 => ROps.max x y) a b
 

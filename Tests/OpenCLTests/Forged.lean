@@ -1,4 +1,5 @@
 import OpenCLTests.KernelExamples
+import OpenCLTests.Scalar
 
 /-!
 # The device against the inputs of NumLeanNativeFalse
@@ -12,13 +13,20 @@ which the device once computed something its theorems do not describe, now expec
   buffer, `AnyBuf.ofCLInt32`); integers that no compiled code reads (`HostInts.elems`) run the semantics.
 * **`device/user-primitive`**: a primitive made by a user is not printed (`LibOp` is closed): the launch runs the
   semantics, whose value is the primitive's meaning.
-* **`device/exp`, `CLFloat32/exp`, …**: the elementary functions of a device scalar are the device's (`devFn`):
-  on a host operand and on a pending one they give the same bits, and a launch of a kernel that calls them gives
-  the bits of its semantics on device scalars.
+* **`device/exp`, `CLFloat32/exp`, …**: the elementary functions of a device scalar give the same bits on a host
+  and on a pending operand: by default the host's (`Float32.exp`, their logical body; a pending operand is read
+  back), with `NUMLEAN_OPENCL_SCALAR_FN=device` the device's. A device kernel that calls them always runs the
+  device's built-ins, so **by default it may differ from its semantics** (the scalar functions, the host's) in the
+  last bit: the documented inconsistency (`NumLean.scalarFnOnDevice`), which a `native_decide` over such a kernel
+  can exploit. The test reports how many values differ and fails only in the device mode, where the semantics is
+  the device's built-in and must agree bit for bit.
 * **`device/device-fn/literals`**: an elementary function of literals (`exp(0.7)`, …), which NVIDIA's OpenCL
   compiler folded when it built the kernel with other bits than the device computes at run time (20 of 48 values
-  at `Float32`, 1 ulp): the printer passes such an argument through `k_opq` (a `volatile` local), and the launch
-  gives the bits of its semantics (`devFn`).
+  at `Float32`, 1 ulp): the printer passes such an argument through `k_opq` (a `volatile` local). In the device
+  mode the launch gives the bits of its semantics (the scalar kernel); by default the differences from the host's
+  functions are reported.
+* **`ScalarFnDevice`** (`runDeviceMode`): the groups `Scalar*`, `DeviceSoftMax*` and `Forged` again, in a child process with
+  `NUMLEAN_OPENCL_SCALAR_FN=device`.
 * **`device/runtime-cannot-start`**: a program whose runtime cannot start stops (exit code not `0`) instead of
   computing on with default values: the test runs this program again with a device selector that matches no
   device (the group `ForgedChild`) and reads its exit code and its output.
@@ -112,48 +120,79 @@ def runInts : IO Unit := do
     (AnyBuf.ofTensor (Tensor.ofFn fun (_ : Fin 4) => (0 : Float32)), ()) [4] (Tensor.ofFn fun (_ : Fin 4) => (0 : Float32))
     (want := .semantics)
 
+/-- The values of `dev` that differ from `sem` in their bits: in the device mode a failure, by default (the scalar
+functions are the host's) the documented inconsistency, reported. -/
+def compareKernel (onDev : Bool) (what : String) {K : Type} [Inhabited K] (bits : K → UInt64) (dev sem : Array K) :
+    IO Unit := do
+  let bad := (List.range dev.size).filter fun i => bits dev[i]! != bits sem[i]!
+  if onDev then
+    check bad.isEmpty s!"{what}: {bad.length} of {dev.size} values differ from the semantics (the device's built-ins)"
+    IO.println s!"Forged: {what}: the bits of its semantics (NUMLEAN_OPENCL_SCALAR_FN=device)"
+  else
+    IO.println s!"Forged: {what}: {bad.length} of {dev.size} values differ from the semantics (the host's functions): \
+      the documented inconsistency of the device's elementary functions"
+
 /-- The elementary functions of the device scalars, on a host and on a pending operand, and in a kernel. -/
 def runElementary : IO Unit := do
+  let onDev ← OpenCLTests.Scalar.fnOnDevice
   let xs := operands 512
-  let fs : List (String × (CLFloat32 → CLFloat32)) := [("exp", CLFloat32.exp), ("log", CLFloat32.log),
-    ("sin", CLFloat32.sin), ("cos", CLFloat32.cos), ("tan", CLFloat32.tan), ("sinh", CLFloat32.sinh),
-    ("cosh", CLFloat32.cosh), ("tanh", CLFloat32.tanh), ("asin", CLFloat32.asin), ("acos", CLFloat32.acos),
-    ("atan", CLFloat32.atan)]
-  for (name, f) in fs do
+  let fs : List (String × (CLFloat32 → CLFloat32) × (Float32 → Float32)) := [("exp", CLFloat32.exp, Float32.exp),
+    ("log", CLFloat32.log, Float32.log), ("sin", CLFloat32.sin, Float32.sin), ("cos", CLFloat32.cos, Float32.cos),
+    ("tan", CLFloat32.tan, Float32.tan), ("sinh", CLFloat32.sinh, Float32.sinh),
+    ("cosh", CLFloat32.cosh, Float32.cosh), ("tanh", CLFloat32.tanh, Float32.tanh),
+    ("asin", CLFloat32.asin, Float32.asin), ("acos", CLFloat32.acos, Float32.acos),
+    ("atan", CLFloat32.atan, Float32.atan)]
+  for (name, f, h) in fs do
     let mut bad := 0
+    let mut notHost := 0
     for x in xs do
       let host := f (CLFloat32.toDevice x)
       -- a pending operand: the result of a device operation
       let pending := f (CLFloat32.add (CLFloat32.toDevice x) (CLFloat32.toDevice 0))
       if (CLFloat32.toHost host).toBits != (CLFloat32.toHost pending).toBits then bad := bad + 1
+      if (CLFloat32.toHost host).toBits != (h x).toBits then notHost := notHost + 1
     check (bad == 0) s!"CLFloat32.{name}: {bad} of {xs.size} operands give other bits on a host and on a pending operand"
-  IO.println s!"Forged: the device's elementary functions are one function ({fs.length} functions, {xs.size} operands)"
-  -- a kernel that calls them: the launch is the semantics on device scalars
+    unless onDev do
+      check (notHost == 0) s!"CLFloat32.{name}: {notHost} of {xs.size} operands give other bits than Float32.{name}"
+  IO.println s!"Forged: the elementary functions of the device scalars are one function ({fs.length} functions, \
+    {xs.size} operands, {if onDev then "the device's" else "the host's"})"
+  -- a kernel that calls them: the device's built-ins
   let n := 256
   let x : Tensor Float32 (Fin n) := Tensor.ofFn fun i => xs[i.val]!
   let insD : Ins (CL Float32) [.real] := (AnyBuf.ofTensor (Tensor.ofHost x), ())
   let init : Tensor (CL Float32) (Fin n) := Tensor.ofHost (Tensor.ofFn fun (_ : Fin n) => (0 : Float32))
   let dev := (Tensor.toHost (devRun elementary.toKernel () insD [n] init) : Tensor Float32 (Fin n)).data.toArray
   let sem := (Tensor.toHost (elementary.toKernel.evalTensor () insD [n] init) : Tensor Float32 (Fin n)).data.toArray
-  let bad := (List.range n).filter fun i => dev[i]!.toBits != sem[i]!.toBits
-  check bad.isEmpty s!"a kernel with exp, sin, cos, log: {bad.length} of {n} values differ from its semantics on the device scalars"
-  IO.println "Forged: a kernel with exp, sin, cos, log gives the bits of its semantics on the device scalars"
+  compareKernel onDev "a kernel with exp, sin, cos, log" (fun v : Float32 => v.toBits.toUInt64) dev sem
   -- elementary functions of literals: the device compiler must not fold them
   let m := 48
   let z32 : Tensor (CL Float32) (Fin m) := Tensor.ofHost (Tensor.ofFn fun (_ : Fin m) => (0 : Float32))
   let ins32 : Ins (CL Float32) [.real] := (AnyBuf.ofTensor z32, ())
   let dev32 := (Tensor.toHost (devRun litFns.toKernel () ins32 [m] z32) : Tensor Float32 (Fin m)).data.toArray
   let sem32 := (Tensor.toHost (litFns.toKernel.evalTensor () ins32 [m] z32) : Tensor Float32 (Fin m)).data.toArray
-  let bad32 := (List.range m).filter fun i => dev32[i]!.toBits != sem32[i]!.toBits
-  check bad32.isEmpty s!"elementary functions of literals, Float32: {bad32.length} of {m} values differ from devFn"
+  compareKernel onDev "elementary functions of literals in a kernel, Float32" (fun v : Float32 => v.toBits.toUInt64)
+    dev32 sem32
   if ((← OpenCL.deviceInfo).splitOn "fp64 (double precision): yes").length > 1 then
     let z64 : Tensor (CL Float64) (Fin m) := Tensor.ofHost (Tensor.ofFn fun (_ : Fin m) => (0 : Float64))
     let ins64 : Ins (CL Float64) [.real] := (AnyBuf.ofTensor z64, ())
     let dev64 := (Tensor.toHost (devRun litFns.toKernel () ins64 [m] z64) : Tensor Float64 (Fin m)).data.toArray
     let sem64 := (Tensor.toHost (litFns.toKernel.evalTensor () ins64 [m] z64) : Tensor Float64 (Fin m)).data.toArray
-    let bad64 := (List.range m).filter fun i => dev64[i]!.toBits != sem64[i]!.toBits
-    check bad64.isEmpty s!"elementary functions of literals, Float64: {bad64.length} of {m} values differ from devFn"
-  IO.println "Forged: elementary functions of literals in a kernel give the bits of devFn (not folded by the device compiler)"
+    compareKernel onDev "elementary functions of literals in a kernel, Float64" (fun v : Float64 => v.toBits) dev64
+      sem64
+
+/-- The groups `Scalar*`, `DeviceSoftMax*` and `Forged` again in a child process with `NUMLEAN_OPENCL_SCALAR_FN=device`: the
+elementary functions of the device scalars on the device. Nothing in that mode itself. -/
+def runDeviceMode : IO Unit := do
+  if ← OpenCLTests.Scalar.fnOnDevice then return
+  for only in ["Scalar*", "DeviceSoftMax*", "Forged"] do
+    let out ← IO.Process.output {
+      cmd := (← IO.appPath).toString
+      env := #[("NUMLEAN_OPENCL_SCALAR_FN", some "device"), ("NUMLEAN_TEST_ONLY", some only)] }
+    for l in out.stdout.splitOn "\n" do
+      if l.startsWith "Forged:" then IO.println s!"  (device mode) {l}"
+    check (out.exitCode == 0)
+      s!"NUMLEAN_OPENCL_SCALAR_FN=device NUMLEAN_TEST_ONLY={only}: exit code {out.exitCode}\n{out.stderr}"
+    IO.println s!"Forged: NUMLEAN_OPENCL_SCALAR_FN=device NUMLEAN_TEST_ONLY={only}: ok"
 
 /-- The child: a copy on a runtime that cannot start. It must not print its result. -/
 def child : IO Unit := do

@@ -266,40 +266,36 @@ instance : One CLComplex32 := ⟨toDevice 1⟩
 
 end CLComplex32
 
-/-- **The elementary functions that a device computes with its own library** (the OpenCL built-ins `exp`,
-`log`, …). No standard fixes their last bit, and a device's differs from the host's C library on some arguments
-(NumLeanNativeFalse `CLFloat32/exp`, …: on an NVIDIA GPU and on PoCL). So the device scalars do not claim the host's
-functions: their logical model is the device's own function, an opaque constant per scalar type
-(`CLFloat32.devFn`, `CLFloat64.devFn`) with no law, and every evaluation of it runs on the device. -/
-inductive CLFn where
-  | exp | log | sin | cos | tan | sinh | cosh | tanh | asin | acos | atan | asinh | acosh | atanh
-  | exp2 | log2 | log10 | cbrt
-  deriving DecidableEq, Repr
+/-- **Where the elementary functions of a device scalar run** (`exp`, `log`, the trigonometric and hyperbolic
+functions and their inverses, `exp2`, `log2`, `log10`, `cbrt`, `pow`, `atan2` of `CLFloat32`/`CLFloat64`, and `log`,
+`exp`, `sin`, `cos`, `tan`, `sinh`, `cosh`, `tanh`, `pow`, `arg` of `CLComplex32`/`CLComplex64`), read once per
+process, at run time (not at build time), from the environment variable `NUMLEAN_OPENCL_SCALAR_FN`. Their logical body is the host's function of the
+value (`toDevice (Float32.exp (toHost a))`, `Complex32.exp`, …), and no standard fixes the last bit of these
+functions, so a device's built-in differs from the host's C library on some arguments.
 
-/-- The op code of the scalar kernel `scalar_unop` (`SCALAR_OP_*` of `opencl/scalar.cl`). -/
-def CLFn.op : CLFn → UInt32
-  | .exp => 7 | .log => 8 | .sin => 9 | .cos => 10 | .tan => 11 | .sinh => 12 | .cosh => 13 | .tanh => 14
-  | .asin => 15 | .acos => 16 | .atan => 17 | .asinh => 18 | .acosh => 19 | .atanh => 20 | .exp2 => 21
-  | .log2 => 22 | .log10 => 23 | .cbrt => 24
+* **Unset, or any value but `device` (the default)**: on the **host**, with the host's C library: the bits of the
+  logical body (`Float32.exp`, …). A pending operand is read back first (one blocking read). A host operand costs
+  no OpenCL call (tens of nanoseconds).
+* **`device`**: on the **device**, one launch of the scalar kernel with the OpenCL built-in, for a host operand too:
+  a pending result, no sync, so that a chain of scalar operations on a pending value never waits. The bits are the
+  device's: they agree with those of a device kernel that calls the same function, and differ from the logical
+  body (and from the CPU's results) in the last bit on some arguments. **An explicitly unsound opt-in**: on such an
+  argument a theorem about the logical body (and a `native_decide` over it) is false of what runs.
 
-/-- The binary elementary functions of a device (`pow`, `atan2`), as `CLFn`. -/
-inductive CLFn₂ where
-  | pow | atan2
-  deriving DecidableEq, Repr
+In both modes the result does not depend on whether the operand is a host or a pending scalar: it is one
+function per process and machine.
 
-/-- The op code of the scalar kernel `scalar_binop`. -/
-def CLFn₂.op : CLFn₂ → UInt32
-  | .pow => 30 | .atan2 => 31
+**A device kernel that calls an elementary function** (`Tensor.map fun x => ROps.exp x`, the `exp`, `log`, …
+primitives of NumLean's kernel language) always runs the device's built-in on the device (a tensor map never
+moves to the host). Its logical semantics is the kernel language's reference at the scalar `CL K`, whose
+`ROps.exp` is the scalar function above, i.e. the host's. So in the default mode a scalar `ROps.exp x` and the same
+`exp` inside a kernel may give results that differ in the last bit, and **the trusted base is known to be unsound
+for device kernels with elementary functions**: a `native_decide` that compares a device kernel with `exp`, `log`,
+… against its semantics can prove `False` (NumLeanNativeFalse `device/exp`, …). Correctly rounded `exp`/`log`
+shared by host and device would close this; until then it is documented in `README.md`.
 
-/-- The complex elementary functions that a device computes with its own library: NumLean's formulas ported to
-OpenCL, with the device's real built-ins (`CLFn`) in the place of the host's. As for `CLFn`, the logical model of
-a complex device scalar is the device's own function (`CLComplex32.devFn`, `CLComplex64.devFn`), not the host's. -/
-inductive CLCFn where
-  | log | exp | sin | cos | tan | sinh | cosh | tanh
-  deriving DecidableEq, Repr
-
-/-- The op code of the complex scalar kernel `scalar_unop` (`SCALAR_OP_*` of the complex program). -/
-def CLCFn.op : CLCFn → UInt32
-  | .exp => 7 | .log => 8 | .sin => 10 | .cos => 11 | .tan => 12 | .sinh => 13 | .cosh => 14 | .tanh => 15
+Run time only (`c/numleanopencl_scalar.c`): no logical definition depends on it. -/
+@[extern "numleanopencl_scalar_fn_on_device"]
+unsafe opaque scalarFnOnDevice (u : Unit) : Bool
 
 end NumLean

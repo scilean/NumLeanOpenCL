@@ -3,6 +3,7 @@ import NumLeanOpenCL
 import OpenCLTests.CLBuffer
 import OpenCLTests.DeviceMaxEntry
 import OpenCLTests.RingReduce
+import OpenCLTests.Scalar
 
 /-!
 # NumLean's `Tensor.sumExpSub`, `Tensor.logSumExp` and `Tensor.softmax` on the device
@@ -44,8 +45,9 @@ almost all terms underflow to `0`), in `[-104, 0]` with the maximum first (terms
 `-∞`, a NaN, `+∞`, and all `-∞`. `m` is the pending result of `Tensor.maxEntry` (`sumExpSub`), or a host
 scalar (also a non-maximum `m`).
 
-Counters before readback: 0 syncs, 0 bytes up, 0 bytes down for `sumExpSub` (with a pending or a host `m`) and
-`logSumExp`.
+Counters before readback: 0 syncs, 0 bytes up, 0 bytes down for `sumExpSub` (with a pending or a host `m`); for
+`logSumExp` one read back of the pending sum, whose scalar `log` runs on the host (none with
+`NUMLEAN_OPENCL_SCALAR_FN=device`, where it is one more launch).
 
 Determinism: the bits are the same under the local-size caps 256, 64, 7 and 1 and over 10 runs.
 -/
@@ -166,7 +168,10 @@ def lseCase (label : String) (m : Nat) (bits : Array UInt32) : IO Row := do
   let xD ← devVec m bits
   let xH : Float32^[m + 1] ← inside (Tensor.toHost (X := Float32)) xD
   let (r, d) ← OpenCL.withCounters (inside Tensor.logSumExp xD)
-  check (d.hostSyncs == 0 && d.bytesUp == 0 && d.bytesDown == 0)
+  -- the scalar `log` of the pending sum: on the host by default (one read back), on the device with
+  -- `NUMLEAN_OPENCL_SCALAR_FN=device` (no sync)
+  let reads := if (← OpenCLTests.Scalar.fnOnDevice) then 0 else 1
+  check (d.hostSyncs == reads && d.bytesUp == 0 && d.bytesDown == 4 * reads)
     s!"{label}: logSumExp counters {repr d}"
   let v ← hostVal r
   let mH : Float32 := Tensor.maxEntry xH
