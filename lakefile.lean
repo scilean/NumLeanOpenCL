@@ -12,8 +12,9 @@ package NumLeanOpenCL where
 -- NumLean's `kernel-port` 9df52bd2: the tuning tables fixed at build time (`Kernel/Tuning.lean`), the stop of a launch
 -- without compiled code (`NUMLEAN_ALLOW_SEMANTICS`), the tuning collection within a time budget, and the parallel host
 -- kernels, stage 1 (the pool of threads `c/numlean_par.c`, linked by NumLean's lakefile into its library and into
--- every program that imports it: nothing is needed here; `NUMLEAN_THREADS`; the tuning format 2).
-require NumLean from git "git@github.com:scilean/NumLean.git" @ "9df52bd2855f8bb6ff5c69ee8aa0afb29f9e5937"
+-- every program that imports it: nothing is needed here; `NUMLEAN_THREADS`; the tuning format 2); `parallel-host`
+-- dcbf2a78 (stage 3): the regimes of the parallel matrix product and the tuner of the schedules.
+require NumLean from git "git@github.com:scilean/NumLean.git" @ "dcbf2a78ce1c964efbd8bcd62bc0fbb1ed9034a2"
 
 def hexByte (b : UInt8) : String :=
   let h := Nat.toDigits 16 b.toNat
