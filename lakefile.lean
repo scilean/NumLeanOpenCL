@@ -13,9 +13,9 @@ package NumLeanOpenCL where
 -- without compiled code (`NUMLEAN_ALLOW_SEMANTICS`), the tuning collection within a time budget, and the parallel host
 -- kernels, stage 1 (the pool of threads `c/numlean_par.c`, linked by NumLean's lakefile into its library and into
 -- every program that imports it: nothing is needed here; `NUMLEAN_THREADS`; the tuning format 2); `parallel-host`
--- 3a6ecde8 (stage 3): the regimes of the parallel matrix product, the tuner of the schedules, fresh outputs of the
--- tiles without a fill.
-require NumLean from git "git@github.com:scilean/NumLean.git" @ "3a6ecde8af75b4d77545c83ffc372fb529474047"
+-- 15831403 (stage 3): the regimes of the parallel matrix product, the tuner of the schedules, fresh outputs of the
+-- tiles without a fill, the spin time of the pool's workers from their own idle times.
+require NumLean from git "git@github.com:scilean/NumLean.git" @ "158314031e6cb04f55d1aaf0c5b0ed2d5fbf6b49"
 
 def hexByte (b : UInt8) : String :=
   let h := Nat.toDigits 16 b.toNat
