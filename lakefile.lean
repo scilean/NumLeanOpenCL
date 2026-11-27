@@ -16,7 +16,7 @@ package NumLeanOpenCL where
 -- 692080b4 (stages 2 and 3): the regimes of the parallel matrix product, the tuner of the schedules, fresh outputs
 -- of the tiles without a fill, the spin time of the pool's workers from their own idle times, cache affinity in
 -- the pool, and the other independent kernels of the host on several threads (stage 2).
-require NumLean from git "git@github.com:scilean/NumLean.git" @ "692080b4411711463e3b2a806eddf434b2c52dcd"
+require NumLean from git "git@github.com:scilean/NumLean.git" @ "de9a522b8565bea590b69db0a37d1f07439b8bc0"
 
 def hexByte (b : UInt8) : String :=
   let h := Nat.toDigits 16 b.toNat
