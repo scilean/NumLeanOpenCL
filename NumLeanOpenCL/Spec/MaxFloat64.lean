@@ -222,10 +222,14 @@ theorem tensorMax_eq_maxEntry64 {n : Nat} (x : Float64^[n + 1]) :
     Float64.rmax_negInf_right x
 
 /-- The same on device vectors `(CL Float64)^[n + 1]`, against NumLean's generic `Tensor.maxEntry`
-(the per-element device path). -/
+(the per-element device path): both sides by NumLean's generic loops (`instTensorKernelOpsOfArrayType`, a definition
+since NumLean `fac0d53e`; the instance of the device storage, which launches the tree, is
+`instTensorKernelOpsCLFloat64` of `Data/Kernel/Map.lean`, which imports this module). -/
 theorem tensorMax_eq_maxEntry_cl64 {n : Nat} (x : (CL Float64)^[n + 1]) :
+    letI : TensorKernelOps (CLBuffer Float64) CLFloat64 := instTensorKernelOpsOfArrayType
     tensorMaxWith (Ks := CLBuffer Float64) ROps.max CLFloat64.negInf x (Layout.id h(n + 1)) =
       Tensor.maxEntry x :=
+  letI : TensorKernelOps (CLBuffer Float64) CLFloat64 := instTensorKernelOpsOfArrayType
   tensorMaxWith_id_eq_maxEntry CLFloat64.rmax_assoc CLFloat64.rmax_negInf_left
     CLFloat64.rmax_negInf_right x
 

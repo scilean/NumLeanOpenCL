@@ -5,7 +5,8 @@ import NumLeanOpenCL
 # Benchmark: axpy, dot, gemv, gemm, maxEntry, logSumExp and softmax on `(CL Float32)^[n]` against `Float32^[n]`
 
 `lake exe openclBenchmark [--quick | --stream]` (`--quick` runs the smallest size of each row with few repetitions, as a
-smoke run; `--stream` only the streaming row). Both sides use NumLean's normal API on the same expression:
+smoke run; `--stream` only the streaming row; `--host-sizes` axpy, dot (f32, f64), maxEntry, logSumExp and softmax at
+`n = 16, 1000, 10^6`: the host side through NumLean's host kernels, the device side the launch overhead). Both sides use NumLean's normal API on the same expression:
 
 | row | expression | sizes |
 |---|---|---|
@@ -596,6 +597,21 @@ def main (args : List String) : IO UInt32 := do
     let peak := cu.toUInt64.toFloat * 128.0 * 2.0 * clockMHz / 1000.0 / (if fused then 1.0 else 2.0)
     solMain one ceiling peak
     return 0
+  if args.contains "--host-sizes" then
+    -- the rows whose host side goes through `TensorRingOps`/`TensorKernelOps` of NumLean's host scalars (axpy, dot,
+    -- the kernel maps of maxEntry, logSumExp, softmax) at small, medium and large sizes, f32 and f64: the baseline of
+    -- a change of the host kernels or of the classes (the device side of the same rows is the launch overhead)
+    let fp64 := ((← OpenCL.deviceInfo).splitOn "fp64 (double precision): yes").length > 1
+    for (n, p) in [(16, ⟨100000, 5, 2000, 5⟩), (1000, ⟨20000, 5, 2000, 5⟩), (1000000, ⟨20, 5, 200, 5⟩)] do
+      benchAxpy n p one
+      benchDot n p one
+      if fp64 then
+        benchAxpy64 n p one
+        benchDot64 n p one
+      benchMax (n - 1) p one
+      benchLogSumExp (n - 1) p one
+      benchSoftmax (n - 1) p one
+    return if ← failed.get then 1 else 0
   if args.contains "--family" then
     -- only the max / logSumExp / softmax rows (NumLean's functions on the kernel maps)
     for (n, p) in [(4095, ⟨200, 7, 2000, 7⟩), (999999, ⟨20, 7, 200, 7⟩), (9999999, ⟨3, 7, 20, 7⟩)] do

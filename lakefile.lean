@@ -15,8 +15,11 @@ package NumLeanOpenCL where
 -- every program that imports it: nothing is needed here; `NUMLEAN_THREADS`; the tuning format 2); `parallel-host`
 -- 692080b4 (stages 2 and 3): the regimes of the parallel matrix product, the tuner of the schedules, fresh outputs
 -- of the tiles without a fill, the spin time of the pool's workers from their own idle times, cache affinity in
--- the pool, and the other independent kernels of the host on several threads (stage 2).
-require NumLean from git "git@github.com:scilean/NumLean.git" @ "de9a522b8565bea590b69db0a37d1f07439b8bc0"
+-- the pool, and the other independent kernels of the host on several threads (stage 2). Since 2026-12-06 NumLean
+-- `main` 8ce137ad: primitives with preconditions (`Kernel.hasPre`: such a kernel runs the semantics on the device,
+-- `Kernel.preIssues`), one `TensorRingOps`/`TensorKernelOps` instance per storage and scalar (the generic loops are
+-- definitions).
+require NumLean from git "git@github.com:scilean/NumLean.git" @ "8ce137ad7362b2def1214511b5a1c4da899e9496"
 
 def hexByte (b : UInt8) : String :=
   let h := Nat.toDigits 16 b.toNat

@@ -4,6 +4,7 @@ public import NumLeanOpenCL.Kernel.Buffers
 public import NumLean.Kernel.Codegen.Print
 public import NumLean.Kernel.Machine.BoundLemmas
 public import NumLean.Kernel.Machine.InBoundsLemmas
+public import NumLean.Kernel.Machine.CallsPreLemmas
 
 /-!
 # The plan of a kernel on the device, and the decision of a launch
@@ -18,7 +19,10 @@ once per kernel object (`Internal/Launch.lean`).
 machine integers `w`, `none` when it would run the semantics on the host side (slow): the program then stops with
 the launch and the reason (`slowWhy`), unless `NUMLEAN_ALLOW_SEMANTICS=1` (NumLean's `runSemantics`). It is `some w` exactly when
 
-* the code generator has no issue with the kernel on a device (`DevPlan.issues`);
+* the code generator has no issue with the kernel on a device (`DevPlan.issues`), and the kernel calls no
+  primitive with a precondition (`Kernel.hasPre`, also an issue of the plan: NumLean's `KernelOps.launch` must not
+  run compiled code for such a kernel, whose text is trusted only under the precondition of its calls; `launchPre`
+  with the proof of the launch obligation is not overridden here, so such a kernel runs the semantics);
 * the device can launch the grid: a kernel that is handed its position along the axes of the grid
   (`LaunchSig.deviceGrid`) is launched over a grid of at most as many axes as the device launch has
   (`LaunchSig.deviceRank`);
@@ -366,12 +370,20 @@ def packText (src : String) (w : IntW) (nints : Nat) (twoEntries : Bool) (onto :
       | none => none
       | some t' => if count t' == 2 * want then some t' else none
 
+/-- The issue of a kernel that calls a primitive with a precondition (`Kernel.hasPre`): a launch without the proof
+of the launch obligation (`KernelOps.launch`, `launchNew`) does not run its compiled code. -/
+def Kernel.preIssues (k : Kernel) : List String :=
+  if k.hasPre then
+    ["the kernel calls a primitive with a precondition (`Kernel.hasPre`), and the launch has no proof of " ++
+      "the launch obligation (`Kernel.CallsPre`)"]
+  else []
+
 /-- The plan of a kernel. -/
 def Kernel.devPlan (k : Kernel) : DevPlan :=
   let sig := k.launchSig
   let packs := sig.args.map fun a => a.ty == .int || a.ty == .cint
   { kernel := k
-    issues := k.codegenIssues (device := true)
+    issues := k.codegenIssues (device := true) ++ k.preIssues
     bound := k.bound
     roles := (sig.args.map (·.role)).toArray
     rank := sig.deviceRank
@@ -454,21 +466,37 @@ theorem Kernel.Lemmas.launchWidth_of_deviceWidth (k : Kernel) (params : Env R k.
     | some w' => rw [hl] at h; exact Or.inl (by simpa using h)
   · exact absurd h (by simp)
 
+/-- A launch that `Kernel.deviceWidth` runs on the generated code is of a kernel that calls no primitive with a
+precondition. -/
+theorem Kernel.Lemmas.hasPre_of_deviceWidth (k : Kernel) (params : Env R k.sig.params)
+    (ins : Ins R k.sig.bufs) (gdims ms : List Nat) (w : IntW) (h : k.deviceWidth params ins gdims ms = some w) :
+    k.hasPre = false := by
+  unfold Kernel.deviceWidth at h
+  split at h
+  · rename_i hc
+    cases hp : k.hasPre
+    · rfl
+    · simp [DevPlan.runs, Kernel.devPlan, Kernel.preIssues, hp] at hc
+  · exact absurd h (by simp)
+
 /-- **The generated code runs only with machine integers that are sound for the launch**: with the width of
 `Kernel.deviceWidth` the stores of the launch on machine integers are the stores of the semantics. -/
 theorem Kernel.Lemmas.storesW_eq_stores_of_deviceWidth (k : Kernel) (params : Env R k.sig.params)
     (ins : Ins R k.sig.bufs) (gdims ms : List Nat) (w : IntW) (h : k.deviceWidth params ins gdims ms = some w) :
     k.storesW w.wrap params (Ins.views k.sig.bufs ins) gdims = k.stores params (Ins.views k.sig.bufs ins) gdims := by
+  have hpre := Kernel.Lemmas.callsPre_of_hasPre k (Kernel.Lemmas.hasPre_of_deviceWidth k params ins gdims ms w h)
+    (params := params) (bufs := Ins.views k.sig.bufs ins) (gdims := gdims)
   rcases Kernel.Lemmas.launchWidth_of_deviceWidth k params ins gdims ms w h with h | h
-  · exact Kernel.Lemmas.storesW_eq_stores_of_launchWidth k params ins gdims _ w h
-  · exact Kernel.Lemmas.storesW_eq_stores_of_launchWidthAt k params ins gdims _ w h
+  · exact Kernel.Lemmas.storesW_eq_stores_of_launchWidth k params ins gdims _ w h hpre
+  · exact Kernel.Lemmas.storesW_eq_stores_of_launchWidthAt k params ins gdims _ w h hpre
 
 /-- **The flag `all_in` of a launch**: every load and every store of the launch is inside its buffer, so the
 generated code without bounds tests may run: NumLean's test `Kernel.launchInBounds` with lazy guards, for
-outputs of `ms` scalars (`DevPlan.osizes`: their numbers of elements). -/
+outputs of `ms` scalars (`DevPlan.osizes`: their numbers of elements). Never set for a kernel that calls a
+primitive with a precondition (`Kernel.hasPre`), which does not run the generated code (`Kernel.deviceWidth`). -/
 def Kernel.deviceAllIn (k : Kernel) (params : Env R k.sig.params) (ins : Ins R k.sig.bufs)
     (gdims ms : List Nat) : Bool :=
-  k.launchInBounds params ins gdims (k.devPlan.osizes ms) (lz := true)
+  !k.hasPre && k.launchInBounds params ins gdims (k.devPlan.osizes ms) (lz := true)
 
 /-- The flag is sound for the loads: when it is set, every load that code with lazy guards evaluates in the
 launch is inside its buffer. -/
@@ -476,7 +504,9 @@ theorem Kernel.Lemmas.guardedLoadsInBounds_of_deviceAllIn (k : Kernel) (params :
     (ins : Ins R k.sig.bufs) (gdims ms : List Nat) (h : k.deviceAllIn params ins gdims ms = true)
     (g : Nat) (hg : g < axesSize gdims) :
     k.body.GuardedLoadsInBounds k.lsize gdims params (Ins.views k.sig.bufs ins) g () k.initState :=
-  Kernel.Lemmas.guardedLoadsInBounds_of_launchInBounds k params ins gdims _ h g hg
+  have ⟨hp, h⟩ := Bool.and_eq_true_iff.mp h
+  Kernel.Lemmas.guardedLoadsInBounds_of_launchInBounds k params ins gdims _ h
+    (Kernel.Lemmas.callsPre_of_hasPre k (by simpa using hp)) g hg
 
 /-- The flag is sound for the stores: when it is set, every store of the launch is inside the buffer it goes
 to. -/
@@ -487,7 +517,9 @@ theorem Kernel.Lemmas.storesInBounds_of_deviceAllIn (k : Kernel) (params : Env R
         k.initState ∧
       ∀ w ∈ k.evalGroup params (Ins.views k.sig.bufs ins) gdims g,
         0 ≤ w.idx ∧ w.idx < ((k.devPlan.osizes ms).getD w.target.idx 0 : Nat) :=
-  Kernel.Lemmas.storesInBounds_of_launchInBounds k params ins gdims _ true h g hg
+  have ⟨hp, h⟩ := Bool.and_eq_true_iff.mp h
+  Kernel.Lemmas.storesInBounds_of_launchInBounds k params ins gdims _ true h
+    (Kernel.Lemmas.callsPre_of_hasPre k (by simpa using hp)) g hg
 
 end
 

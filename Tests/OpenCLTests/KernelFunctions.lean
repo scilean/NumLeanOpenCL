@@ -102,7 +102,7 @@ def imaxP : Prim [.int, .int] .int where
     | some a, some b => some ⟨max a.lo b.lo, max a.hi b.hi⟩
     | _, _ => none
   range_sound := by
-    intro R _ Rt _ v rs h
+    intro R _ Rt _ v rs h _
     have h0 := h ⟨0, by decide⟩
     have h1 := h ⟨1, by decide⟩
     rcases ha : rs ⟨0, by decide⟩ with _ | a <;> rcases hb : rs ⟨1, by decide⟩ with _ | b <;>

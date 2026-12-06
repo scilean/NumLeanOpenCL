@@ -69,6 +69,9 @@ namespace OpenCLTests.RingMatrix
 -- `Kernel/Scatter.lean`, tested by `RingInstance`, `RingGenerated`, `KernelRing`, `KernelCx`, `EndToEnd*`), so the
 -- hand-written structures are named here
 attribute [local instance 20000] HandWritten.tensorRingOps HandWritten.tensorScatterAddOps
+-- the reference on `Buffer K` is NumLean's generic loops, a definition since NumLean `f5f32124` (the host instances are
+-- per scalar, and those of the real floats dispatch to compiled kernels)
+attribute [local instance] instTensorRingOpsOfArrayType
 
 def check (cond : Bool) (msg : String) : IO Unit :=
   unless cond do throw (IO.userError s!"OpenCLTests.RingMatrix: {msg}")
