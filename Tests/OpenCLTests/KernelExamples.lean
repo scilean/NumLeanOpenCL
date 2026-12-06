@@ -175,7 +175,9 @@ example {n : Nat} (u : (CL Float32)^[n]) (i : Fin n) (h1 : 1 ≤ i.val) (h2 : i.
       u[(⟨i.val - 1, by omega⟩ : Fin n)] - litSciVal 20 true 1 * u[i] + u[(⟨i.val + 1, h2⟩ : Fin n)] :=
   laplace1DT_getElem u i h1 h2
 
-/-! The device instances are the OpenCL ones; the host uses the interpreter. -/
+/-! The device instances are the OpenCL ones. The host floats use NumLean's host JIT (`Host.Jit.instKernelOpsHost`,
+since NumLean's `lane/jit-platform`; before it the interpreter `instKernelOpsDefault`): `ElemKernel.run` on host
+tensors below runs compiled C, and the reference of every comparison stays the interpreter (`Kernel.evalTensor`). -/
 
 /-- info: instKernelOpsCLFloat32 -/
 #guard_msgs in #synth KernelOps (CL Float32)
@@ -183,7 +185,7 @@ example {n : Nat} (u : (CL Float32)^[n]) (i : Fin n) (h1 : 1 ≤ i.val) (h2 : i.
 /-- info: instKernelOpsCLFloat64 -/
 #guard_msgs in #synth KernelOps (CL Float64)
 
-/-- info: instKernelOpsDefault -/
+/-- info: Host.Jit.instKernelOpsHost -/
 #guard_msgs in #synth KernelOps Float32
 
 /-! ### Helpers of the tests of per-element kernels (used by the other `Kernel*.lean` modules of this group) -/

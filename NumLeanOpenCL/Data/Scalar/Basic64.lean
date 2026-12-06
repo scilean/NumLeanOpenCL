@@ -178,6 +178,11 @@ instance : Zero CLFloat64 := ⟨toDevice 0⟩
 
 instance : One CLFloat64 := ⟨toDevice 1⟩
 
+/-- **A device scalar runs on the device**: `Platform.select CLFloat64 cpu gpu = gpu`, so code generic in the scalar that
+selects by platform takes its device branch at `CL Float64`. None at the complex device scalars: complex code selects
+by its real scalar (NumLean's `Scalar/Platform.lean`). -/
+instance : HasPlatform CLFloat64 := ⟨.gpu⟩
+
 @[simp] theorem toHost_ofNat (n : Nat) : (OfNat.ofNat n : CLFloat64).toHost = OfNat.ofNat n := by
   show (toDevice _).toHost = _
   simp
