@@ -18,9 +18,9 @@ package NumLeanOpenCL where
 -- the pool, and the other independent kernels of the host on several threads (stage 2). Since 2026-12-06 NumLean
 -- `main` 8ce137ad: primitives with preconditions (`Kernel.hasPre`: such a kernel runs the semantics on the device,
 -- `Kernel.preIssues`), one `TensorRingOps`/`TensorKernelOps` instance per storage and scalar (the generic loops are
--- definitions). Since 2026-12-06 NumLean's integration branch `lane/jit-platform` 9fd64a8f (host JIT and platform:
+-- definitions). Since 2026-12-06 NumLean's integration branch `lane/jit-platform` 8d9eedd7 (host JIT and platform:
 -- `HasPlatform`, `TensorKernelOps` a parent of `RealModelOps` again; the device reals are `gpu`, `Data/Scalar/Basic`).
-require NumLean from git "git@github.com:scilean/NumLean.git" @ "9fd64a8fd3f215c74356f2e7a159863003d92ba5"
+require NumLean from git "git@github.com:scilean/NumLean.git" @ "8d9eedd7b911a23ba4820e48e9ce5944f0098033"
 
 def hexByte (b : UInt8) : String :=
   let h := Nat.toDigits 16 b.toNat
