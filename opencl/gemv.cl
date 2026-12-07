@@ -1,3 +1,7 @@
+/*
+Copyright (c) 2026 NumLeanOpenCL contributors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+*/
 // `tensorGemv` (design rules 2, 5 and 8): `y[ymap i] := alpha * dot i + beta * y[ymap i]` with the row dot
 // `dot i` in the order of `OpenCL.Spec.gemvRowDot` (`NumLeanOpenCL/Spec/Gemv.lean`).
 //

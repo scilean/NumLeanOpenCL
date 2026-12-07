@@ -1,3 +1,7 @@
+/*
+Copyright (c) 2026 NumLeanOpenCL contributors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+*/
 // Layout-aware ring kernels (design rules 2, 5 and 8): the externs of
 // `NumLeanOpenCL/Data/Ring/Elementwise.lean` and the launcher shared by every ring kernel. Kernels in
 // `opencl/ring.cl`; the layout descriptor and its normalisation are those of

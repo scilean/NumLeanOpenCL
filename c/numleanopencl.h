@@ -1,3 +1,7 @@
+/*
+Copyright (c) 2026 NumLeanOpenCL contributors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+*/
 // Internal header of the NumLeanOpenCL C runtime (not part of any public API).
 //
 // Lake traces only the `.c` files of `libNumLeanOpenCLNative`: touch every `.c` file that includes

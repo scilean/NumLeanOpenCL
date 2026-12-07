@@ -1,3 +1,7 @@
+/*
+Copyright (c) 2026 NumLeanOpenCL contributors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+*/
 // `tensorGemm` (design rules 2, 5 and 8): the extern of `NumLeanOpenCL/Data/Ring/Gemm.lean`, kernel
 // `gemm_tiled` of `opencl/gemm.cl`. The logical body is NumLean's generic `ArrayType.tensorGemm`: every
 // output accumulates `A[i, k] * B[k, j]` over `k` in index order from `0`, then `alpha * acc + beta * C`.

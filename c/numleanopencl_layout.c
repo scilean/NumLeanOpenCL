@@ -1,3 +1,7 @@
+/*
+Copyright (c) 2026 NumLeanOpenCL contributors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+*/
 // Layout-aware data movement (design rules 7 and 8): the layout descriptor shared by the
 // `TensorType` kernels, its normalisation, the host loop over the axes beyond
 // `NUMLEANOPENCL_MAX_RANK`, and the extern `CLBuffer.copySliceRaw`

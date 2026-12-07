@@ -1,3 +1,7 @@
+/*
+Copyright (c) 2026 NumLeanOpenCL contributors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+*/
 // Kernel maps (the hand-written reference): the externs of `NumLeanOpenCL/Data/Kernel/Map.lean` and `ComplexMap.lean`,
 // NumLean's `TensorKernelOps` / `ComplexTensorKernelOps` on device tensors of real (`Float32`, `Float64`) and complex
 // (`Complex32`, `Complex64`; `opencl/kcmap.cl`) scalars. The kernels are `opencl/kmap.cl`, compiled after a

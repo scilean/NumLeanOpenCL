@@ -1,3 +1,7 @@
+/*
+Copyright (c) 2026 NumLeanOpenCL contributors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+*/
 // Runs an OpenCL-generated PTX GEMM kernel (gemm_rc / gemm_reg signature) through the CUDA driver API, so that Nsight
 // Compute can profile it. usage: cuload <ptx> <kernel> <N> <wx> <wy> <bm> <bn> [reps]
 #include <cuda.h>

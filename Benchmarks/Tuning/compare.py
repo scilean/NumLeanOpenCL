@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 NumLeanOpenCL contributors. All rights reserved.
+# Released under Apache 2.0 license as described in the file LICENSE.
 """The summary of the tuning data of one OpenCL device (`Benchmarks/Tuning/collect.sh`):
 
     python3 Benchmarks/Tuning/compare.py Benchmarks/Tuning/devices/<device> > summary.md

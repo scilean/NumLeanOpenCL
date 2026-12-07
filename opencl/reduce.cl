@@ -1,3 +1,7 @@
+/*
+Copyright (c) 2026 NumLeanOpenCL contributors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+*/
 // The fixed reduction tree of design rule 5 (`NumLeanOpenCL/Spec/Reduce.lean`): `tensorSum` and
 // `tensorDot` on device tensors, in two launches.
 //

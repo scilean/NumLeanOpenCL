@@ -1,3 +1,7 @@
+/*
+Copyright (c) 2026 NumLeanOpenCL contributors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+*/
 // Runtime core of the OpenCL backend (design rules 4 and 9): the process-wide context, device and
 // in-order queue created lazily, device selection, error names and panics, the counters, and the
 // IO entry points `init`, `deviceInfo`, `deviceNames`, `counters`, `resetCounters`. The counters

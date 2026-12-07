@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 NumLeanOpenCL contributors. All rights reserved.
+# Released under Apache 2.0 license as described in the file LICENSE.
 """The tables of `docs/performance/device.md` from the `RESULT` lines of `lake exe ringBenchmark` and of
 `Benchmarks/cublas/cublas_bench`:
 

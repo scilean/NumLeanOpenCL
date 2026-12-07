@@ -1,3 +1,7 @@
+/*
+Copyright (c) 2026 NumLeanOpenCL contributors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+*/
 // Device-resident lookup maps (`NumLeanOpenCL/Data/CLTensor/Lookup.lean`): `CLLookupMap m n` at run time.
 //
 // A `LookupMap m n` is, at run time, its table, an `IndexArray m` (`NumLean/Storage/IndexArray.lean`); `ofHost` takes

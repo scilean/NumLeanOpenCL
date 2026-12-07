@@ -1,3 +1,7 @@
+/*
+Copyright (c) 2026 NumLeanOpenCL contributors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+*/
 // cuBLAS reference timings for `docs/performance/device.md`: axpy, scal, dot, sum (asum), gemv, ger, gemm in the
 // four precisions (S, D, C, Z), with the data resident on the device and a synchronised timing.
 //

@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (c) 2026 NumLeanOpenCL contributors. All rights reserved.
+# Released under Apache 2.0 license as described in the file LICENSE.
 # The tuning data of one OpenCL device: runs the tuner of the backend (`lake exe tuneOpenCL`) and the benchmark of the
 # tensor algebra (`lake exe ringBenchmark`) with the default tables and with the tuned ones, against the hand-written
 # kernels (and cuBLAS when its harness builds), and writes everything into `Benchmarks/Tuning/devices/<device>/`

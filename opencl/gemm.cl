@@ -1,3 +1,7 @@
+/*
+Copyright (c) 2026 NumLeanOpenCL contributors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+*/
 // `tensorGemm` (design rules 2, 5 and 8): `C[cmap (i, j)] := alpha * acc + beta * C[cmap (i, j)]` with
 // `acc = 0; acc = acc + A[i, k] * B[k, j]` for `k = 0, 1, …, K - 1` in index order: exactly NumLean's
 // `Vector.tensorGemm`, so the logical body is NumLean's generic `ArrayType.tensorGemm`.

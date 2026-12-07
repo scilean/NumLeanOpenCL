@@ -1,3 +1,7 @@
+/*
+Copyright (c) 2026 NumLeanOpenCL contributors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+*/
 // `tensorScatterAdd` (design rules 5 and 8): the extern of `NumLeanOpenCL/Data/Ring/Scatter.lean`, kernels in
 // `opencl/scatter.cl`. The logical body is NumLean's ordered fold `Vector.tensorScatterAdd`:
 // `dst[dstMap i] := dst[dstMap i] + src[srcMap i]` for `i` in row-major order of the shape, the destination

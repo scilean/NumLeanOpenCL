@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (c) 2026 NumLeanOpenCL contributors. All rights reserved.
+# Released under Apache 2.0 license as described in the file LICENSE.
 # The tuning of the device kernels is fixed when NumLeanOpenCL is built (`NumLeanOpenCL/Kernel/Tuning/Built.lean`): a
 # new setting must make the table, and every module that imports it, out of date, so that two modules elaborated
 # under two settings are never imported together without rebuilding one of them. The checks run

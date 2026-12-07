@@ -1,3 +1,7 @@
+/*
+Copyright (c) 2026 NumLeanOpenCL contributors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+*/
 // Device scalars (`docs/design/device-scalars.md`): `CLFloat32`, `CLComplex32`, `CLFloat64` and
 // `CLComplex64` at run time, and the externs of `NumLeanOpenCL/Data/Scalar/Basic.lean` / `Basic64.lean`.
 //

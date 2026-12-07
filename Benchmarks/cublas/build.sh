@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (c) 2026 NumLeanOpenCL contributors. All rights reserved.
+# Released under Apache 2.0 license as described in the file LICENSE.
 # Builds the cuBLAS reference harness outside lake. CUDA_HOME: the CUDA toolkit (headers in `include`, libraries in
 # `lib64`); default `/usr/local/cuda`.
 set -e

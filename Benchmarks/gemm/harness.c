@@ -1,3 +1,7 @@
+/*
+Copyright (c) 2026 NumLeanOpenCL contributors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+*/
 // GEMM kernel harness: builds opencl/gemm.cl + a candidate source with the given options, runs gemm_tiled (reference)
 // and a candidate kernel on row-major N x N x N, checks the bits and reports device time and GFLOP/s.
 // usage: harness <gemm.cl> <cand.cl|-> <N> <kernel> <wx> <wy> <bm> <bn> "<extra -D options>" [fma]

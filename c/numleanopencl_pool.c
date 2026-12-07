@@ -1,3 +1,7 @@
+/*
+Copyright (c) 2026 NumLeanOpenCL contributors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+*/
 // The device-buffer pool. Some drivers make the first use of a freshly created buffer expensive (on an
 // NVIDIA RTX 5070 Ti about 90–240 µs per `clCreateBuffer`, against 3 µs for a kernel on a buffer that
 // exists), and the library allocates per operation (partial sums, pending scalars, unshared outputs). So

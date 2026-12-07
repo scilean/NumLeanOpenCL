@@ -1,3 +1,7 @@
+/-
+Copyright (c) 2026 NumLeanOpenCL contributors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
 /-!
 # A launch without generated code stops the program, unless `NUMLEAN_ALLOW_SEMANTICS=1`
 

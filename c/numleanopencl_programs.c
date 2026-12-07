@@ -1,3 +1,7 @@
+/*
+Copyright (c) 2026 NumLeanOpenCL contributors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+*/
 // The program cache (design rule 6): programs are built from the embedded sources once per
 // (source, options), kernels are created once per program, and launches are serialised per kernel. A program may
 // also have a generated *prelude* (the kernel maps, `numleanopencl_kmap.c`: the printed expression and its parameter

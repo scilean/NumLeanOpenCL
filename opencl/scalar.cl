@@ -1,3 +1,7 @@
+/*
+Copyright (c) 2026 NumLeanOpenCL contributors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+*/
 // Scalar kernels: one work item computes one device scalar from one or two scalar operands.
 //
 // Build options (all required): -D T=<scalar type>, -D R=<its real type>, and -D IS_COMPLEX=<0|1>.

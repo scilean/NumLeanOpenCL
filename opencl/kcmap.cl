@@ -1,3 +1,7 @@
+/*
+Copyright (c) 2026 NumLeanOpenCL contributors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+*/
 // Complex kernel maps (the hand-written reference): NumLean's `ComplexTensorKernelOps` on device tensors of complex scalars
 // (`NumLeanOpenCL/Data/Kernel/ComplexMap.lean`, `c/numleanopencl_kmap.c`). As `kmap.cl`, compiled after a prelude
 // that the Lean side prints from the two-sorted tree (`ComplexMapExpr`, `RealMapExpr`):

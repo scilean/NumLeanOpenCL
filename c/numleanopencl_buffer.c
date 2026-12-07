@@ -1,3 +1,7 @@
+/*
+Copyright (c) 2026 NumLeanOpenCL contributors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+*/
 // The buffer external class (design rule 1): `CLBuffer K` at run time, and its first externs
 // `ofBuffer`, `toBuffer`, `size` (`NumLeanOpenCL/Data/CLBuffer/Basic.lean`).
 //

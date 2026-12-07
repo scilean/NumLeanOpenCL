@@ -1,3 +1,7 @@
+/*
+Copyright (c) 2026 NumLeanOpenCL contributors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+*/
 // Kernel maps (the hand-written reference): NumLean's `TensorKernelOps` on device tensors of real scalars
 // (`NumLeanOpenCL/Data/Kernel/`, `c/numleanopencl_kmap.c`). The function is a `MapExpr` printed by the Lean side
 // into a generated *prelude* compiled before this file (`numleanopencl_get_kernel_prelude`); the prelude defines
