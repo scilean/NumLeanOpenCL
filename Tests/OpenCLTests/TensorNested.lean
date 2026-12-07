@@ -7,9 +7,8 @@ import OpenCLTests.TensorTransfer
 # Nested and product elements: `((CL Float32)^[3])^[n]` and `Tensor (CL Float32 × CL Float32) (Fin n)`
 
 Both go through NumLean's generic instances: `HasFlatRepr (Tensor X I) Ks` (`instHasFlatReprTensor`) and
-`HasFlatRepr (X × Y) Ks`, with `ArrayType (CLBuffer Float32) (CL Float32)` underneath. NumLean has no
-generic `HasDefaultFlatRepr (X × Y) Ks` (it is declared per type, as in NumLean's own
-`Tests/Gather.lean`), so this module declares the two it needs.
+`HasFlatRepr (X × Y) Ks`, with `ArrayType (CLBuffer Float32) (CL Float32)` underneath, and NumLean's generic
+`HasDefaultFlatRepr (X × Y) Ks`.
 
 Checked: the instances (`#synth`), the bulk transfers `Tensor.ofHost`/`Tensor.toHost` (one transfer
 each way, bitwise, exact counters) at `n = 0, 1, 1000`, `x[i]` (0 syncs; the allocations are recorded

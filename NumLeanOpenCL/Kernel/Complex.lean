@@ -28,9 +28,9 @@ tensor algebra of the complex device scalars by generated kernels.
   `lawful_deviceCxRingOps64`: every law of `LawfulTensorRingOps` (`Cx.Lemmas.lawfulTensorRingOps`): each method
   computes NumLean's `Vector` specification, bit for bit the arithmetic of `Complex32`/`Complex64`.
 
-They are **definitions, not instances**: the instance of this library for complex device tensors is the one of
-the hand-written kernels (`Data/Ring/Instances.lean`), which is faster where the generated side reduces serially
-(`docs/performance/device.md`). To compute with the generated kernels in a file:
+They are **definitions, not instances**: the instances of the library for complex device tensors are
+`deviceCxLanes32`, `deviceCxLanes64` below (`Kernel/RingInstance.lean`). The measurements are
+`docs/performance/device.md`. To compute with `Cx.tensorRingOps` in a file:
 `attribute [local instance] NumLean.KernelLang.deviceCxRingOps32`.
 
 ## What is trusted

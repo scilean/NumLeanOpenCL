@@ -22,8 +22,7 @@ public import NumLean.Storage.Buffer.BuildLemmas
   exchanged by three device copies through a one-element temporary. An exclusive buffer costs 1
   allocation (the temporary), 0 syncs, 0 launches and 0 bytes up.
 
-NumLean has no `Buffer.extract`, so the logical body of `extract` is
-`Buffer.ofFn` over `Buffer.get`.
+The logical body of `extract` is NumLean's `Buffer.extract` (law `Buffer.toArray_extract`).
 -/
 
 public section

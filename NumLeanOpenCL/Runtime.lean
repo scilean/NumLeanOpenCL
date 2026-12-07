@@ -51,8 +51,10 @@ carry the OpenCL error name. The result of the first attempt is kept for the who
 opaque init : IO Unit
 
 /-- The selected platform and device, the OpenCL version, whether fp32 division and square root
-are correctly rounded, the maximal work-group size, the local memory size, the maximal allocation, the
-base address alignment, whether queue profiling is on and the profiling timer resolution, one per line. -/
+are correctly rounded, whether the device has double precision (fp64), the compute units, the maximal
+work-group size, the local memory size, the maximal allocation, the base address alignment, whether the
+hand-written reductions use fused multiply-add (`enableFMA`), whether the transfer queue is on
+(`NUMLEAN_OPENCL_XFER`), whether queue profiling is on and the profiling timer resolution, one per line. -/
 @[extern "numleanopencl_device_info"]
 opaque deviceInfo : IO String
 
@@ -112,7 +114,8 @@ protected def Counters.sub (a b : Counters) : Counters where
 
 instance : Sub Counters := ⟨Counters.sub⟩
 
-/-- Use fused multiply-add in the accumulations of the reductions (`tensorDot`/`inner`, `tensorGemv`, `tensorGemm`):
+/-- Use fused multiply-add in the accumulations of the hand-written reductions (`NumLeanOpenCL/HandWritten/`; the
+instances of the library are generated kernels and are not affected) (`tensorDot`/`inner`, `tensorGemv`, `tensorGemm`):
 `fma(a, b, acc)` instead of `acc + a * b`, one rounding instead of two (about twice the GEMM throughput).
 Deterministic like everything else, but the bits differ from NumLean's host results (which never fuse). Allowed by
 the reductions' specification (admissible values; NumLean's rounding bounds hold with or without FMA); the
@@ -128,7 +131,7 @@ opaque fmaEnabled : IO Bool
 
 /-- Frees the device buffers kept by the buffer pool. Plain device buffers are allocated in size classes and,
 when released, kept for the next allocation of their class (the first use of a fresh buffer is expensive on
-some drivers); the pool holds at most an eighth of the device memory. Nothing else observable depends on it. -/
+some drivers); the pool holds at most a sixteenth of the device memory, or `NUMLEAN_OPENCL_POOL_BYTES`. Nothing else observable depends on it. -/
 @[extern "numleanopencl_trim_buffer_pool"]
 opaque trimBufferPool : IO Unit
 
