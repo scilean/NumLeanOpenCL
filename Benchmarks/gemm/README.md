@@ -1,6 +1,6 @@
 # GEMM kernel lab
 
-Standalone tools for tuning `opencl/gemm.cl` outside the Lean build (plan note, Phase 11).
+Standalone tools for tuning `opencl/gemm.cl` outside the Lean build (`docs/design/hand-written.md`; measurements in `docs/performance/hand-written.md`).
 
 * `harness.c` — builds `opencl/gemm.cl` plus an optional candidate source with given `-D` options, runs `gemm_tiled`
   (reference) and a candidate kernel on row-major `N³`, reports the median device time and checks the bits.

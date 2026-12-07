@@ -1,4 +1,4 @@
-// `tensorScatterAdd` (plan rules 5 and 8): the extern of `NumLeanOpenCL/Data/Ring/Scatter.lean`, kernels in
+// `tensorScatterAdd` (design rules 5 and 8): the extern of `NumLeanOpenCL/Data/Ring/Scatter.lean`, kernels in
 // `opencl/scatter.cl`. The logical body is NumLean's ordered fold `Vector.tensorScatterAdd`:
 // `dst[dstMap i] := dst[dstMap i] + src[srcMap i]` for `i` in row-major order of the shape, the destination
 // layout possibly non-injective. No atomics:

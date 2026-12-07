@@ -20,7 +20,7 @@ extern "C" {
 #endif
 
 // ---------------------------------------------------------------------------------------------
-// Context, device and queue (plan rule 4): one process-wide instance, created on first use.
+// Context, device and queue (design rule 4): one process-wide instance, created on first use.
 // ---------------------------------------------------------------------------------------------
 
 typedef struct {
@@ -91,7 +91,7 @@ lean_obj_res numleanopencl_io_error_cl(const char* what, cl_int err);
 lean_obj_res numleanopencl_io_error_init(void);
 
 // ---------------------------------------------------------------------------------------------
-// Embedded kernel sources and the program cache (plan rule 6).
+// Embedded kernel sources and the program cache (design rule 6).
 // ---------------------------------------------------------------------------------------------
 
 // `opencl/<name>.cl`, embedded by the `openclSources` target of the lakefile into the generated
@@ -161,7 +161,7 @@ cl_int numleanopencl_launch(numleanopencl_kernel* k, cl_uint nargs, const numlea
 
 // The local size for a launch of `k` that wants `want` work items per work-group: `min(want, the
 // device's maximal work-group size, the kernel's CL_KERNEL_WORK_GROUP_SIZE, the test cap)`, at least 1.
-// Kernels that use it must not depend on the local size for their result (plan rule 5).
+// Kernels that use it must not depend on the local size for their result (design rule 5).
 size_t numleanopencl_local_size(numleanopencl_kernel* k, size_t want);
 
 // The test knob `OpenCL.debugSetLocalSizeCap` (`c/numleanopencl_runtime.c`): 0 means no cap. The ring
@@ -169,7 +169,7 @@ size_t numleanopencl_local_size(numleanopencl_kernel* k, size_t want);
 size_t numleanopencl_local_size_cap(void);
 
 // ---------------------------------------------------------------------------------------------
-// Buffers (plan rule 1): `CLBuffer K` at run time.
+// Buffers (design rule 1): `CLBuffer K` at run time.
 // ---------------------------------------------------------------------------------------------
 
 // The payload of the buffer external object. An empty buffer made without room has `mem == NULL`
@@ -304,7 +304,7 @@ lean_obj_res numleanopencl_buffer_unshare(lean_obj_arg xs, const numleanopencl_v
 cl_mem numleanopencl_buffer_mem(b_lean_obj_arg x);
 
 // ---------------------------------------------------------------------------------------------
-// Layouts (plan rule 8; `c/numleanopencl_layout.c`, kernels in `opencl/layout.cl`).
+// Layouts (design rule 8; `c/numleanopencl_layout.c`, kernels in `opencl/layout.cl`).
 // ---------------------------------------------------------------------------------------------
 
 // The maximal rank of a layout kernel; higher ranks loop on the host over the outer axes. Must
@@ -447,7 +447,7 @@ cl_int numleanopencl_ring_launch(const numleanopencl_layout* L, numleanopencl_ke
 // Device scalars (`NumLeanOpenCL/Data/Scalar/Basic.lean`): `CLFloat32`, `CLComplex32` at run time.
 // ---------------------------------------------------------------------------------------------
 
-// A device scalar is a `lean_object*` in one of two states (plan note, "Settled in Phase 2"):
+// A device scalar is a `lean_object*` in one of two states (`docs/design/device-scalars.md`):
 // * host: a `ByteArray` of the `elem_bytes` bytes of the value (the `ByteRepr` encoding);
 // * pending: the buffer external object with `elem_bytes` per element and count 1.
 // The helpers are byte-generic in the element size, shared by `CLFloat32` (4) and `CLComplex32`
@@ -472,7 +472,7 @@ void numleanopencl_scalar_read(b_lean_obj_arg x, size_t eb, void* out);
 // panic otherwise).
 lean_obj_res numleanopencl_scalar_of_elem(b_lean_obj_arg xs, b_lean_obj_arg i, size_t eb);
 
-// The three kernel arguments of a scalar operand (plan rule 2: `(T val, __global const T* buf, int
+// The three kernel arguments of a scalar operand (design rule 2: `(T val, __global const T* buf, int
 // on_device)`), set by `numleanopencl_scalar_set_args`. The state must outlive the launch.
 typedef struct {
     cl_mem mem;
@@ -514,7 +514,7 @@ lean_obj_res numleanopencl_scalar_binop(size_t eb, const char* options, int op, 
 lean_obj_res numleanopencl_scalar_replicate(b_lean_obj_arg m, b_lean_obj_arg x, size_t eb);
 
 // ---------------------------------------------------------------------------------------------
-// Counters (plan rule 9). Process-wide, atomic, relaxed.
+// Counters (design rule 9). Process-wide, atomic, relaxed.
 // ---------------------------------------------------------------------------------------------
 
 // The order is the field order of `NumLean.OpenCL.Counters`.

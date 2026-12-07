@@ -8,7 +8,7 @@ public import NumLeanOpenCL.Spec.Reduce
 `OpenCL.Spec.tensorGemv conjA alpha beta A amap x xmap y ymap hymap` is what the unsplit OpenCL GEMV kernels compute
 (the tests compare against it; the logical body of `CLScalar.tensorGemv` is an admissible value, and wide rows
 are split over work-groups in another order): at every row `i` of `ymap`, `y[ymap i] := alpha * dot i + beta * y[ymap i]`, NumLean's
-`Vector.tensorGemv` with the row dot `dot i` taken in the reduction tree of plan rule 5 restricted to one
+`Vector.tensorGemv` with the row dot `dot i` taken in the reduction tree of design rule 5 restricted to one
 work-group (`treeReduce (gemvLog2Lanes c) 0 c`, `c = cols.numel`), the entries of `A` read as
 `starIf conjA a` and `beta = none` writing `alpha * dot i` (NumLean's signature):
 
@@ -19,8 +19,7 @@ work-group (`treeReduce (gemvLog2Lanes c) 0 c`, `c = cols.numel`), the entries o
   `tensorSum`/`tensorDot` (no second stage: one group); one work-group per row in the kernel.
 
 The column `j` (`gemvCol j`) is the index of `cols` at row-major position `j`, the element order of
-`entryAt` (s1). The threshold `gemvTreeMinCols` is a literal, chosen by measurement (plan note, Settled in
-Phase 5 (e)); like the tree constants it is never queried from the device.
+`entryAt` (s1). The threshold `gemvTreeMinCols` is a literal, chosen by measurement; like the tree constants it is never queried from the device.
 -/
 
 @[expose] public section
@@ -30,7 +29,7 @@ namespace NumLean.OpenCL.Spec
 open Tensor
 
 /-- Rows with at least this many columns are reduced with the 256-lane tree; shorter rows sequentially
-(measured, plan note "Settled in Phase 5" (e)). -/
+(measured). -/
 def gemvTreeMinCols : Nat := 128
 
 /-- `log₂` of the lanes of the row dot of a row of `c` columns: `0` (one lane, the sequential fold) for

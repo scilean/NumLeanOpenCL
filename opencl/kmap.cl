@@ -1,4 +1,4 @@
-// Kernel maps (plan Phase 10, s4): NumLean's `TensorKernelOps` on device tensors of real scalars
+// Kernel maps (the hand-written reference): NumLean's `TensorKernelOps` on device tensors of real scalars
 // (`NumLeanOpenCL/Data/Kernel/`, `c/numleanopencl_kmap.c`). The function is a `MapExpr` printed by the Lean side
 // into a generated *prelude* compiled before this file (`numleanopencl_get_kernel_prelude`); the prelude defines
 //
@@ -7,7 +7,7 @@
 //   `exp`, `log`, `sin`, `cos` (OpenCL's, the device's: the same built-ins as the scalar kernels of `scalar.cl`)
 //   and `k_min`, `k_max` (below: NumLean's `ROps.min`/`ROps.max`, not C's `fmin`/`fmax`);
 // * `KPARAMS`: the parameter list appended to every kernel's arguments, one scalar triple per parameter
-//   (plan rule 2: `T p{i}_val, __global const T* p{i}_buf, int p{i}_dev`), empty without parameters;
+//   (design rule 2: `T p{i}_val, __global const T* p{i}_buf, int p{i}_dev`), empty without parameters;
 // * `KLOAD`: the statements `T p{i} = p{i}_dev ? p{i}_buf[0] : p{i}_val;` (a pending parameter is read on the
 //   device, no sync).
 //

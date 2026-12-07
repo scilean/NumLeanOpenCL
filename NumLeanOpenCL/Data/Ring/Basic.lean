@@ -15,7 +15,7 @@ arithmetic; they turn the logical body of a ring kernel on device scalars (NumLe
 (`CLScalar.toVector_toHost`, and the refinement lemmas of the operation modules).
 
 The layout descriptor of every ring kernel is built on the host exactly as for the `TensorType`
-kernels of Phase 4 (`CLBuffer.copySliceImpl`): the extents `loopShape` of the shape, and per layout
+kernels (`CLBuffer.copySliceImpl`): the extents `loopShape` of the shape, and per layout
 its offset and its strides `loopStrides`, as `USize` (`layoutExtents`, `layoutOffset`,
 `layoutStrides`). The C side normalises them (`numleanopencl_layout_read`).
 -/

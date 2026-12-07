@@ -6,7 +6,7 @@ import OpenCLTests.CLBuffer
 Everything in `OpenCLTests.CLBuffer` that is element-type independent, run over every scalar
 `ByteRepr` type of NumLean and the padded product `Float32 × Int8`: round trips with their
 counters, `replicate`/`replicateInto`, `push`/`pop`, `append`/`extract`, `swap`, `emptyWithCapacity`, copy-on-write, in-place
-reuse by the allocation counter, and host `ByteArray` arguments (plan rule 1). Then the special
+reuse by the allocation counter, and host `ByteArray` arguments (design rule 1). Then the special
 floating-point values (NaN with a payload, ±0, ±∞, subnormals) bit for bit through `ofBuffer`/
 `toBuffer`, `replicate`, `push`, `pop`, `append` and `extract`.
 -/
@@ -37,7 +37,7 @@ def roundTripAll {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] (label : String)
     let (b', dDown) ← OpenCL.withCounters (inside CLBuffer.toBuffer v)
     check (dDown == {} && sameElems b' b) s!"{tag}: host-view toBuffer {repr dDown}"
 
-/-- One element type through the whole Phase 1 matrix. -/
+/-- One element type through the whole matrix. -/
 def matrix {K : Type} {n : Nat} [ByteRepr K n] [NeZero n] (label : String) (mk : Nat → K) :
     IO Unit := do
   roundTripAll label mk

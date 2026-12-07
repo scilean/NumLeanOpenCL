@@ -15,7 +15,7 @@ executable run with `--profile` (see `Tests.lean`). The child
    that their launches add up to the `kernelLaunches` delta (4) and that every time is positive, that the take
    costs exactly one host sync, and that a second take is `#[]` and costs nothing;
 4. checks that the results equal those of the same run without profiling (the host evaluation: the `Axpy.axpy`
-   bit for bit, the `inner` within the Phase 5 bound) and that `deviceInfo` says `queue profiling: on`.
+   bit for bit, the `inner` within the bound `OpenCLTests.RingReduce.seqBound`) and that `deviceInfo` says `queue profiling: on`.
 
 The main process (`run`, group `Profiling`) checks that after `init`, `profilingEnabled` is false,
 `enableProfiling` is an IO error (the queue exists without profiling), `deviceInfo` says `queue profiling: off`,

@@ -1,4 +1,4 @@
-// Layout-aware data movement (plan rules 7 and 8): the layout descriptor shared by the
+// Layout-aware data movement (design rules 7 and 8): the layout descriptor shared by the
 // `TensorType` kernels, its normalisation, the host loop over the axes beyond
 // `NUMLEANOPENCL_MAX_RANK`, and the extern `CLBuffer.copySliceRaw`
 // (`NumLeanOpenCL/Data/CLBuffer/Layout.lean`). Kernels in `opencl/layout.cl`.

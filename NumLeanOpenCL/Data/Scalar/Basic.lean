@@ -14,14 +14,14 @@ Float32` reduces to `CLFloat32` and instance search sees `CLFloat32`.
 
 `CLFloat32` and `CLComplex32` are structures around the host scalar: logically a device scalar is
 the host value (`toDevice (toHost a) = a` is eta). At run time a device scalar is a `lean_object*`
-in one of two states (plan rule 2, "Settled in Phase 2" in the plan note):
+in one of two states (design rule 2; `docs/design/device-scalars.md`):
 
 * **host**: a `ByteArray` of the `ByteRepr` bytes of the value (4 or 8 bytes). Literals,
   `toDevice` and (later) every operation on host operands give one: no upload, no kernel.
 * **pending**: the one-element `CLBuffer` external object that a device command writes (`ofElem`
   here, kernel results later).
 
-Plan rule 1 applies as for `CLBuffer`: the constructor `ofModel` and the fields `model` and `tag`
+Design rule 1 applies as for `CLBuffer`: the constructor `ofModel` and the fields `model` and `tag`
 are private and appear only in the logical bodies of externs and in proofs. Every function that
 runs is `@[extern]` (the C is `c/numleanopencl_scalar.c`) or a plain definition through `toHost`
 (host data: comparisons, `BEq`, `ToString`, `Repr`, which sync when an operand is pending).
@@ -298,7 +298,7 @@ moves to the host). Its logical semantics is the kernel language's reference at 
 `exp` inside a kernel may give results that differ in the last bit, and **the trusted base is known to be unsound
 for device kernels with elementary functions**: a `native_decide` that compares a device kernel with `exp`, `log`,
 … against its semantics can prove `False` (NumLeanNativeFalse `device/exp`, …). Correctly rounded `exp`/`log`
-shared by host and device would close this; until then it is documented in `README.md`.
+shared by host and device would close this; until then it is documented in `docs/design/device-scalars.md`.
 
 Run time only (`c/numleanopencl_scalar.c`): no logical definition depends on it. -/
 @[extern "numleanopencl_scalar_fn_on_device"]

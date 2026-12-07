@@ -89,7 +89,7 @@ def pendingAtC (xs : CLBuffer Complex64) (i : Nat) : CLComplex64 :=
   if h : i < xs.size then CLComplex64.ofElem xs i h else 0
 
 /-- One scalar kernel: 1 launch, no sync, no bytes; 1 allocation, or 0 when an exclusive pending operand
-is overwritten in place (plan rule 4). -/
+is overwritten in place (design rule 4). -/
 def pendingOk (d : OpenCL.Counters) : Bool :=
   d.kernelLaunches == 1 && d.hostSyncs == 0 && d.bytesUp == 0 && d.bytesDown == 0 && d.allocations ≤ 1
 

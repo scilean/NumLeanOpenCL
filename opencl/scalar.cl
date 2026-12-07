@@ -7,11 +7,11 @@
 // double programs also define NUMLEAN_FP64 (the program cache enables `cl_khr_fp64`). The few constants
 // that differ between the precisions are the macros below (`PI_R`, `TAN_CUTOFF`).
 //
-// Every operand is the triple of plan rule 2: `on_device ? buf[0] : val` (the branch is uniform;
+// Every operand is the triple of design rule 2: `on_device ? buf[0] : val` (the branch is uniform;
 // a host operand is a kernel argument by value, a pending one is read from its buffer). All
 // operands are read before `out[0]` is written and there is no `restrict`, because `out` may
 // alias an operand: the C side passes the `cl_mem` of an exclusive pending operand as `out` and as
-// that operand's buffer (in-place reuse, plan rule 4). The same holds for the cross-type kernels of
+// that operand's buffer (in-place reuse, design rule 4). The same holds for the cross-type kernels of
 // the complex program, where `out` is only aliased with an operand of its own type. One work item,
 // so the result depends on nothing but the operands. No atomics.
 #pragma OPENCL FP_CONTRACT OFF
@@ -83,7 +83,7 @@ static T c_inv(T p) {
 // The elementary functions of NumLean's `Complex32` (`NumLean/Data/Scalars/Complex32/Algebra.lean`),
 // branch by branch and operation by operation: the Lean terms associate to the left
 // (`4 * sx * cx * e` is `((4 * sx) * cx) * e`), `Float32.f` is the OpenCL built-in `f`
-// (plan note (f): device float semantics = host float semantics), `Float32.inf` is `INFINITY`,
+// (`docs/design/device-scalars.md`: device float semantics = host float semantics), `Float32.inf` is `INFINITY`,
 // `Float32.abs` is `fabs`, `x == 0` and `<` are the IEEE comparisons, `isInf`/`isNaN` are
 // `isinf`/`isnan`, and the literals are exact floats.
 

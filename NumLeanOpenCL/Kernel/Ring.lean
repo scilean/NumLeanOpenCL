@@ -24,8 +24,8 @@ lanes of the matrix-vector products, tiles of the matrix products) by the tuning
 They are **definitions, not instances**. The instance `TensorRingOps (CLBuffer K) (CL K)` of this library is the
 one of the hand-written kernels (`Data/Ring/Instances.lean`): at small sizes a method of `tensorRingOpsByLanes`
 is several launches where a hand-written kernel is one, and every launch costs more on the host
-(`ai/notes/kernel_benchmarks.md` has the measurements per operation and size and what NumLean must change;
-`ai/notes/generated_kernels_migration.md` the state of the replacement). To compute with the generated kernels
+(`docs/performance/device.md` has the measurements per operation and size and what NumLean must change;
+`docs/design/kernels.md` the state of the replacement). To compute with the generated kernels
 in a file: `attribute [local instance] NumLean.KernelLang.deviceRingOps32` (the local instance is found before
 the instance of the library).
 

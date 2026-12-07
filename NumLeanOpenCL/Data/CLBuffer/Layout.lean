@@ -10,7 +10,7 @@ public import NumLean.Interface.Spec.TensorTypeLemmas
 
 `copySlice src srcMap dst dstMap` is NumLean's `Vector.copySlice` on device buffers:
 `dst[dstMap i] := src[srcMap i]` for every index `i` of the shape. It runs as the byte-generic
-kernel `copy_layout` of `opencl/layout.cl` (plan rules 7 and 8). The run-time body `copySliceImpl`
+kernel `copy_layout` of `opencl/layout.cl` (design rules 7 and 8). The run-time body `copySliceImpl`
 builds the layout descriptor on the host (extents and strides from `loopShape`/`loopStrides`, the
 offsets as `USize`) and calls the extern
 `copySliceRaw`, which normalises the layouts in C (drops extent-1 axes, merges contiguous axes, and
@@ -26,7 +26,7 @@ An empty shape makes no OpenCL call. No sync.
 device buffer is written in place, a shared one is copied on the device first (original intact), a
 host view is uploaded. `copySliceSelf` reuses `copy_layout` with one `cl_mem` as source and
 destination, `swapSliceSelf` runs `swap_layout`. One parallel pass is enough, without a temporary
-buffer: see the plan note, Settled in Phase 4 (b).
+buffer.
 -/
 
 public section

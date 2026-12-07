@@ -3,7 +3,7 @@ module
 /-!
 # OpenCL runtime
 
-The Lean side of the C runtime core (`c/numleanopencl_runtime.c`, plan rules 4 and 9): setup,
+The Lean side of the C runtime core (`c/numleanopencl_runtime.c`, design rules 4 and 9): setup,
 device information and the operation counters.
 
 The context, device and in-order queue are created on first use. The device is chosen by the
@@ -85,7 +85,7 @@ The list grows with every launch until it is taken. -/
 @[extern "numleanopencl_take_kernel_times"]
 opaque takeKernelTimes : IO (Array KernelTime)
 
-/-- Process-wide counters of the C runtime (plan rule 9). -/
+/-- Process-wide counters of the C runtime (design rule 9). -/
 structure Counters where
   /-- Kernels enqueued. -/
   kernelLaunches : Nat := 0
@@ -177,7 +177,7 @@ opaque buildProgram (name options : @& String) : IO Unit
 opaque programBuilds : IO Nat
 
 /-- Test knob: caps the local (work-group) size of the ring and reduction kernels at `n` (0 removes the
-cap). The results must not depend on it (plan rule 5); the tests run the reductions under several caps
+cap). The results must not depend on it (design rule 5); the tests run the reductions under several caps
 and compare the bits. Process-wide, not reset by `resetCounters`. -/
 @[extern "numleanopencl_debug_set_local_size_cap"]
 opaque debugSetLocalSizeCap (n : @& Nat) : IO Unit

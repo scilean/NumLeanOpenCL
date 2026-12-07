@@ -1,4 +1,4 @@
-// Layout-aware ring kernels (plan rules 2, 5 and 8): `TensorRingOps` on device tensors.
+// Layout-aware ring kernels (design rules 2, 5 and 8): `TensorRingOps` on device tensors.
 //
 // Build options (all required, as for `scalar.cl`): -D T=<scalar type>, -D R=<its real type> and
 // -D IS_COMPLEX=<0|1>. The real programs are `-DT=float -DR=float -DIS_COMPLEX=0` and the same with
@@ -76,7 +76,7 @@ static T s_star(T p) {
 
 #endif
 
-// The value of a scalar argument (plan rule 2): `on_device ? buf[0] : val`.
+// The value of a scalar argument (design rule 2): `on_device ? buf[0] : val`.
 static T scalar_arg(T val, __global const T* buf, int on_device) {
     return on_device ? buf[0] : val;
 }

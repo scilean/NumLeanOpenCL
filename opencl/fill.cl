@@ -4,7 +4,7 @@
 // one typed value per element; every other size copies the pattern byte by byte.
 //
 // The pattern is the kernel argument `value` (for elements of at most MAX_BY_VALUE_BYTES bytes), or element 0 of `value_buf` when `on_device != 0`
-// (plan rule 2: `(value, buf, on_device)`; the branch is uniform over the work items). The kernel
+// (design rule 2: `(value, buf, on_device)`; the branch is uniform over the work items). The kernel
 // only moves bits, and one work item writes one element, so the result does not depend on the
 // work-group size.
 #pragma OPENCL FP_CONTRACT OFF

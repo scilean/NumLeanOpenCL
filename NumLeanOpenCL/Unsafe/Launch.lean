@@ -23,7 +23,7 @@ that is the driver of the kernel language, `NumLeanOpenCL/Kernel/` (its trusted 
 * The kernel's arguments are, in order: the outputs (`__global T*`), the inputs (`__global const T*`), then one
   by-value argument per `ByteArray` of `scalars` (its size is the argument's size; little-endian values).
 * An output is consumed: written in place when it is an exclusive buffer object, copied on the device first when
-  it is shared, uploaded when it is a host `ByteArray` (plan rule 1). Inputs are borrowed. One launch, no sync.
+  it is shared, uploaded when it is a host `ByteArray` (design rule 1). Inputs are borrowed. One launch, no sync.
 * `CLBuffer.launchArgs` is the same launch with the arguments in an order the caller gives, where one buffer may
   be several arguments (a kernel that reads the buffer it stores to). `memoFor` keeps what a driver computes once
   per kernel object.
@@ -88,7 +88,7 @@ unsafe def launchArgs (_source _options _kernel : @& String) (bufs : Array CLBuf
   bufs
 
 /-- `scalarPending x`: **the device scalar `x` is pending**: its object is the one-element device buffer of a device
-command, not the bytes of a host value (plan rule 2). It reads the object only: no sync, nothing counted. -/
+command, not the bytes of a host value (design rule 2). It reads the object only: no sync, nothing counted. -/
 @[extern "numleanopencl_scalar_pending"]
 unsafe def scalarPending {α : Type} (_x : @& α) : Bool := false
 

@@ -11,7 +11,7 @@ import OpenCLTests.RingInstance
 /-!
 # The phase-wide matrix: all ten operations through `TensorRingOps`/`TensorScatterAddOps`
 
-Every operation of Phase 5 is called through the classes (`OpenCLTests.RingInstance.viaSum`, …: the
+Every hand-written ring operation is called through the classes (`OpenCLTests.RingInstance.viaSum`, …: the
 methods under `[TensorRingOps Ks K]` binders, instantiated at `Ks := CLBuffer K` with the hand-written structures
 `HandWritten.tensorRingOps`, `HandWritten.tensorScatterAddOps` as local instances: this is the correctness matrix of
 the reference kernels of `HandWritten/`) on device tensors `(CL Float32)^[…]`, `(CL Complex32)^[…]`,
@@ -602,7 +602,7 @@ def mat (col : Bool) (m k : Nat) : {f : Layout (h(m).prod h(k)) h(m * k) // f.In
 
 def orient (col : Bool) : String := if col then "transposed" else "row-major"
 
-/-- `gemv`, `ger` and `gemm` at the shapes of Phase 5, row-major and transposed. -/
+/-- `gemv`, `ger` and `gemm` at the shapes of the ring tests, row-major and transposed. -/
 def sizesMat (ty : GTy K) : IO Unit := do
   for (m, c) in [(1, 1), (17, 33), (5, 127), (5, 128), (31, 4096), (4096, 31), (1000, 1000)] do
     for col in [false, true] do

@@ -17,15 +17,15 @@ kernels may add in any order, also one that depends on the device. They currentl
 `OpenCL.Spec.tensorSum`/`tensorDot` (`L = 256` lanes, `G = 64` groups, lane sums in index order from `0`,
 then halving trees), the same bits for every work-group size; the tests check them against that tree.
 
-The result is a **pending** device scalar (plan rule 2): 2 launches (stage 1 over `G` work-groups, stage 2
+The result is a **pending** device scalar (design rule 2): 2 launches (stage 1 over `G` work-groups, stage 2
 in one), 2 allocations (the `G` partials, released after the enqueue, and the one-element result), 0
 syncs, 0 bytes up. It can be passed on to another kernel (`tensorScal (tensorSum x) y`) without a sync.
 An empty shape gives the host scalar `+0` with no OpenCL call. A host-view operand is uploaded to a
 temporary; a layout with more than 4 axes after merging is first packed into a contiguous temporary
 (exact data movement: 1 allocation and the launches of `copy_layout`, per operand).
 
-The launchers `tensorSumRaw`, `tensorDotRaw` return `KCL` (they have no `OpenCLType` binder, see "Settled in the PR
-#2 review" in the plan note); their unsafe Lean body is `default`, from a borrowed `[Inhabited KCL]` that the C
+The launchers `tensorSumRaw`, `tensorDotRaw` return `KCL` (they have no `OpenCLType` binder: it would become an extern
+argument); their unsafe Lean body is `default`, from a borrowed `[Inhabited KCL]` that the C
 side ignores (the run-time bodies supply `⟨0⟩`).
 -/
 

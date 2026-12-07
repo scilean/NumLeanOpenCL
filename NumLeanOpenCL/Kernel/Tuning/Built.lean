@@ -31,7 +31,7 @@ process it has one value, and it is the device that computes: the C runtime sele
 (`select_once` in `c/numleanopencl_runtime.c`) and both `selectedDeviceName` and the creation of the context use
 that selection, so the environment cannot move a run to another device after its table was chosen. Between
 processes it is a device choice (`NUMLEAN_OPENCL_DEVICE`, the hardware), like the device itself, whose float
-semantics are assumed to be the host's (`README.md`, "Limitations"). Two processes on two devices whose entries
+semantics are assumed to be the host's (`docs/design/overview.md`, "Limitations"). Two processes on two devices whose entries
 differ compute different (lawful) bits; a proof by `native_decide` that launches device kernels is a claim about the
 device of the process that elaborates it, as every run on a device is. With the default build (no entry) every
 device has the default tables, and the table does not depend on the device at all.

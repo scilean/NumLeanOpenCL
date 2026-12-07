@@ -10,7 +10,7 @@ public import NumLean.Tensor.Notation
 # The hand-written `TensorType (CLBuffer K)`: a reference for the benchmarks
 
 `handWrittenTensorType : TensorType (CLBuffer K)` runs `copySlice`, `copySliceSelf`, `swapSliceSelf` and
-`copyGather` on `(CL K)^[I]` as the hand-written OpenCL kernels of Phase 4 (`CLBuffer.copySlice`, `copySliceSelf`,
+`copyGather` on `(CL K)^[I]` as the hand-written OpenCL kernels (`CLBuffer.copySlice`, `copySliceSelf`,
 `swapSliceSelf`, `copyGather`; `opencl/layout.cl`). It is **not an instance**: the instances of the device scalars
 are kernels of NumLean's language (`Kernel/Copy.lean`); this one is kept to measure them against
 (`attribute [local instance] NumLean.handWrittenTensorType`).

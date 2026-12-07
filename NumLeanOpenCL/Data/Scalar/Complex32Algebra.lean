@@ -7,7 +7,7 @@ public import NumLeanOpenCL.Data.Scalar.Complex32Functions
 /-!
 # NumLean's scalar classes on `CLComplex32`
 
-The instances the tensor algebra needs for complex tensors (plan note, "Settled in Phase 2", (b)):
+The instances the tensor algebra needs for complex tensors (`docs/design/device-scalars.md`):
 casts, `AddGroupOps`, `GroupOps`, `FieldOps` (so `RingOps`), `RNorm CLComplex32 CLFloat32`,
 `RCOps CLFloat32 CLComplex32`,
 `ComplexPairOps`, `Axpy` (complex and real) and the mixed `SMul Float32` / `SMul Complex32`. They

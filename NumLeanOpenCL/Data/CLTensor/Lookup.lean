@@ -20,7 +20,7 @@ destinations, no sync; `c/numleanopencl_lookup.c`).
   destination, which adds its sources in increasing `i` from `dst[j]`: exactly the fold's order, no atomics), in
   place when `dst` is exclusive, nothing up, no sync.
 
-Plan rule 1 applies: the constructor and the fields of `CLLookupMap` are private and used only by the logical
+Design rule 1 applies: the constructor and the fields of `CLLookupMap` are private and used only by the logical
 bodies of the externs.
 -/
 

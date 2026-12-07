@@ -10,13 +10,13 @@ public import NumLean.Interface.Host.Internal.Buffer
 `CLBuffer K` is an OpenCL device buffer of elements of `K`, stored as by `ByteRepr K n`. Its
 logical model is NumLean's host `Buffer K`; at run time it is an external object of the C runtime
 (`c/numleanopencl_buffer.c`): a `cl_mem`, the element byte size, the element count and the
-capacity. Plan rule 1 keeps this sound:
+capacity. Design rule 1 (`docs/design/overview.md`) keeps this sound:
 
 * The constructor `ofModel` and the field `model` are private. They appear only in logical bodies
   and proofs in this module. Later modules write logical bodies through `ofBuffer`/`toBuffer`.
 * Every function on `CLBuffer` that runs is `@[extern]`, or `@[implemented_by]` an `unsafe`
   function that calls only externs. A single-field structure is represented by its field, so the
-  value passed around is the external object (checked in the generated C, see the plan note).
+  value passed around is the external object (checked in the generated C when the design was fixed).
 * Every extern also accepts a host `ByteArray` (a `Buffer K`) in place of the external object and
   treats it as a host-resident buffer. A leaked logical path is then slow, not a crash.
 
@@ -33,7 +33,7 @@ namespace NumLean
 
 /-- A device buffer of elements of `K`, each stored in `n` bytes as given by `ByteRepr K n`.
 
-Logically it is the host buffer `Buffer K` (plan rule 1). At run time it is an external object
+Logically it is the host buffer `Buffer K` (design rule 1). At run time it is an external object
 (`cl_mem`, byte size per element, element count, capacity) created and consumed only by
 `@[extern]` functions; the private `ofModel`/`model` are used only in logical bodies and proofs.
 Every extern also accepts a host `ByteArray` in place of the external object. -/

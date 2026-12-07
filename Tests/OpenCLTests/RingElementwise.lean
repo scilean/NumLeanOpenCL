@@ -14,7 +14,7 @@ say that this is the logical body).
 
 **Tolerance.** The kernels compute exactly the logical body (`a * x`, `y + a * x`, complex `*` as
 `⟨a*c - b*d, a*d + b*c⟩`, one operation per statement, `FP_CONTRACT OFF`), so the results are expected
-to be bit-identical to the host (plan rule 5). The failing tolerance is **2 ulp per float component**
+to be bit-identical to the host (design rule 5). The failing tolerance is **2 ulp per float component**
 (both NaN counts as equal); the number of elements whose bits differ and the largest ulp distance are
 printed for every case. The data are finite, without subnormals, and the products do not overflow.
 
@@ -26,7 +26,7 @@ and a rank-5 shape whose layouts do not merge (host loop over the outer axis: 3 
 `tensorAxpySelf` runs on disjoint ranges of one buffer: the even and the odd elements, two columns of a
 matrix, two blocks (also adjacent), two rows, two halves of `2n` elements (`n = 0, 1, 31, 4096, 10^6`),
 a broadcast source and an empty shape, in both directions where both layouts are injective (the layouts
-and disjointness proofs of Phase 4's `runSelfAll`). `tensorMul` runs on the layouts of `tensorAxpy`.
+and disjointness proofs of `runSelfAll`). `tensorMul` runs on the layouts of `tensorAxpy`.
 
 `tensorGer` (`A[amap (i,j)] := A + (alpha * x[xmap i]) * y[ymap j]`, kernel `ring_ger` over `rows ++ cols`
 with three layouts) runs on 1×1, 17×33, 1000×1000, rank-2 row and column groups (`h(4,5)` × `h(3,6)`), a

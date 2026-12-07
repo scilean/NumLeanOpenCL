@@ -1,4 +1,4 @@
-// The buffer external class (plan rule 1): `CLBuffer K` at run time, and its first externs
+// The buffer external class (design rule 1): `CLBuffer K` at run time, and its first externs
 // `ofBuffer`, `toBuffer`, `size` (`NumLeanOpenCL/Data/CLBuffer/Basic.lean`).
 //
 // Every extern on `CLBuffer K` is called `f(n, inst, x, ...)`: `n` is the element byte size (a
@@ -490,7 +490,7 @@ static cl_int copy_buffer(cl_mem src, cl_mem dst, size_t bytes) {
     return e;
 }
 
-// The capacity, in elements, of a buffer grown to hold `count + 1` elements: see the plan note.
+// The capacity, in elements, of a buffer grown to hold `count + 1` elements.
 static size_t grown_capacity(size_t count) {
     if (count > (SIZE_MAX / 2 - 1)) lean_internal_panic_out_of_memory();
     return 2 * count + 1;

@@ -30,7 +30,7 @@ tensor algebra of the complex device scalars by generated kernels.
 
 They are **definitions, not instances**: the instance of this library for complex device tensors is the one of
 the hand-written kernels (`Data/Ring/Instances.lean`), which is faster where the generated side reduces serially
-(`ai/notes/kernel_benchmarks.md`). To compute with the generated kernels in a file:
+(`docs/performance/device.md`). To compute with the generated kernels in a file:
 `attribute [local instance] NumLean.KernelLang.deviceCxRingOps32`.
 
 ## What is trusted

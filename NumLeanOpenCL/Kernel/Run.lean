@@ -71,7 +71,7 @@ arguments bound as `DevPlan.launch` binds them and the integers that `Kernel.dev
   The semantics evaluates them with `ROps (CL K)`, the scalar functions, whose logical bodies are the host's C
   library (`Data/Scalar/Float32.lean`), while a generated kernel calls the device's built-ins, which differ in the
   last bit on some arguments. A `native_decide` over a device kernel with an elementary function can prove `False`;
-  accepted and documented (`NumLean.scalarFnOnDevice`, `Data/Scalar/Basic.lean`; `README.md`, Limitations). **The
+  accepted and documented (`NumLean.scalarFnOnDevice`, `Data/Scalar/Basic.lean`; `docs/design/overview.md`, "Limitations"). **The
   device compiler does not evaluate them when it builds a kernel**: NVIDIA's compiler folded `exp(0.7f)` (and other
   calls on literals) with other bits than the device computes at run time (NumLeanNativeFalse
   `device/device-fn/literals`), so the printer passes an argument that reads no memory through `k_opq` (a `volatile`
@@ -83,7 +83,7 @@ arguments bound as `DevPlan.launch` binds them and the integers that `Kernel.dev
 * the packed text (`packText`, `Kernel/Plan.lean`): a rewrite of the header of the text that NumLean prints, in
   which the integers by value are the components of vectors of 16 bound to their names as the first declarations
   of the body, every `real` by value is a value and a pointer (`const T q = q_d ? q_d[0] : q_h`: a pending device
-  scalar is read on the device from its one-element buffer, plan rule 2, a host one is its value with a null
+  scalar is read on the device from its one-element buffer, design rule 2, a host one is its value with a null
   pointer), and, for a launch that stores into the buffer of an input, the output is that input's pointer (not
   proved; a header of another form is launched as printed, and a pending `real` is then read back: one sync);
 * the launch on the objects (`CLBuffer.kfast`, `kfastRegister`, `kfastDecide`; `numleanopencl_kfast*` in

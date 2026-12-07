@@ -1,4 +1,4 @@
-// `tensorGemv` (plan rules 2, 5 and 8): `y[ymap i] := alpha * dot i + beta * y[ymap i]` with the row dot
+// `tensorGemv` (design rules 2, 5 and 8): `y[ymap i] := alpha * dot i + beta * y[ymap i]` with the row dot
 // `dot i` in the order of `OpenCL.Spec.gemvRowDot` (`NumLeanOpenCL/Spec/Gemv.lean`).
 //
 // Build options (all required, those of `ring.cl`): -D T=<scalar type>, -D R=<its real type> and
@@ -99,7 +99,7 @@ static T s_muladd(T acc, T p, T q) {
 }
 #endif
 
-// The value of a scalar argument (plan rule 2): `on_device ? buf[0] : val`.
+// The value of a scalar argument (design rule 2): `on_device ? buf[0] : val`.
 static T scalar_arg(T val, __global const T* buf, int on_device) {
     return on_device ? buf[0] : val;
 }
@@ -311,7 +311,7 @@ __kernel void gemv_split_final(__global const T* A, ulong aoff, __global T* y, u
 // `g` is row `g % rtotal` of slice `g / rtotal`; it folds the columns of its slice in increasing order from `0`
 // (`acc = acc + A[row, j] * x[j]`). `gemv_cm` (one slice, the whole row: NumLean's sequential order, as `gemv_short`)
 // writes `y`; `gemv_cm_partial` writes `partials[row * splits + s]`, which `gemv_split_final` adds in slice order (an
-// order other than the spec's tree for long rows: an admissible value, Phase 8). The rows are rank 1 here.
+// order other than the spec's tree for long rows: an admissible value). The rows are rank 1 here.
 static T gemv_cm_fold(__global const T* A, ulong ai, __global const T* x, ulong xoff, ulong start, ulong end,
                       ulong acs, ulong xs) {
     T acc = s_zero();

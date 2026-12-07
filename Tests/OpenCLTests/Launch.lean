@@ -11,7 +11,7 @@ two-output kernel on a `Float32` and a `Float64` buffer, against the host comput
 
 * an exclusive output is written in place: 1 launch, 0 allocations, 0 syncs, 0 bytes up;
 * a shared output is copied first (1 allocation) and the other holder keeps its elements;
-* a host `ByteArray` as output or input (plan rule 1) is uploaded;
+* a host `ByteArray` as output or input (design rule 1) is uploaded;
 * the program is built once per text: the second launch builds nothing;
 * a global size 0 makes no OpenCL call; an explicit local size gives the same bits.
 -/

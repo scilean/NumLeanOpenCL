@@ -6,7 +6,7 @@ import NumLeanOpenCL
 
 Round trips `Buffer Float32 → CLBuffer Float32 → Buffer Float32`, the exact counter deltas of
 `ofBuffer`, `toBuffer` and `size`, and a host `ByteArray` passed where a device buffer is expected
-(plan rule 1); `uninit` and `replicate` for every element size class (1, 2, 4, 8, 16 bytes, a
+(design rule 1); `uninit` and `replicate` for every element size class (1, 2, 4, 8, 16 bytes, a
 padded product, and a 12-byte product for the byte loop), with the counters and the exclusive
 in-place path of `replicateInto`; `push` and `pop`: in-place reuse when exclusive (allocation counts
 against the growth policy), copy-on-write when shared, and host views; `append` and `extract`

@@ -21,8 +21,8 @@ logical bodies are NumLean's generic definitions at `Ks := CLBuffer K`; `tensorS
 **It is not an implementation of the library**: the instances `TensorRingOps (CLBuffer K) (CL K)` are NumLean's
 kernel language (`Kernel/RingInstance.lean`). These kernels are kept, built and tested for correctness, as the
 reference that the generated kernels are measured against (`Benchmarks/RingBenchmark.lean`, side `hand`;
-`ai/notes/kernel_benchmarks.md`): the gaps between the two are the optimisation backlog of the generated side
-(`ai/notes/generated_kernels_migration.md`). To compute with them in a file:
+`docs/performance/device.md`): the gaps between the two are the optimisation backlog of the generated side
+(`docs/design/kernels.md`). To compute with them in a file:
 `attribute [local instance] NumLean.HandWritten.tensorRingOps`.
 
 NumLean's rounding laws hold for it (`HandWritten/Ring/Rounding.lean`).

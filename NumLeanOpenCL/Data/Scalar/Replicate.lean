@@ -7,7 +7,7 @@ public import NumLeanOpenCL.Data.CLBuffer.Replicate
 # Fill from a device scalar
 
 `CLFloat32.replicate m x` and `CLComplex32.replicate m x` are `m` copies of a device scalar as a
-device buffer, by one launch of `opencl/fill.cl` (plan rule 2's `alpha` convention):
+device buffer, by one launch of `opencl/fill.cl` (design rule 2's `alpha` convention):
 
 * a host `x` is the by-value pattern: 0 bytes up;
 * a pending `x` gives its `cl_mem` as the device pattern: no sync and no upload, the in-order queue

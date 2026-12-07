@@ -7,7 +7,7 @@ public import NumLean.Storage.Buffer.OpsLemmas
 /-!
 # `CLBuffer`: `push`, `pop` and `emptyWithCapacity`
 
-Both consume the buffer and reuse its memory when it is exclusive (plan rule 4).
+Both consume the buffer and reuse its memory when it is exclusive (design rule 4).
 
 * `pushPattern xs pattern h` appends the one element of the host buffer `pattern`.
   * `xs` exclusive and its capacity has room: the element is written at offset `size * n` by a

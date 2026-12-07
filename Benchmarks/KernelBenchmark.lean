@@ -24,7 +24,7 @@ place):
   kernel, a fresh output that is not filled).
 
 The generated gemv is launched on row-major operands directly, without the scaling by `alpha` of
-`Ops.gemvNewByLanes`. See `ai/notes/generated_kernels_migration.md`.
+`Ops.gemvNewByLanes`. See `docs/design/kernels.md`.
 
 **Method.** `IO.monoNanosNow` around a trial: `reps` calls enqueued one after the other (axpy is threaded on its
 output, so it runs in place; the others make a fresh result per call), then one blocking read of one element of

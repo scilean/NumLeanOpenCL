@@ -106,7 +106,7 @@ def generated (act : IO Unit) : IO Nat := do
 
 /-- **The launches of one call of every method of `deviceRingOps32`** on row-major operands (the updated tensor
 held by the call alone): the launches of generated code, the other launches (fills of the tensors of zeros that
-`tensorRingOpsByLanes` makes), the allocations. Printed (they are what `ai/notes/kernel_benchmarks.md`
+`tensorRingOpsByLanes` makes), the allocations. Printed (they are what `docs/performance/device.md`
 reports) and pinned: a change of NumLean's operations or of the driver that changes them shows here. -/
 def launchCounts : IO Unit := do
   let T : TensorRingOps (CLBuffer Float32) CLFloat32 := deviceRingOps32

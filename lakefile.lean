@@ -6,7 +6,7 @@ package NumLeanOpenCL where
   leanOptions := #[
     ⟨`backward.do.legacy, false⟩
   ]
-  -- NumLean's generic code specialised here calls `fma` (`NumLean/Interfaces/README.md`)
+  -- NumLean's generic code specialised here calls `fma` (NumLean's `docs/README.md`, "Using NumLean from another Lake project")
   moreLeancArgs := #["-mfma", "-ffp-contract=off"]
 
 -- NumLean's `kernel-port` 9df52bd2: the tuning tables fixed at build time (`Kernel/Tuning.lean`), the stop of a launch

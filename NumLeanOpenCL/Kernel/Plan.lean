@@ -304,7 +304,7 @@ buffer of the launch is one argument (a second argument on the same memory costs
 
 **A `real` by value is a pair** in the packed text: `T q_h, __global const T* q_d`, and the body begins with
 `const T q = q_d ? q_d[0] : q_h;`. A host device scalar is passed as its value with a null pointer; a pending
-one (the result of a device command, plan rule 2) as its one-element buffer, read on the device: no sync. -/
+one (the result of a device command, design rule 2) as its one-element buffer, read on the device: no sync. -/
 
 /-- The component number `k < 16` of a vector of 16, as OpenCL names it. -/
 def packComp (k : Nat) : String :=

@@ -19,7 +19,7 @@ device buffer), on normal values, ±0, subnormals, ±∞, NaN and extreme magnit
   mismatches are printed (count, maximal ulp distance, the first few) and never fail the test;
 * the phase's counts: chains of 10 operations on host and pending scalars, `toHost` and
   `decide (s < tol)`, and determinism of a repeated chain;
-* in-place reuse (plan rule 4): an exclusive pending operand (the first, else the second) is
+* in-place reuse (design rule 4): an exclusive pending operand (the first, else the second) is
   overwritten by the result: 0 allocations; a shared one is never written (1 allocation, and it
   reads back unchanged); results equal the non-in-place results bitwise.
 
@@ -321,7 +321,7 @@ def operand (m : Mode) (x : Float32) : IO (CLFloat32 × IO.Ref (Option CLFloat32
     return (default, ← IO.mkRef (some p))
 
 /-- The operand as passed to the operation: an exclusive one is taken out of its reference, as
-Phase 1's in-place tests do. -/
+the in-place tests of `OpenCLTests.CLBuffer` do. -/
 def fetch (m : Mode) (h : CLFloat32) (r : IO.Ref (Option CLFloat32)) : IO CLFloat32 :=
   match m with
   | .excl => r.modifyGet fun o => (o.getD default, none)

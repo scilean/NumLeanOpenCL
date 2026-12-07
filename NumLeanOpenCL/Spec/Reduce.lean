@@ -3,7 +3,7 @@ module
 public import NumLean
 
 /-!
-# The fixed reduction tree (plan rule 5)
+# The fixed reduction tree (design rule 5)
 
 `treeReduce` is the order in which the OpenCL reduction kernels currently add (`tensorSum`, `tensorDot` and
 the unsplit row dots of `tensorGemv`); the tests compare the kernels against it. It is no longer their
@@ -89,7 +89,7 @@ def reduceLaneTerms : Nat := 32
 
 /-- `log₂` of the work-groups of the sum tree for `N` terms, a function of the length only (`c/numleanopencl_ring.c`,
 `numleanopencl_reduce_groups`): from `reduceLog2Groups`, one more for every doubling `2^lgG · 2^lgL · reduceLaneTerms < N`,
-at most `reduceMaxLog2Groups`. More groups keep the device's memory busy (plan note, Phase 11). -/
+at most `reduceMaxLog2Groups`. More groups keep the device's memory busy (`docs/performance/hand-written.md`, 2026-11-19). -/
 def reduceLog2GroupsFor (N : Nat) : Nat :=
   reduceLog2Groups + ((List.range (reduceMaxLog2Groups - reduceLog2Groups)).filter fun k =>
     2 ^ (reduceLog2Groups + k) * 2 ^ reduceLog2Lanes * reduceLaneTerms < N).length

@@ -238,7 +238,7 @@ end RawRed
 
 /-- The maximum of `f` over the `m + 1` entries of the layout: logically NumLean's `ArrayType.tensorMapMax` (the
 left fold of `ROps.max` from the first entry); at run time the order-preserving tree of `maxEntry`, which is that
-fold for every group count (`ROps.max` is associative with identity `-∞`, Phase 9 (a)). -/
+fold for every group count (`ROps.max` is associative with identity `-∞`, `Spec/MaxFloat32.lean`). -/
 @[expose, implemented_by tensorMapMaxImpl]
 def tensorMapMax {K : Type} {e : Nat} [ByteRepr K e] [NeZero e] {KCL : Type} [OpenCLType K KCL]
     [CLScalar K (CL K)] [HasDefaultFlatRepr (CL K) (CLBuffer K)] [ROps (CL K)] [CLKernelScalar K]

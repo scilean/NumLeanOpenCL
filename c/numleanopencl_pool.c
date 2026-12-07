@@ -4,7 +4,7 @@
 // plain read-write buffers (`CL_MEM_READ_WRITE`, no host pointer) are allocated in size classes, and a
 // released one is kept and handed to the next request of its class instead of being freed.
 //
-// Safety: there is one in-order queue (plan rule 4), so every command of a later owner runs after every
+// Safety: there is one in-order queue (design rule 4), so every command of a later owner runs after every
 // command of the earlier one; a buffer may be pooled while commands that use it are pending. The contents
 // of a new buffer are unspecified in OpenCL anyway. Nothing observable changes: the counters count requests
 // (`allocations` is the same with or without the pool), results and syncs are the same.

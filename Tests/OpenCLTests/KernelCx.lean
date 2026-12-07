@@ -27,7 +27,7 @@ elsewhere it is copied once and the other holder keeps its contents: also for a 
 while it was shared (two buffer objects on one `cl_mem`).
 
 The counters of one call of every method are printed (`launch counts`): they are what
-`ai/notes/kernel_benchmarks.md` reports.
+`docs/performance/device.md` reports.
 -/
 
 open NumLean NumLean.KernelLang NumLean.Tensor

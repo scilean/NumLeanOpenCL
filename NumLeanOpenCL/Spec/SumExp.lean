@@ -77,7 +77,7 @@ end Map
 
 /-- Over a commutative monoid the tree is the sum of the terms over all positions of the shape: the
 tree and NumLean's sequential `sumExpSub` differ only in the order of the additions (and so, on floating
-point, in their rounding errors, bounded in the plan note). -/
+point, in their rounding errors). -/
 theorem sumExpSubWith_eq_sum [AddCommMonoid K] [Sub K] (ex : K → K) {n : Nat} (xs : Tensor K (Fin n))
     (xmap : Layout shape h(n)) (m : K) :
     sumExpSubWith ex xs xmap m = ∑ i : FinHTuple shape, ex (xs.atLayout xmap i - m) := by

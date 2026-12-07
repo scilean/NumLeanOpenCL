@@ -11,7 +11,7 @@ public import NumLean.Interface.Host.Internal.Complex64.RealAction
 
 The 64-bit counterparts of `CLFloat32` and `CLComplex32` (`Scalar/Basic.lean`), with the same two
 run-time states (a host `ByteArray` of 8 or 16 bytes, or a pending one-element device buffer), the
-same plan rule 1 discipline and the same externs (`c/numleanopencl_scalar.c`). `CL Float64` reduces
+same design rule 1 discipline and the same externs (`c/numleanopencl_scalar.c`). `CL Float64` reduces
 to `CLFloat64` and `CL Complex64` to `CLComplex64`.
 
 Arithmetic on pending 64-bit scalars and the tensor kernels at these types need a device with

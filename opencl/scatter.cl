@@ -1,4 +1,4 @@
-// `tensorScatterAdd` (plan rules 5 and 8): NumLean's ordered scatter-add `Vector.tensorScatterAdd`,
+// `tensorScatterAdd` (design rules 5 and 8): NumLean's ordered scatter-add `Vector.tensorScatterAdd`,
 // `dst[dstMap i] := dst[dstMap i] + src[srcMap i]` for `i` in row-major order of the shape. Deterministic in
 // source order per destination, without atomics.
 //

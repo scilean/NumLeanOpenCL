@@ -27,20 +27,20 @@ seeds `0, 1000, …, 4000` for the five operands `x y z w v`.
   recomputed and read outside the counted region; the reductions are deterministic) are compared **bit for
   bit**; any mismatch fails.
 * `inner x y` against NumLean's sequential `inner Float32 xH yH`: `|gpu − seq| ≤ 2·γ(N+2)·W + (N+2)·2^-126`,
-  `W = Σ|xᵢ yᵢ|` (the Phase 5 sanity bound, `OpenCLTests.RingReduce.seqBound`). The bitwise comparison
+  `W = Σ|xᵢ yᵢ|` (the sanity bound `OpenCLTests.RingReduce.seqBound`). The bitwise comparison
   and the ulp distance are printed, not checked.
 * `rnorm x = sqrt (inner x x)` (NumLean's `Tensor.instRNorm`; the real part is the identity) against the
   host `RNorm.rnorm xH`. With `dHat` the device dot, `d` the sequential one, `rHat = sqrt_dev dHat`,
   `r = sqrt d`: `|rHat − r| ≤ |√dHat − √d| + |rHat − √dHat| + |√dHat − rHat_host| + …`. The first term is
   `|dHat − d| / (√dHat + √d) ≤ B / (rHat + r)` with `B` the dot bound above (`W = Σ xᵢ²`); the device `sqrt` is
-  within 5 ulp of the host's (Phase 2 tolerance), the host one is correctly rounded (`2^-24` relative
+  within 5 ulp of the host's (the tolerance of `OpenCLTests.ScalarOps`), the host one is correctly rounded (`2^-24` relative
   each). So the checked bound is `B/(rHat + r) + 7·2^-23·max(rHat, r) + 2^-148` (`rHat = r = 0` requires equality).
   Besides, `rHat` is checked within 5 ulp of the host `sqrt` of the device dot `dHat`.
 * `(rnorm x)⁻¹` is checked within 3 ulp of the host `(rHat)⁻¹` (device division is within 2.5 ulp).
 
 **Counters.** The exact `OpenCL.Counters` delta of evaluating each expression on exclusive device operands
 is asserted (`hostSyncs = 0`, `bytesDown = 0`, `scalarTransfers = 0` everywhere); launches, allocations and
-bytes up are the observed ones (table in the plan note, "Settled in Phase 6 (a)"). The readback is exactly
+bytes up are the observed ones (the table of `docs/design/overview.md`, "What the operations cost"). The readback is exactly
 one sync (`Tensor.toHost`: `n·4` bytes down; `OpenCLType.toHost` of a pending scalar: one sync), a pending
 scalar read twice is two syncs, and each case run twice on fresh operands gives the same bits. For `n = 0`
 every expression costs nothing (an empty shape launches no kernel, reductions give host scalars).

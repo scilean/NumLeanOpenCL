@@ -1,4 +1,4 @@
-// The fixed reduction tree of plan rule 5 (`NumLeanOpenCL/Spec/Reduce.lean`): `tensorSum` and
+// The fixed reduction tree of design rule 5 (`NumLeanOpenCL/Spec/Reduce.lean`): `tensorSum` and
 // `tensorDot` on device tensors, in two launches.
 //
 // Build options (all required, those of `ring.cl`): -D T=<scalar type>, -D R=<its real type> and

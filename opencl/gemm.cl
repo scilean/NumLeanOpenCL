@@ -1,4 +1,4 @@
-// `tensorGemm` (plan rules 2, 5 and 8): `C[cmap (i, j)] := alpha * acc + beta * C[cmap (i, j)]` with
+// `tensorGemm` (design rules 2, 5 and 8): `C[cmap (i, j)] := alpha * acc + beta * C[cmap (i, j)]` with
 // `acc = 0; acc = acc + A[i, k] * B[k, j]` for `k = 0, 1, …, K - 1` in index order: exactly NumLean's
 // `Vector.tensorGemm`, so the logical body is NumLean's generic `ArrayType.tensorGemm`.
 //
@@ -130,7 +130,7 @@ static T s_conj(T p) {
 #define STORE_C(ci, acc) (C[(ci)] = s_mul(alpha, (acc)))
 #endif
 
-// The value of a scalar argument (plan rule 2): `on_device ? buf[0] : val`.
+// The value of a scalar argument (design rule 2): `on_device ? buf[0] : val`.
 static T scalar_arg(T val, __global const T* buf, int on_device) {
     return on_device ? buf[0] : val;
 }

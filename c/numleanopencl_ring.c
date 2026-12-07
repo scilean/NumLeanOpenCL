@@ -1,4 +1,4 @@
-// Layout-aware ring kernels (plan rules 2, 5 and 8): the externs of
+// Layout-aware ring kernels (design rules 2, 5 and 8): the externs of
 // `NumLeanOpenCL/Data/Ring/Elementwise.lean` and the launcher shared by every ring kernel. Kernels in
 // `opencl/ring.cl`; the layout descriptor and its normalisation are those of
 // `c/numleanopencl_layout.c`.
@@ -302,7 +302,7 @@ LEAN_EXPORT lean_obj_res numleanopencl_ring_mul(b_lean_obj_arg n, b_lean_obj_arg
 // The groups of the sum tree for `total` terms, a function of the length only (`Spec.reduceLog2GroupsFor`): from
 // 2^NUMLEANOPENCL_REDUCE_LOG2_GROUPS, doubled while a lane would add more than NUMLEANOPENCL_REDUCE_LANE_TERMS terms, at
 // most 2^NUMLEANOPENCL_REDUCE_MAX_LOG2_GROUPS (the local buffer of stage 2). Few groups leave a device memory-latency
-// bound: 64 groups read 10^8 Float32 at about 200 GB/s, 1024 at the copy bandwidth (RTX 5070 Ti, plan note Phase 11).
+// bound: 64 groups read 10^8 Float32 at about 200 GB/s, 1024 at the copy bandwidth (RTX 5070 Ti, 2026-11-19, `docs/performance/hand-written.md`).
 size_t numleanopencl_reduce_groups(size_t total) {
     size_t g = (size_t)1 << NUMLEANOPENCL_REDUCE_LOG2_GROUPS;
     while (g < ((size_t)1 << NUMLEANOPENCL_REDUCE_MAX_LOG2_GROUPS) &&

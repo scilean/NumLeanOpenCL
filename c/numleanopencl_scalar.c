@@ -1,4 +1,4 @@
-// Device scalars (plan note, "Settled in Phase 2"): `CLFloat32`, `CLComplex32`, `CLFloat64` and
+// Device scalars (`docs/design/device-scalars.md`): `CLFloat32`, `CLComplex32`, `CLFloat64` and
 // `CLComplex64` at run time, and the externs of `NumLeanOpenCL/Data/Scalar/Basic.lean` / `Basic64.lean`.
 //
 // A device scalar is a `lean_object*`: a host `ByteArray` of the value's `ByteRepr` bytes (the

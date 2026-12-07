@@ -17,10 +17,10 @@ the shape, in the order of the `Vector.tensor*` definitions, which is what the k
 of `x` are 0 on the column axes and those of `y` 0 on the row axes), computing `A + (alpha * x) * y`
 as written in `Vector.tensorGer`.
 `tensorAxpySelf` is one pass over one buffer: the destination layout is injective and disjoint from
-the source layout, so no work item reads an element another one writes (the argument of Phase 4's
+the source layout, so no work item reads an element another one writes (the argument of
 `copySliceSelf`).
 
-Every operation has three layers (the pattern of the phase, plan note "Settled in Phase 5", (b)):
+Every operation has three layers:
 
 1. the launcher `…Raw`, an `@[extern] unsafe def` with the element size and `ByteRepr` borrowed
    (`{e : @& Nat} [_inst : @& ByteRepr K e]`), the scalar kind, the scalar borrowed (`@& KCL`), the
@@ -32,7 +32,7 @@ Every operation has three layers (the pattern of the phase, plan note "Settled i
    where `…Impl` rebuilds the tensor from `…Buf` with `CLScalar.tensorOfBuffer` and the real size
    proof (no `lcProof`, no `unsafeCast`).
 
-The scalar is dual (plan rule 2): a host scalar is a kernel argument by value (0 bytes up, so
+The scalar is dual (design rule 2): a host scalar is a kernel argument by value (0 bytes up, so
 `tensorScal 2 x` uploads nothing), a pending scalar is read by the kernel from its buffer (no sync).
 The output is consumed: an exclusive device buffer is written in place (1 launch, 0 allocations), a
 shared one is copied on the device first (1 allocation, the original intact), a host view is

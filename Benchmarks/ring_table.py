@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The tables of `ai/notes/kernel_benchmarks.md` from the `RESULT` lines of `lake exe ringBenchmark` and of
+"""The tables of `docs/performance/device.md` from the `RESULT` lines of `lake exe ringBenchmark` and of
 `Benchmarks/cublas/cublas_bench`:
 
     lake exe ringBenchmark > ring.txt

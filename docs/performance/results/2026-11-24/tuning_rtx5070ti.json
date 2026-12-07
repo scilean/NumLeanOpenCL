@@ -1,5 +1,5 @@
 {
-  "comment": "The device tuning constants of NumLean's kernels (hard-coded in NumLean core) with the measurements that chose them, for the NVIDIA GeForce RTX 5070 Ti (70 compute units, OpenCL 3.0 CUDA, driver 580.196.07). Data for a later device tuning table; nothing reads this file. Times in microseconds per call, device time unless noted. See ai/notes/kernel_benchmarks.md, 'The third pass'.",
+  "comment": "The device tuning constants of NumLean's kernels (hard-coded in NumLean core) with the measurements that chose them, for the NVIDIA GeForce RTX 5070 Ti (70 compute units, OpenCL 3.0 CUDA, driver 580.196.07). Data for a later device tuning table; nothing reads this file. Times in microseconds per call, device time unless noted. See docs/performance/device.md, 'The third pass'.",
   "device": "NVIDIA GeForce RTX 5070 Ti",
   "constants": {
     "Ops.gemmTileD": {

@@ -5,7 +5,7 @@ public import NumLeanOpenCL.Data.Scalar.Float64
 /-!
 # NumLean's scalar classes on `CLFloat64`
 
-The instances the tensor algebra needs (plan note, "Settled in Phase 2", (b)): casts, `AddGroupOps`,
+The instances the tensor algebra needs (`docs/design/device-scalars.md`): casts, `AddGroupOps`,
 `GroupOps`, `FieldOps` (so `RingOps`), `Star`, `RNorm`, `RCOps CLFloat64 CLFloat64`, `ROps CLFloat64`, `Axpy` and the mixed `SMul Float64
 CLFloat64`. They follow NumLean's instances for `Float64` (`NumLean/Data/Scalars/Float64/Algebra.lean`),
 with the device ops of the earlier modules. No laws beyond the literal ones that `RCOps`/`ROps`

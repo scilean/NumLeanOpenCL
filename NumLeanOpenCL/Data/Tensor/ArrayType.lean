@@ -6,7 +6,7 @@ public import NumLeanOpenCL.Data.Scalar
 /-!
 # `ArrayType (CLBuffer K) (CL K)`: device buffers as tensor storage
 
-Plan rule 3: the storage of a GPU tensor is chosen by its element type. `HasDefaultFlatRepr (CL K)
+Design rule 3: the storage of a GPU tensor is chosen by its element type. `HasDefaultFlatRepr (CL K)
 (CLBuffer K)` and `ArrayType (CLBuffer K) (CL K)` make `(CL K)^[I]` a `Tensor` stored in a device
 buffer, and element access `x[i]` a device scalar made by a device-side copy (no sync).
 
@@ -15,10 +15,9 @@ It carries the four operations between a device buffer and a device scalar that 
 byte-generic (a device scalar is a host `ByteArray` or a one-element `CLBuffer K` at run time, so
 they are per scalar type in C), with their laws against `Buffer`:
 
-* `ofElem xs i`: element `i` as a pending scalar, 1 allocation, 0 syncs (Phase 2);
-* `setElem xs i x`, `pushElem xs x`: `x` into the buffer, in place when `xs` is exclusive (Phase 3,
-  "Settled in Phase 3", (b));
-* `replicate m x`: `m` copies of `x` by the fill kernel (Phase 2).
+* `ofElem xs i`: element `i` as a pending scalar, 1 allocation, 0 syncs;
+* `setElem xs i x`, `pushElem xs x`: `x` into the buffer, in place when `xs` is exclusive;
+* `replicate m x`: `m` copies of `x` by the fill kernel.
 
 The `ArrayType` instance is generic in the scalar type. Its other operations are the byte-generic
 `CLBuffer` externs (`size`, `pop`, `append`, `swap`, `emptyWithCapacity`). `toArray`/`ofArray` are
@@ -220,7 +219,7 @@ theorem getElem_toArray_ofFnBlocks (m w : Nat) {α : Type} (f : Fin m → α) (g
 
 end CLScalar
 
-/-- Device buffers store device scalars (plan rule 3). `get`/`uget` are `ofElem` (a device-side
+/-- Device buffers store device scalars (design rule 3). `get`/`uget` are `ofElem` (a device-side
 copy, 0 syncs), `set`/`uset`/`push` write a device scalar in place when the buffer is exclusive,
 `pop`, `append`, `swap` and `emptyWithCapacity` are the byte-generic `CLBuffer` externs and
 `replicate` is the fill kernel. `toArray` is the specification view (one sync); `ofFn` and

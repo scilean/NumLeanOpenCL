@@ -17,8 +17,8 @@ the squared Frobenius norm) printed from NumLean's two-sorted tree into the prel
   of `kcmap.cl` (`c_add`, `c_sub`, `c_mul`, `c_div`, `c_neg`, `c_conj`, `c_make`, `c_abs`), which are the device
   scalars' formulas (`scalar.cl`), i.e. NumLean's `Complex32`/`Complex64` ones; `re`/`im` are the components
   `.x`/`.y`; the real operations are those of `Map.lean`. Real parameters are `p{i}`, complex ones `q{i}`, both
-  kernel arguments (plan rule 2); literals are exact hexadecimal constants of the host values.
-* **The logical bodies** (owner, Phase 10 Q1) are NumLean's generic `ArrayType` kernels on the device storage for
+  kernel arguments (design rule 2); literals are exact hexadecimal constants of the host values.
+* **The logical bodies** are NumLean's generic `ArrayType` kernels on the device storage for
   `map`, `zip`, `mapMax`; `mapSum` is an admissible value over the real host storage (`CLRoundingSpec.SumOK` of the
   mapped entries, `tensorCMapSum_admissible`).
 

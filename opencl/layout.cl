@@ -1,4 +1,4 @@
-// Byte-generic layout copy (plan rules 7 and 8): `CLBuffer.copySlice` and the other `TensorType`
+// Byte-generic layout copy (design rules 7 and 8): `CLBuffer.copySlice` and the other `TensorType`
 // data movement.
 //
 // Build option: -D ELEM_BYTES=<n>, the element size in bytes. The sizes 1, 2, 4, 8 and 16 move one

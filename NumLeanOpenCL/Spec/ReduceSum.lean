@@ -6,7 +6,7 @@ public import NumLeanOpenCL.Spec.Reduce
 # The reduction tree is a reordered, reassociated sum
 
 Over a commutative monoid the tree of `NumLeanOpenCL/Spec/Reduce.lean` is the sum `∑ i, f i`
-(`treeReduce_eq_sum`): it only permutes and reassociates the terms, and adds `0`s (plan rule 5).
+(`treeReduce_eq_sum`): it only permutes and reassociates the terms, and adds `0`s (design rule 5).
 The proof splits it into its three parts: a lane is the sum over the indices `i < N` with
 `i % P = p` (`laneSum_eq_sum`), the halving tree is the sum of its values (`halvingTree_eq_sum`),
 and the lanes `p = g * 2^lgL + l` run over `Fin (2^lgL * 2^lgG)` and partition `Fin N` by `i % P`.

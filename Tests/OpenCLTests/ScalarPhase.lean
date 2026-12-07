@@ -5,7 +5,7 @@ import OpenCLTests.Scalar
 import OpenCLTests.ScalarOps
 
 /-!
-# Phase 2 closing tests: determinism of a mixed program, and the phase's counts
+# Device scalars: determinism of a mixed program, and the counts of the scalar operations
 
 * **Determinism (hard check).** One program mixes host and pending `CLFloat32`/`CLComplex32`
   operands: arithmetic, elementary functions, cross-type operations (`make`, `re`, `im`, `rsmul`,
@@ -13,7 +13,7 @@ import OpenCLTests.ScalarOps
   twice; both runs must give identical result bits and identical counter deltas. (Host operands are
   made by `inside`: a closed term is evaluated once by the compiler, so the second run would not
   repeat its work.)
-* **The Phase 2 counts**, in one place: a chain of 10 host ops (0 launches, 0 syncs, 0 bytes up),
+* **The counts of the scalar operations**, in one place: a chain of 10 host ops (0 launches, 0 syncs, 0 bytes up),
   `decide (a < tol)` on host scalars (0 syncs), a chain of 10 with a pending start (10 launches,
   0 syncs; `toHost` 1 sync, twice 2 syncs, no memoization), `decide (s < tol)` pending (1 sync).
   The chains are `OpenCLTests.ScalarOps.chainCounts`, which asserts exactly these numbers; the
@@ -88,7 +88,7 @@ def determinism : IO Unit := do
 
 open OpenCLTests.ScalarOps (chain10)
 
-/-- The counts listed in the Phase 2 text. -/
+/-- The counts of the scalar operations (`docs/design/device-scalars.md`). -/
 def counts : IO Unit := do
   let x0 : Float32 := 1.75
   -- 10 ops on host scalars: nothing at all; `decide (a < tol)`: no sync

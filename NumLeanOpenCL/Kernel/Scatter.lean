@@ -18,7 +18,7 @@ destination, its contributions in the order of the indices) wherever its plan ap
 * the real instances (`instTensorScatterAddOpsCLFloat32`, `…64`): `scatterAddD` with the hand-written kernel
   `CLScalar.tensorScatterAdd` as `fb`: **where NumLean has no kernel** (two summed axes the normalisation cannot
   merge, overlapping destination strides such as `i + j`), the hand-written kernel runs; a recorded gap
-  (`ai/notes/generated_kernels_migration.md`);
+  (`docs/design/kernels.md`);
 * the complex instances (`instTensorScatterAddOpsCLComplex32`, `…64`): NumLean's `Cx.scatterAddVia`, the real
   scatter-add of the device on the real parts, then on the imaginary parts (two launches, the same memory read as
   `real[2]`).

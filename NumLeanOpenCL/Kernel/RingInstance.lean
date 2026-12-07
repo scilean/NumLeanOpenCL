@@ -17,8 +17,8 @@ NumLean's kernel language** launched by this library's driver (`Kernel/Run.lean`
 | `CL Complex64` | `instTensorRingOpsCLComplex64` | `deviceCxLanes64` (`Cx.tensorRingOpsLanes`) |
 
 Every method is launches of generated kernels; nothing falls back to the hand-written kernels, which are kept
-as a reference for optimisation only (`NumLeanOpenCL/HandWritten/`, `ai/notes/generated_kernels_migration.md`;
-their speed against these is the table of `ai/notes/kernel_benchmarks.md`).
+as a reference for optimisation only (`NumLeanOpenCL/HandWritten/`, `docs/design/kernels.md`;
+their speed against these is the table of `docs/performance/device.md`).
 
 **The laws.** On floats only the rounding laws are promised, and they are NumLean's theorems at the device
 scalars: `lawfulRoundingCLFloat32`, `lawfulRoundingCLFloat64` (`LawfulRoundingTensorRingOps`, from

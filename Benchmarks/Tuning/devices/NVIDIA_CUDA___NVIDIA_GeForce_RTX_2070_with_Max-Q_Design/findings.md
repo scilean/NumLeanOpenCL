@@ -41,7 +41,7 @@ not the table.
 No row is flagged: the generated kernels are as fast as the hand-written ones or faster at every call of more than
 `50` µs (real gemm `0.4–0.6×` of the hand-written time). Below that, the complex `gemv` of `Complex32` at
 `128–512` rows takes `22` µs against `12` (two launches and the host cost of a complex launch), the gap the RTX
-5070 Ti data also shows (`ai/notes/kernel_benchmarks.md`).
+5070 Ti data also shows (`docs/performance/device.md`).
 
 ## For the tuner
 

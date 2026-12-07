@@ -12,7 +12,7 @@ that BLAS has, on device tensors of `CL Float32`, `CL Float64`, `CL Complex32` a
 this library (the *sides*):
 
 * `hand`: the hand-written kernels, kept as a reference for optimisation (`HandWritten.tensorRingOps`). With
-  `NUMLEAN_OPENCL_FMA=1` its reductions fuse (`ai/notes/kernel_benchmarks.md` calls that run `handfma`);
+  `NUMLEAN_OPENCL_FMA=1` its reductions fuse (`docs/performance/device.md` calls that run `handfma`);
 * `gen`: the generated kernels, the instances of the library: `deviceRingOps32/64` (`tensorRingOpsByLanes`) for
   the real scalars, `deviceCxLanes32/64` (`Cx.tensorRingOpsLanes`, `true` for `Complex64`) for the complex ones;
 * `built` (only with `--sides built`, `Float32`, the vector rows): `gen` with `tensorAxpy` launched by the
@@ -48,7 +48,7 @@ A cut row is printed as `SKIPPED <scalar> <op> <size> <side> <reason>` (`call-ca
 tensors.
 
 The output is one line per measurement, `RESULT <scalar> <op> <size> <side> <wall µs> <device µs> <checksum>`;
-`Benchmarks/ring_table.py` makes the tables of `ai/notes/kernel_benchmarks.md` from it and from the output of
+`Benchmarks/ring_table.py` makes the tables of `docs/performance/device.md` from it and from the output of
 the cuBLAS harness (`Benchmarks/cublas/`).
 -/
 

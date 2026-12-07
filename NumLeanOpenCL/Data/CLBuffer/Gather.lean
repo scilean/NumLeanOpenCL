@@ -10,7 +10,7 @@ public import NumLean.Tensor.Lookup
 
 `copyGather src srcMap` is NumLean's `Vector.copyGather` on a device buffer: `m` blocks of `width`
 consecutive elements, block `b` being block `srcMap.table[b]` of `src`. It runs as the byte-generic
-kernel `gather_blocks` of `opencl/layout.cl` (plan rules 7 and 8): one work item per result element.
+kernel `gather_blocks` of `opencl/layout.cl` (design rules 7 and 8): one work item per result element.
 
 At run time the table of a `LookupMap` is an `IndexArray` (32-bit words, 64-bit words or `Nat`s), so
 `copyGather` passes the extern its entries as 64-bit words (`IndexArray.toBuffer64Wrapping`). The table

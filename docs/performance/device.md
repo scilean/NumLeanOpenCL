@@ -1,5 +1,9 @@
 # The tensor algebra on the device: generated kernels, hand-written kernels, cuBLAS (2026-11-22 to 2026-11-24)
 
+A record of measurements, by date. Each section states the state of the code it measured; since 2026-11-22 the
+instances of the library are the generated kernels (`docs/design/kernels.md`), and the hand-written ones are the
+reference. The raw lines of the runs are in `docs/performance/results/`.
+
 > **Names (NumLean `24e9661f`, kernel clean-up 2a to 2c).** The text below records the state when it was written
 > and keeps the names of then. The public operations of `NumLean.KernelLang.Ops` are now: `axpyD` → `axpy`,
 > `scalD` → `scal`, `mulD` → `mul`, `axpySelfD` → `axpySelf`, `sumD`/`dotD` → `sumByLanes`/`dotByLanes`,
@@ -48,7 +52,7 @@ What changed here: the guarded launches of the C driver (fill, the layout copies
 size up to a multiple of `64` (`numleanopencl_round_global`). With the exact count the driver picked work-groups of
 the largest small divisor: the fill of `10^7 + 1 = 11 · 909091` entries took 458 µs against 28 µs for `10^7`.
 
-### Complex matrix products (device µs, `n³`; hand-written and cuBLAS from `Benchmarks/results/2026-11-24/`)
+### Complex matrix products (device µs, `n³`; hand-written and cuBLAS from `docs/performance/results/2026-11-24/`)
 
 | `n` | `Complex32` third pass | fourth pass (fused) | hand-written / with `fma` | cuBLAS |
 |---|---|---|---|---|
@@ -109,7 +113,7 @@ included, so `LawfulRoundingTensorRingOps` and `LawfulRoundingComplexTensorRingO
 
 Not changed: the host text stays at 64-bit integers (the 32-bit text measured 1.14x slower on the host table). No
 tuning read from the environment: the constants are functions of the size and the width of the scalar, and their
-values measured on this device are recorded in `Benchmarks/results/2026-11-24/tuning_rtx5070ti.json`.
+values measured on this device are recorded in `docs/performance/results/2026-11-24/tuning_rtx5070ti.json`.
 
 ### The gaps after the third pass (generated against the fused hand-written kernel)
 
@@ -119,11 +123,11 @@ values measured on this device are recorded in `Benchmarks/results/2026-11-24/tu
 | gemv `Float64` | 0.79–0.92x | — (ahead) |
 | complex dot `Complex64` `10^4` | 1.16x (17.2 against 14.8 µs) | fused products |
 | complex gemm `Complex32` from `1024²` | 2.5–2.6x | a register-blocked complex tile: written and measured in the lab (`1024³` 573 µs, `2048³` 4124 µs: parity with the unfused hand-written kernel), proof not written |
-| complex gemm `Complex64` | 2.36x of the fused kernel (1.00x of the unfused one) | fused products with two accumulators per part (the bound of the class holds for them, NumLean's `ai/notes/kernel_device_parity.md`); a new specification and its proof |
+| complex gemm `Complex64` | 2.36x of the fused kernel (1.00x of the unfused one) | fused products with two accumulators per part (the bound of the class holds for them, NumLean's `docs/performance/device.md`); a new specification and its proof |
 | complex gemv | `Complex32` 1.1–1.4x (host cost), `Complex64` 1.2–1.7x | fused products; the host cost of a complex launch |
 | complex axpy, scal | 1.2x below `10^6` | the host cost of a complex launch (the enqueue of seven arguments against four) |
 
-### Tables (2026-11-24, one run of each column; raw lines in `Benchmarks/results/2026-11-24/`)
+### Tables (2026-11-24, one run of each column; raw lines in `docs/performance/results/2026-11-24/`)
 
 
 #### Float32
@@ -312,8 +316,8 @@ values measured on this device are recorded in `Benchmarks/results/2026-11-24/tu
 
 ## The second pass (2026-11-23, NumLean `4a10e94a`, NumLeanOpenCL `dev-ring`)
 
-The baseline was measured again first (NumLean `6414330c`, `Benchmarks/results/2026-11-23/ring_baseline.txt`):
-it agreed with the tables below within the noise. Then, in NumLean (`ai/notes/kernel_device_parity.md`,
+The baseline was measured again first (NumLean `6414330c`, `docs/performance/results/2026-11-23/ring_baseline.txt`):
+it agreed with the tables below within the noise. Then, in NumLean (its `docs/performance/device.md`,
 "2026-11-23"):
 
 * **gemm**: the exact loads of `gemmRegB` (vector loads without a condition, `K / bk` tiles, for launches whose
@@ -541,19 +545,19 @@ numbers of threaded calls; the checksum is now one call from the same `y`.
 | gemm | 2048 | 222394 | 86874 | 203844 | 101868 | 0.92 | 2.35 | 0.85 | 2.00 | 222357 | 203816 |
 | gemm | 4096 | 1625746 | 689544 | 1626732 | 816467 | 1.00 | 2.36 | 0.84 | 1.99 | 1625237 | 1625956 |
 
-Raw lines: `Benchmarks/results/2026-11-23/` (`ring.txt`: the generated side of this pass with the hand-written
+Raw lines: `docs/performance/results/2026-11-23/` (`ring.txt`: the generated side of this pass with the hand-written
 side of the baseline; `ring_baseline.txt`: both sides at NumLean `6414330c`; `ring_fma.txt`: the hand-written
 kernels with `NUMLEAN_OPENCL_FMA=1`).
 
 ## Since the switch (2026-11-22, NumLeanOpenCL `48d9f09`, NumLean `a75bfca7`)
 
 Every instance of the library is now NumLean's kernel language, whatever the speed (the owner's rule:
-`ai/notes/generated_kernels_migration.md`); the hand-written kernels are the reference for optimisation
+`docs/design/kernels.md`); the hand-written kernels are the reference for optimisation
 (`NumLeanOpenCL/HandWritten/`, side `hand` of the benchmark). The column **generated** is the instance of the
 library: `deviceRingOps32/64` for the real scalars and, new, `deviceCxLanes32/64` (`Cx.tensorRingOpsLanes`) for the
 complex ones. What changed against the run below: the fresh product of `gemmNewD` is never filled
 (`Kernel.runNewCovered`), and the complex side is the lanes structure (before: `Cx.tensorRingOps`, serial
-reductions). Raw lines: `Benchmarks/results/2026-11-22b/` (`ring.txt`, the `Float32` rows re-run alone because a
+reductions). Raw lines: `docs/performance/results/2026-11-22b/` (`ring.txt`, the `Float32` rows re-run alone because a
 build on the host disturbed the first run; `ring_fma.txt`; `cublas.txt` is the cuBLAS run of the morning, unchanged).
 
 ### Tables
@@ -892,8 +896,8 @@ python3 Benchmarks/ring_table.py ring.txt ring_fma.txt cublas.txt
 lake exe ringBenchmark --gemm-tiles      # the matrix product by each tile of NumLean's Ops.gemmNewD
 ```
 
-The raw lines of the run below are in `Benchmarks/results/2026-11-22/` (those of the archived run of 2026-11-21 in
-`Benchmarks/results/`). `lake exe ringBenchmark --micro` prints the host
+The raw lines of the run below are in `docs/performance/results/2026-11-22/` (those of the archived run of 2026-11-21 in
+`docs/performance/results/`). `lake exe ringBenchmark --micro` prints the host
 time of the parts of one generated launch (the breakdown of the section on causes).
 
 **Method** (both programs): a trial is `reps` calls enqueued one after the other and then one blocking read of
@@ -1096,7 +1100,7 @@ Matrices are square; sizes are the length of a vector and the order of a matrix.
 ## Archive: verdict per operation (2026-11-22, before the switch)
 
 Generated = NumLean `b8697d89` and later (`tensorRingOpsOfKernels`, now one launch per method; the NumLean side is
-`ai/notes/kernel_device_parity.md` there) through this driver with the launch in C (`kfast`). "Parity" is
+`docs/performance/device.md` there) through this driver with the launch in C (`kfast`). "Parity" is
 ≤ 1.05x of the hand-written kernel at every size; the run-to-run noise of a small call is about 3 %, and
 repeated runs of the 10^5 reductions in `Float64` gave 1.02–1.03x where this run has 1.09–1.11x.
 
@@ -1145,7 +1149,7 @@ device structure here: open.
 * **The gemm fill**: `Kernel.runNew` does not carry the proof that the launch stores every entry, and `Cover`
   only recognises one store per group. With it gemm at 64 would be one launch (request to NumLean: a `KernelOps`
   launch with the coverage proof).
-* **The gemm text**: see NumLean's `ai/notes/kernel_device_parity.md` (the element-by-element fallback of the
+* **The gemm text**: see NumLean's `docs/performance/device.md` (the element-by-element fallback of the
   tile loads cost a third; `gemmRegB … al := true`).
 
 ## Archive: the run of 2026-11-21 (before one launch per method)

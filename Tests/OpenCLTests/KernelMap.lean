@@ -3,7 +3,7 @@ import NumLeanOpenCL
 import OpenCLTests.CLBuffer
 
 /-!
-# Kernel maps: NumLean's `Tensor.map`, `zipWith`, `mapMax`, `mapSum` on device tensors (Phase 10, s4)
+# Kernel maps: NumLean's `Tensor.map`, `zipWith`, `mapMax`, `mapSum` on device tensors
 
 Every case goes through NumLean's own API on `(CL Float32)^[n]` / `(CL Float64)^[n]` (the instances
 `instTensorKernelOpsCLFloat32`, `instTensorKernelOpsCLFloat64`, checked by `#synth`: the maps and zips are launches
@@ -13,7 +13,7 @@ with the same NumLean call on the host tensor:
 * **maps of `+ - * /`, literals and parameters**: bit for bit (the device rounds these operations as the host,
   `-cl-fp32-correctly-rounded-divide-sqrt` where the device has it);
 * **maps with `exp`, `sin`, `log`, `sqrt`, `cos`**: within `8·2^-23` (`Float32`) / `8·2^-52` (`Float64`) of the
-  sum of the magnitudes of the terms: the device's built-ins differ from the host's libm by a few ulps (plan rule 5,
+  sum of the magnitudes of the terms: the device's built-ins differ from the host's libm by a few ulps (design rule 5,
   the tolerance of `ScalarOps`), and a sum of terms may cancel, so the error is relative to the terms;
 * **`mapMax`**: bit for bit (the fold by segments is the left fold of `ROps.max`, `ROps.max` being associative), with
   NaN, `±∞`, `-0`;

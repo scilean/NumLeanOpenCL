@@ -29,10 +29,10 @@ of the same host tensors.
   (`instTensorRingOpsOfArrayType`, `W_i = Σ|A||x|` over the `c` terms of output `i`; for `matMul` `c = k`). The
   bitwise comparison with the sequential result and the largest ulp distance are printed. (Before, the
   hand-written kernels, whose short rows and products were NumLean's order bit for bit.)
-* `inner` of an extracted row: the Phase 5 sanity bound of `OpenCLTests.RingReduce.seqBound`.
+* `inner` of an extracted row: the sanity bound `OpenCLTests.RingReduce.seqBound`.
 
 **Counters.** The exact `OpenCL.Counters` delta of each expression on exclusive device operands is asserted
-(the tables are in the plan note, "Settled in Phase 6 (b)"), always with `hostSyncs = 0`, `bytesDown = 0` and
+(the table of `docs/design/overview.md`, "What the operations cost"), always with `hostSyncs = 0`, `bytesDown = 0` and
 `scalarTransfers = 0`; the readback of the result (`Tensor.toHost`) is exactly one sync and `4·N` bytes down.
 Each case is run twice on fresh operands and must give identical bits. Operands go through `inside` and the
 exclusive ones come out of an `IO.Ref` (`modifyGet`), so nothing is a closed term. A failed counter assertion is
@@ -246,7 +246,7 @@ def scatterCase {r : Rank} {shape : Shape r} {n m : Nat} (label : String) (srcMa
 /-- A scatter-add with repeated destinations (`ndest` distinct destinations, `N` sources): one launch of NumLean's
 `scatterRedN` (one work item per destination, its contributions in order; `Kernel/Scatter.lean`), nothing
 allocated or uploaded. Re-pinned 2026-11-22: the hand-written kernel built a CSR on the host, 3 allocations and
-`8·(2·ndest + 1 + N)` bytes up (Phase 5 (h)). -/
+`8·(2·ndest + 1 + N)` bytes up. -/
 def csr (_ndest _N : Nat) : OpenCL.Counters := cnt 1 0
 
 /-- Row sums of an `r × c` matrix (stored row-major in `r * c` elements) into `r` elements. -/

@@ -14,7 +14,7 @@ public import NumLean.Interface.TensorScatter
 of the shape, with `dstMap` possibly non-injective (repeated destinations add repeatedly, in that order).
 
 NumLean's `TensorScatterAddOps` takes affine layouts, not a `LookupMap`, so the inverse map is built from the
-destination layout (plan note, "Settled in Phase 5" (h)). At run time:
+destination layout (`docs/design/hand-written.md`). At run time:
 
 * a destination that passes the sufficient injectivity test of the C side (no stride-0 axis, each stride
   beyond the reach of the smaller ones) is one elementwise launch: one add per destination;

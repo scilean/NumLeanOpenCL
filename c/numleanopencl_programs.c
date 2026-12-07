@@ -1,4 +1,4 @@
-// The program cache (plan rule 6): programs are built from the embedded sources once per
+// The program cache (design rule 6): programs are built from the embedded sources once per
 // (source, options), kernels are created once per program, and launches are serialised per kernel. A program may
 // also have a generated *prelude* (the kernel maps, `numleanopencl_kmap.c`: the printed expression and its parameter
 // list as `#define`s) compiled before the embedded source; it is part of the key, so each printed kernel is built
@@ -184,7 +184,7 @@ static program_entry* get_program(const char* source, const char* prelude, const
         snprintf(err, errlen, "%s", numleanopencl_init_message());
         return NULL;
     }
-    // Plan rule 5: no relaxed floating-point flag ever reaches the compiler (the only flag the cache adds itself is
+    // Design rule 5: no relaxed floating-point flag ever reaches the compiler (the only flag the cache adds itself is
     // `-cl-fp32-correctly-rounded-divide-sqrt`; `options` are `-D` macros).
     static const char* const forbidden[] = {"-cl-fast-relaxed-math", "-cl-mad-enable",
                                             "-cl-unsafe-math-optimizations", "-cl-finite-math-only",

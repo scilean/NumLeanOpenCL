@@ -7,7 +7,7 @@ public import NumLeanOpenCL.Data.Scalar.Basic
 
 Every operation is a `def` whose logical body is the host operation on `toHost`, e.g.
 `toDevice (toHost a + toHost b)`, and which is `@[implemented_by]` an `unsafe` implementation
-(plan note, "Settled in Phase 2", (c)):
+(`docs/design/device-scalars.md`, "Operations"):
 
 * all operands host (`isHost`): the implementation runs the logical body itself, i.e. Lean's
   compiled host operation: a host scalar, no kernel, no sync, nothing counted;

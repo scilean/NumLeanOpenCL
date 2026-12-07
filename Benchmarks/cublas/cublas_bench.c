@@ -1,4 +1,4 @@
-// cuBLAS reference timings for `ai/notes/kernel_benchmarks.md`: axpy, scal, dot, sum (asum), gemv, ger, gemm in the
+// cuBLAS reference timings for `docs/performance/device.md`: axpy, scal, dot, sum (asum), gemv, ger, gemm in the
 // four precisions (S, D, C, Z), with the data resident on the device and a synchronised timing.
 //
 //   ./build.sh && ./cublas_bench [--quick] > cublas.txt
