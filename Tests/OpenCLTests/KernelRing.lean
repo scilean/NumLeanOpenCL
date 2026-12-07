@@ -4,7 +4,7 @@ import NumLean.Kernel.Ring.TensorRingOps
 /-!
 # `TensorRingOps` written with the kernels, on the device
 
-`tensorRingOpsOfKernels` (`NumLean/Kernel/Ring/TensorRingOps.lean`) is NumLean's tensor algebra interface with
+`tensorRingOpsByLanes` (`NumLean/Kernel/Ring/TensorRingOps.lean`) is NumLean's tensor algebra interface with
 every method an operation of `NumLean/Kernel/Ops/`: launches of library kernels. It is used here **as a term**,
 not as an instance (this project has its own instance `TensorRingOps` for device buffers), at the host scalar
 (`R := K`: the launches are interpreted) and at the device scalar (`R := CL K`: the launches run on the device),
@@ -40,8 +40,8 @@ def vectors (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLT
     [SmallTensorOps KCL KCLt] [HasDefaultFlatRepr K (Buffer K)] [HasDefaultFlatRepr KCL (CLBuffer K)]
     [TestReal K] [KernelOps K] [KernelOps KCL] [TensorRingOps (Buffer K) K]
     {q : Rank} (shape : Shape q) (name : String) : IO Unit := do
-  let TH : TensorRingOps (Buffer K) K := tensorRingOpsOfKernels
-  let TD : TensorRingOps (CLBuffer K) KCL := tensorRingOpsOfKernels
+  let TH : TensorRingOps (Buffer K) K := tensorRingOpsByLanes
+  let TD : TensorRingOps (CLBuffer K) KCL := tensorRingOpsByLanes
   let tag := s!"Ring {TestReal.name K} {name}"
   let N := shape.numel
   let row : Layout shape h(N) := Layout.rowMajor shape
@@ -78,7 +78,7 @@ def vectors (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLT
     one row row hrow "row/row"
     one col row hrow "col/row"
     one row col hcol "row/col"
-  IO.println s!"Kernel: {tag}: tensorSum, tensorDot, tensorAxpy, tensorScal, tensorMul of tensorRingOpsOfKernels: \
+  IO.println s!"Kernel: {tag}: tensorSum, tensorDot, tensorAxpy, tensorScal, tensorMul of tensorRingOpsByLanes: \
     device = host bit for bit (row- and column-major layouts), = NumLean's generic TensorRingOps on exact data"
 
 /-- The methods on a matrix and vectors: `tensorGemv`, `tensorGemvNew`, `tensorGer`. -/
@@ -87,8 +87,8 @@ def matVec (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLTy
     [SmallTensorOps KCL KCLt] [HasDefaultFlatRepr K (Buffer K)] [HasDefaultFlatRepr KCL (CLBuffer K)]
     [TestReal K] [KernelOps K] [KernelOps KCL] [TensorRingOps (Buffer K) K]
     {rr rc : Rank} (rows : Shape rr) (cols : Shape rc) (name : String) : IO Unit := do
-  let TH : TensorRingOps (Buffer K) K := tensorRingOpsOfKernels
-  let TD : TensorRingOps (CLBuffer K) KCL := tensorRingOpsOfKernels
+  let TH : TensorRingOps (Buffer K) K := tensorRingOpsByLanes
+  let TD : TensorRingOps (CLBuffer K) KCL := tensorRingOpsByLanes
   let tag := s!"Ring {TestReal.name K} {name}"
   let xn := cols.numel
   let yn := rows.numel
@@ -128,7 +128,7 @@ def matVec (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLTy
     one (Layout.colMajor _) (FinHTupleMap.Lemmas.bijective_colMajorMap _).1 (Layout.colMajor _) (Layout.colMajor _)
       (FinHTupleMap.Lemmas.bijective_colMajorMap _).1 (some (TestReal.ofFloat 3)) "column-major, beta"
   IO.println s!"Kernel: {tag}: tensorGemv (with and without beta), tensorGemvNew, tensorGer of \
-    tensorRingOpsOfKernels: device = host bit for bit (row- and column-major layouts), = NumLean's generic \
+    tensorRingOpsByLanes: device = host bit for bit (row- and column-major layouts), = NumLean's generic \
     TensorRingOps on exact data"
 
 /-- The methods on matrices: `tensorGemm`, `tensorGemmNew`. -/
@@ -138,8 +138,8 @@ def matMat (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLTy
     [TestReal K] [KernelOps K] [KernelOps KCL] [TensorRingOps (Buffer K) K]
     {rb ri rj rk : Rank} (bs : Shape rb) (is : Shape ri) (js : Shape rj) (ks : Shape rk) (name : String) :
     IO Unit := do
-  let TH : TensorRingOps (Buffer K) K := tensorRingOpsOfKernels
-  let TD : TensorRingOps (CLBuffer K) KCL := tensorRingOpsOfKernels
+  let TH : TensorRingOps (Buffer K) K := tensorRingOpsByLanes
+  let TD : TensorRingOps (CLBuffer K) KCL := tensorRingOpsByLanes
   let tag := s!"Ring {TestReal.name K} {name}"
   let an := (bs.prod (is.prod ks)).numel
   let bn := (bs.prod (ks.prod js)).numel
@@ -176,7 +176,7 @@ def matMat (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLTy
       "row-major, no beta"
     one (Layout.colMajor _) (Layout.rowMajor _) (Layout.colMajor _) (FinHTupleMap.Lemmas.bijective_colMajorMap _).1
       (some (TestReal.ofFloat (-2))) "A and C column-major, beta"
-  IO.println s!"Kernel: {tag}: tensorGemm (with and without beta), tensorGemmNew of tensorRingOpsOfKernels: device = \
+  IO.println s!"Kernel: {tag}: tensorGemm (with and without beta), tensorGemmNew of tensorRingOpsByLanes: device = \
     host bit for bit (row- and column-major layouts), = NumLean's generic TensorRingOps on exact data"
 
 /-- **The checks**, at one precision. -/
@@ -207,7 +207,7 @@ def run : IO Unit := do
   check (gen > 0 && unchecked == gen)
     s!"Ring: {gen} launches of generated code, of which {unchecked} without bounds tests: every launch of Ops \
       must be accepted by Kernel.deviceAllIn"
-  IO.println s!"Kernel: Ring: {gen} launches of generated code by the methods of tensorRingOpsOfKernels, all of \
+  IO.println s!"Kernel: Ring: {gen} launches of generated code by the methods of tensorRingOpsByLanes, all of \
     them without bounds tests (Kernel.deviceAllIn)"
 
 end OpenCLTests.KernelRing

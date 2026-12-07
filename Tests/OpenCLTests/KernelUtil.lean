@@ -247,7 +247,7 @@ def checkAll (name : String) (k : Kernel) (params : Env K k.sig.params) (ins : I
   check (host.length == dev.length) s!"{tag}: {dev.length} outputs, expected {host.length}"
   for (h, d) in host.zip dev, j in [0:host.length] do
     check (mism h d == 0) s!"{tag}: output {j}: {mism h d} of {h.size} scalars differ ({firstDiff h d})"
-  if w.isSome && axesSize gdims != 0 && !ms.all (· == 0) && k.lsize != 0 then
+  if w.isSome && axesSize gdims != 0 && !ms.all (· == 0) && k.groupSize != 0 then
     check (cnt.kernelLaunches == 1 && cnt.hostSyncs == 0)
       s!"{tag}: {cnt.kernelLaunches} launches and {cnt.hostSyncs} syncs, expected 1 and 0"
   IO.println s!"Kernel: {tag} {gdims} -> {ms}: bit for bit ({widthName w})"
@@ -267,7 +267,7 @@ def checkLaunch (name : String) (k : Kernel) (params : Env K k.sig.params) (ins 
   let w := k.deviceWidth paramsD (Ins.toDevice k.sig.bufs ins : Ins KCL k.sig.bufs) gdims [m]
   checkWidth tag want w
   check (host.size == m) s!"{tag}: the host output has {host.size} scalars, not {m}"
-  let code := w.isSome && axesSize gdims != 0 && m != 0 && k.lsize != 0 && !k.sig.outs.isEmpty
+  let code := w.isSome && axesSize gdims != 0 && m != 0 && k.groupSize != 0 && !k.sig.outs.isEmpty
   -- the driver's own choice of the copy first; then, for a launch that is inside its buffers, each copy
   for flag in (if inside && code then [none, some false, some true] else [none]) do
     let tag := match flag with
@@ -305,7 +305,7 @@ def checkInPlace (name : String) (k : Kernel) (params : Env K k.sig.params) (ins
   let dev := devB.toBuffer.toArray
   check (host.size == m) s!"{tag}: the host output has {host.size} scalars, not {m}"
   check (mism host dev == 0) s!"{tag}: {mism host dev} of {m} scalars differ ({firstDiff host dev})"
-  if w.isSome && axesSize gdims != 0 && m != 0 && k.lsize != 0 then
+  if w.isSome && axesSize gdims != 0 && m != 0 && k.groupSize != 0 then
     check (cnt.kernelLaunches == 1 && cnt.hostSyncs == 0 && cnt.allocations == 0)
       s!"{tag}: {cnt.kernelLaunches} launches, {cnt.hostSyncs} syncs and {cnt.allocations} allocations, expected 1, 0, 0"
   IO.println s!"Kernel: {tag} {gdims} -> {m}: bit for bit ({widthName w})"
@@ -329,7 +329,7 @@ def checkNew (name : String) (k : Kernel) (params : Env K k.sig.params) (ins : I
   let gen := (← generatedLaunches) - g0
   let dev := (Tensor.toHost devT : Tensor K (Fin m)).data.toArray
   check (mism host dev == 0) s!"{tag}: {mism host dev} of {m} scalars differ ({firstDiff host dev})"
-  if w.isSome && axesSize gdims != 0 && m != 0 && k.lsize != 0 && !k.sig.outs.isEmpty then
+  if w.isSome && axesSize gdims != 0 && m != 0 && k.groupSize != 0 && !k.sig.outs.isEmpty then
     check (gen == 1 && cnt.kernelLaunches == 1 + fills && cnt.hostSyncs == 0 && cnt.allocations == 1 && cnt.bytesUp == 0)
       s!"{tag}: {gen} launches of generated code, {cnt.kernelLaunches} launches in all, {cnt.hostSyncs} syncs, \
         {cnt.allocations} allocations, {cnt.bytesUp} bytes up, expected 1, {1 + fills}, 0, 1, 0"
@@ -354,7 +354,7 @@ def checkAllNew (name : String) (k : Kernel) (params : Env K k.sig.params) (ins 
   check (host.length == dev.length) s!"{tag}: {dev.length} outputs, expected {host.length}"
   for (h, d) in host.zip dev, j in [0:host.length] do
     check (mism h d == 0) s!"{tag}: output {j}: {mism h d} of {h.size} scalars differ ({firstDiff h d})"
-  if w.isSome && axesSize gdims != 0 && !ms.all (· == 0) && k.lsize != 0 then
+  if w.isSome && axesSize gdims != 0 && !ms.all (· == 0) && k.groupSize != 0 then
     let allocs := (ms.filter (· != 0)).length
     check (gen == 1 && cnt.kernelLaunches == 1 + fills && cnt.hostSyncs == 0 && cnt.allocations == allocs)
       s!"{tag}: {gen} launches of generated code, {cnt.kernelLaunches} launches in all, {cnt.hostSyncs} syncs, \
@@ -379,7 +379,7 @@ def checkInPlaceArr (name : String) (k : Kernel) (params : Env K k.sig.params) (
   let dev := devB.toBuffer.toArray
   check (host.size == m) s!"{tag}: the host output has {host.size} scalars, not {m}"
   check (mism host dev == 0) s!"{tag}: {mism host dev} of {m} scalars differ ({firstDiff host dev})"
-  if w.isSome && axesSize gdims != 0 && m != 0 && k.lsize != 0 then
+  if w.isSome && axesSize gdims != 0 && m != 0 && k.groupSize != 0 then
     check (cnt.kernelLaunches == 1 && cnt.hostSyncs == 0 && cnt.allocations == 0)
       s!"{tag}: {cnt.kernelLaunches} launches, {cnt.hostSyncs} syncs and {cnt.allocations} allocations, expected 1, 0, 0"
   IO.println s!"Kernel: {tag} {gdims} -> {m}: bit for bit ({widthName w}; 1 launch, 0 allocations)"

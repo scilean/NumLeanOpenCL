@@ -17,7 +17,7 @@ copied from there). Compared, **bit for bit**, at `Float32` and at `Float64`:
   what the first step stored, in each of the two branches of the text (`all_in` and with bounds tests), none
   inside the loop;
 * `gemmTiled 3` on two axes (`3 x 3` work-groups on a `2 x 3` grid of groups, extents that are no multiples of the
-  tile): `Kernel.run` with `Gemm.Lemmas.independent` on device tensors against the fold over `k`
+  tile): `Kernel.run` with `Gemm.Lemmas.tiled_independent` on device tensors against the fold over `k`
   (`Gemm.entry`, fused multiply-add) and against the launch on host tensors;
 * `vdemo`: vector loads from a shared array, from the input, and beyond the input (with every element tested);
   and with an input that reaches beyond the last group, so that every load is inside: the text without bounds
@@ -33,8 +33,8 @@ namespace OpenCLTests.KernelWorkGroups
 def demo : Kernel where
   sig := { params := [], bufs := [.real], outs := [.real] }
   shared := [.real]
-  ssize := [4]
-  laxes := [4]
+  sharedSizes := [4]
+  groupAxes := [4]
   body :=
     .letMut (.litNat 0) <|
     .seq (.step (.store .here (.param .here)
@@ -78,7 +78,7 @@ theorem demoN_stepsSafe (x : BufView R .real) (groups g : Nat) :
     simp [Stmt.writes, Var.idx]
   · intro δ sh ρ ρ' lid lid' k hk hk'
     rw [sharedKeysAll_eq] at hk hk'
-    simp [Stmt.writes, Var.idx, Expr.eval, wctx, Env.get] at hk hk'
+    simp [Stmt.writes, Var.idx, Expr.eval, stepCtx, Env.get] at hk hk'
     have h := hk.symm.trans hk'
     simp only [Prod.mk.injEq, true_and] at h
     exact Fin.ext (by exact_mod_cast h)
@@ -87,10 +87,10 @@ theorem demoN_stepsSafe (x : BufView R .real) (groups g : Nat) :
 theorem demoN_outKeys (x : BufView R .real) (groups g : Nat) :
     ((demoN.evalGroup (R := R) () (x, ()) [groups] g).flatMap (Write.scalarsAt 0)).map Prod.fst
       = (List.finRange 4).map fun lid => ((g * 4 + lid.val : Nat) : Int) := by
-  unfold Kernel.evalGroup Kernel.initState Kernel.lsize
+  unfold Kernel.evalGroup Kernel.initState Kernel.groupSize
   simp only [demoN, eval_seq, out_eval_letMut, eval_skip]
   rw [out_eval_step, out_eval_of_noOut _ _ _ _ _ _ (by decide), out_eval_of_noOut _ _ _ _ _ _ (by decide)]
-  simp [Stmt.writes, Write.toOuts, Var.split, Write.scalarsAt, Expr.eval, wctx, Var.idx, List.finRange_succ, axesSize,
+  simp [Stmt.writes, Write.toOuts, Var.split, Write.scalarsAt, Expr.eval, stepCtx, Var.idx, List.finRange_succ, axesSize,
     IBin.eval, Env.get]
 
 /-- **The launch of `demoN` is independent**, for every input, number of groups and output size. -/
@@ -135,7 +135,7 @@ def demoRun {R Rs : Type} [ROps R] {Rt : {r : Rank} → Shape r → Type} [Small
 def gemmRun {R Rs : Type} [ROps R] {Rt : {r : Rank} → Shape r → Type} [SmallTensorOps R Rt] [HasDefaultFlatRepr R Rs]
     [ArrayType Rs R] [KernelOps R] (ts I J K : Nat) (a : R^[I * K]) (b : R^[K * J]) (init : R^[I * J]) : R^[I * J] :=
   (gemmTiled ts).run ((I : Int), ((J : Int), ((K : Int), ()))) (AnyBuf.ofTensor a, (AnyBuf.ofTensor b, ()))
-    [(I + ts - 1) / ts, (J + ts - 1) / ts] init (Gemm.Lemmas.independent ts I J K _ _ _ _ _)
+    [(I + ts - 1) / ts, (J + ts - 1) / ts] init (Gemm.Lemmas.tiled_independent ts I J K _ _ _ _ _)
 
 /-- Vector loads: from a shared array, from the input inside it (the vector `gid`), and from the input at a
 vector that is outside it for the last group (`gid + 1`: its elements are zero). -/

@@ -34,7 +34,7 @@ public import NumLeanOpenCL.Spec.MaxFloat64
   `Kernel/RingInstance.lean` of the gathered tree, a parallel reduction with the rounding law of
   `LawfulRoundingTensorRingOps`), computed with the tree at the loads of the lanes (`KernelLang.Ops.mapSumByLanes`:
   no fresh tensor of the gather; the same value, NumLean's `Ops.Lemmas.mapSumByLanes_eq`):
-  `CLKernel.Lemmas.tensorMapSum_eq32` (its value) and NumLean's `Ops.Lemmas.getElem_gmap_eq` (the entries of the
+  `CLKernel.Lemmas.tensorMapSum_eq32` (its value) and NumLean's `Ops.Lemmas.getElem_gatherMap_eq` (the entries of the
   gather are `f` of the entries). It is not NumLean's left fold, so the instance is not lawful.
 
 `MapCode₁`, `MapCode₂` (`instMapCode₁CLFloat32`, …): **the code of a tree at a call site** of `Tensor.map`, `zipWith`:
@@ -130,12 +130,12 @@ theorem tensorMapMax_eq_foldl32 {nparam : Nat} (f : CLFloat32 → CLFloat32) (k 
   Ops.Lemmas.mapMaxSeg2_eq_foldl OpenCL.Spec.CLFloat32.rmax_assoc _ _ k params f hk xs xmap
 
 /-- **The sum of `CL Float32` is the device's sum of the gathered entries**, whose entry `t` is `f` of the entry of
-the layout at `fromFin t` (`KernelLang.Ops.Lemmas.getElem_gmap_eq`). -/
+the layout at `fromFin t` (`KernelLang.Ops.Lemmas.getElem_gatherMap_eq`). -/
 theorem tensorMapSum_eq32 {nparam : Nat} (f : CLFloat32 → CLFloat32) (k : MapExpr CLFloat32 1 nparam)
     (params : Fin nparam → CLFloat32) (hk : IsMap₁ k params f) {r : Rank} {n : Nat} {shape : Shape r}
     (xs : CLFloat32^[n]) (xmap : Layout shape h(n)) :
     TensorKernelOps.tensorMapSum (Ks := CLBuffer Float32) f k params hk xs xmap
-      = TensorRingOps.tensorSum (Ks := CLBuffer Float32) (Ops.gmap k params xs xmap) (Layout.id _) :=
+      = TensorRingOps.tensorSum (Ks := CLBuffer Float32) (Ops.gatherMap k params xs xmap) (Layout.id _) :=
   congrArg (·[(0 : Fin 1)]) (Ops.Lemmas.mapSumByLanes_eq _ k params xs xmap)
 
 /-- **The map of `CL Float64` is `Vector.tensorMap f`**. -/
@@ -169,7 +169,7 @@ theorem tensorMapSum_eq64 {nparam : Nat} (f : CLFloat64 → CLFloat64) (k : MapE
     (params : Fin nparam → CLFloat64) (hk : IsMap₁ k params f) {r : Rank} {n : Nat} {shape : Shape r}
     (xs : CLFloat64^[n]) (xmap : Layout shape h(n)) :
     TensorKernelOps.tensorMapSum (Ks := CLBuffer Float64) f k params hk xs xmap
-      = TensorRingOps.tensorSum (Ks := CLBuffer Float64) (Ops.gmap k params xs xmap) (Layout.id _) :=
+      = TensorRingOps.tensorSum (Ks := CLBuffer Float64) (Ops.gatherMap k params xs xmap) (Layout.id _) :=
   congrArg (·[(0 : Fin 1)]) (Ops.Lemmas.mapSumByLanes_eq _ k params xs xmap)
 
 end CLKernel.Lemmas

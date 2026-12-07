@@ -43,7 +43,7 @@ open NumLean.KernelLang.Prog.Lemmas
 /-- Every step of `accum` may run with its first output stored into `dx`: the load of `dx` is at the destination
 of the work item's own store, which it has not issued yet. -/
 theorem accum_steps (dx w x : BufView R .real) (n g m : Nat) (dests : List Int) :
-    accum.body.InPlaceSteps (R := R) accum.lsize [n] () (dx, w, x, ()) g 0 1 0 m dests := by
+    accum.body.InPlaceSteps (R := R) accum.groupSize [n] () (dx, w, x, ()) g 0 1 0 m dests := by
   simp only [accum, Prog.InPlaceSteps]
   refine ⟨stepInPlace_of_loads _ _ _ _ _ _ _ _ _ _ fun δ sh ρ lid => ?_, trivial⟩
   simp [Stmt.Loads, Expr.Loads, Expr.loadN, Stmt.writes, Stmt.eval, Expr.eval, Write.toOuts, Var.split,
@@ -63,21 +63,21 @@ theorem accum_stepsSafe (dx w x : BufView R .real) (n g : Nat) :
 theorem accum_stores0 (dx w x : BufView R .real) (n g : Nat) :
     (accum.evalGroup (R := R) () (dx, w, x, ()) [n] g).flatMap (Write.scalarsAt 0)
       = [((g : Int), dx.read g + w.read g * x.read g)] := by
-  unfold Kernel.evalGroup Kernel.initState Kernel.lsize
+  unfold Kernel.evalGroup Kernel.initState Kernel.groupSize
   simp only [accum, eval_seq, eval_skip]
   rw [out_eval_step]
-  simp [Stmt.writes, Stmt.eval, Write.toOuts, Var.split, Write.scalarsAt, Expr.eval, Expr.loadN, wctx, Var.idx,
+  simp [Stmt.writes, Stmt.eval, Write.toOuts, Var.split, Write.scalarsAt, Expr.eval, Expr.loadN, stepCtx, Var.idx,
     List.finRange_succ, axesSize, Bufs.get, Bufs.append, RBin.eval]
 
 /-- The destinations of the stores of the group `g` to either output: `g`. -/
 theorem accum_outKeys (dx w x : BufView R .real) (n g j : Nat) (hj : j < 2) :
     ((accum.evalGroup (R := R) () (dx, w, x, ()) [n] g).flatMap (Write.scalarsAt j)).map Prod.fst = [(g : Int)] := by
-  unfold Kernel.evalGroup Kernel.initState Kernel.lsize
+  unfold Kernel.evalGroup Kernel.initState Kernel.groupSize
   simp only [accum, eval_seq, eval_skip]
   rw [out_eval_step]
   obtain rfl | rfl : j = 0 ∨ j = 1 := by omega
   all_goals
-    simp [Stmt.writes, Stmt.eval, Write.toOuts, Var.split, Write.scalarsAt, Expr.eval, wctx, Var.idx,
+    simp [Stmt.writes, Stmt.eval, Write.toOuts, Var.split, Write.scalarsAt, Expr.eval, stepCtx, Var.idx,
       List.finRange_succ, axesSize]
 
 /-- **The launch of `accum` is independent for every output.** -/

@@ -1,6 +1,6 @@
 # Tuning data: the OpenCL tuner on many devices
 
-NumLean's kernels make their device choices by a table (`DeviceTune`, NumLean's `Kernel/DeviceTune.lean`): the
+NumLean's kernels make their device choices by a table (`DeviceTune`, NumLean's `Kernel/Ops/DeviceTune.lean`): the
 work-groups of a reduction, the lanes of a row of a matrix-vector product, the tile of a real matrix product, the
 register-blocked complex product. The default table holds the constants measured on an RTX 5070 Ti. The backend
 `opencl` reads a table per device (`NumLeanOpenCL/Kernel/Tuning.lean`); `lake exe tuneOpenCL` measures the device

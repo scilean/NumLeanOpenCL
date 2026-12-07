@@ -9,10 +9,10 @@ public import NumLean.Kernel.Host.Complex.ScatterAddLemmas
 # The ordered scatter-add of the device scalars: NumLean's kernel language
 
 The instances `TensorScatterAddOps (CLBuffer K) (CL K)` of the library, for the four scalars, are NumLean's
-ordered scatter-add by one launch (`Ops.scatterAddRed`: the store kernel `scatterRedN`, one work item per
+ordered scatter-add by one launch (`Ops.scatterAdd`: the store kernel `scatterRedN`, one work item per
 destination, its contributions in the order of the indices) wherever its plan applies:
 
-* `scatterAddD fb src srcMap dst dstMap`: **`Ops.scatterAddRed`** when `ScatterAdd.ok` holds of the normalised
+* `scatterAddD fb src srcMap dst dstMap`: **`Ops.scatterAdd`** when `ScatterAdd.ok` holds of the normalised
   axes of the two layouts (at most one axis along which the destination does not move, the others injective);
   else `fb`;
 * the real instances (`instTensorScatterAddOpsCLFloat32`, `…64`): `scatterAddD` with the hand-written kernel
@@ -24,7 +24,7 @@ destination, its contributions in the order of the indices) wherever its plan ap
   `real[2]`).
 
 **The laws are exact** (`LawfulTensorScatterAddOps`): both branches compute `Vector.tensorScatterAdd`, the
-additions into one destination in the order of the indices (`Ops.Lemmas.toVector_scatterAddRed`,
+additions into one destination in the order of the indices (`Ops.Lemmas.toVector_scatterAdd`,
 `CLScalar.toVector_tensorScatterAdd`), and the complex instances by `Cx.Lemmas.toVector_scatterAddVia`.
 -/
 
@@ -42,7 +42,7 @@ variable {R Rs : Type} [ROps R] {Rt : {r : Rank} → Shape r → Type} [SmallTen
 /-- **The ordered scatter-add by NumLean's kernel where its plan applies**, else by `fb`. -/
 def scatterAddD (fb : {m n : Nat} → R^[n] → Layout shape h(n) → R^[m] → Layout shape h(m) → R^[m]) {m n : Nat}
     (src : R^[n]) (srcMap : Layout shape h(n)) (dst : R^[m]) (dstMap : Layout shape h(m)) : R^[m] :=
-  if hA : ScatterAdd.ok (Layout.axes2 srcMap dstMap) = true then Ops.scatterAddRed src srcMap dst dstMap hA
+  if hA : ScatterAdd.ok (Layout.axes2 srcMap dstMap) = true then Ops.scatterAdd src srcMap dst dstMap hA
   else fb src srcMap dst dstMap
 
 /-- **`scatterAddD` is the ordered scatter-add** when `fb` is. -/
@@ -54,7 +54,7 @@ theorem Lemmas.toVector_scatterAddD
     (scatterAddD fb src srcMap dst dstMap).toVector = Vector.tensorScatterAdd src.toVector srcMap dst.toVector dstMap := by
   unfold scatterAddD
   split
-  · exact Ops.Lemmas.toVector_scatterAddRed _ _ _ _ _
+  · exact Ops.Lemmas.toVector_scatterAdd _ _ _ _ _
   · exact hfb _ _ _ _
 
 end Real

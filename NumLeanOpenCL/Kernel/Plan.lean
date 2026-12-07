@@ -221,7 +221,7 @@ end Cover
 (`Cover.prog`, from the local indices `0` of that work item). A launch of such a kernel over `G` groups stores
 every scalar of an output of `G` elements (`DevPlan.fresh`). -/
 def Kernel.coversOut (k : Kernel) (j : Nat) : Bool :=
-  (Cover.prog (k.shared.length + j) k.body (List.replicate k.laxes.length (.int 0))).2
+  (Cover.prog (k.shared.length + j) k.body (List.replicate k.groupAxes.length (.int 0))).2
 
 /-! ### The plan as bytes
 
@@ -279,12 +279,12 @@ def fastDesc (k : Kernel) (issues : List String) (roles : List (ArgRole × Bool)
   let outw := (k.sig.outs.map Ty.outWidth).headD 0
   if issues.isEmpty ∧ ps.all Option.isSome ∧ bs.all Option.isSome ∧ rs.all Option.isSome ∧ k.sig.outs.length = 1 ∧
       ps.length ≤ 24 ∧ bs.length ≤ 6 ∧ rs.length ≤ 48 ∧ rank ≤ 3 ∧ wg.length ≤ 3 ∧ wg.all (· < 2 ^ 32) ∧
-      k.lsize < 2 ^ 32 ∧ 0 < outw ∧ outw < 256 then
+      k.groupSize < 2 ^ 32 ∧ 0 < outw ∧ outw < 256 then
     ByteArray.mk <| List.toArray <|
       [ps.length.toUInt8] ++ ps.filterMap id ++
       [bs.length.toUInt8] ++ (bs.filterMap id).flatMap (fun x => [x.1, x.2]) ++
       [rs.length.toUInt8] ++ (rs.filterMap id).flatten ++
-      [rank.toUInt8, if grid then 1 else 0, wg.length.toUInt8] ++ wg.flatMap fastU32 ++ fastU32 k.lsize ++
+      [rank.toUInt8, if grid then 1 else 0, wg.length.toUInt8] ++ wg.flatMap fastU32 ++ fastU32 k.groupSize ++
       [outw.toUInt8, if covers then 1 else 0]
   else ByteArray.empty
 
@@ -389,7 +389,7 @@ def Kernel.devPlan (k : Kernel) : DevPlan :=
     rank := sig.deviceRank
     grid := sig.deviceGrid
     wg := sig.wgSize.toArray
-    lsize := k.lsize
+    lsize := k.groupSize
     outWidths := (k.sig.outs.map Ty.outWidth).toArray
     conds := k.boundsWhen (lz := true)
     entryIn := sig.deviceNameIn
@@ -503,7 +503,7 @@ launch is inside its buffer. -/
 theorem Kernel.Lemmas.guardedLoadsInBounds_of_deviceAllIn (k : Kernel) (params : Env R k.sig.params)
     (ins : Ins R k.sig.bufs) (gdims ms : List Nat) (h : k.deviceAllIn params ins gdims ms = true)
     (g : Nat) (hg : g < axesSize gdims) :
-    k.body.GuardedLoadsInBounds k.lsize gdims params (Ins.views k.sig.bufs ins) g () k.initState :=
+    k.body.GuardedLoadsInBounds k.groupSize gdims params (Ins.views k.sig.bufs ins) g () k.initState :=
   have ⟨hp, h⟩ := Bool.and_eq_true_iff.mp h
   Kernel.Lemmas.guardedLoadsInBounds_of_launchInBounds k params ins gdims _ h
     (Kernel.Lemmas.callsPre_of_hasPre k (by simpa using hp)) g hg
@@ -513,7 +513,7 @@ to. -/
 theorem Kernel.Lemmas.storesInBounds_of_deviceAllIn (k : Kernel) (params : Env R k.sig.params)
     (ins : Ins R k.sig.bufs) (gdims ms : List Nat) (h : k.deviceAllIn params ins gdims ms = true)
     (g : Nat) (hg : g < axesSize gdims) :
-    k.body.StoresInBounds k.ssize (k.devPlan.osizes ms) k.lsize gdims params (Ins.views k.sig.bufs ins) g ()
+    k.body.StoresInBounds k.sharedSizes (k.devPlan.osizes ms) k.groupSize gdims params (Ins.views k.sig.bufs ins) g ()
         k.initState ∧
       ∀ w ∈ k.evalGroup params (Ins.views k.sig.bufs ins) gdims g,
         0 ≤ w.idx ∧ w.idx < ((k.devPlan.osizes ms).getD w.target.idx 0 : Nat) :=
@@ -555,7 +555,7 @@ end
 `Kernel/Run/Semantics.lean`): a kernel on the device, by its signature (kernels have no names). -/
 def deviceWhat (k : Kernel) : String :=
   s!"a kernel on the OpenCL device ({k.sig.bufs.length} buffers, {k.sig.params.length} parameters, work-group " ++
-    s!"{k.laxes})"
+    s!"{k.groupAxes})"
 
 /-- **Why a launch runs the semantics instead of the generated code**, for the message of the stop: the conditions
 of `deviceWidthOf` in its order. `wgMax` is the largest work-group of the device (`maxLocalSize`). -/

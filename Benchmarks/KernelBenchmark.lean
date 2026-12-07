@@ -19,7 +19,7 @@ place):
   `Ops.dotByLanes` and `Ops.sumByLanes` (`dotLanesN8`, `sumLanesN8`: 256 lanes per group, then one group over the
   partial sums; one launch below `2 ^ 14` entries), the rows of `A x` by `gemvLanesN8` (one group of 256 lanes per
   row; the outputs it stores into are made by `Tensor.replicate 0`, one allocation and one fill launch, which is
-  part of the time of the generated side) and the product by `Ops.gemmNew` (one launch of the register-blocked
+  part of the time of the generated side) and the product by `Ops.gemmNewByBlocks` (one launch of the register-blocked
   `gemmRegB` with the tile for the size, the plain row-major operands read as they are, `alpha = 1` in the
   kernel, a fresh output that is not filled).
 
@@ -131,11 +131,11 @@ def genGemv {m : Nat} (A : KCL^[m * m]) (x : KCL^[m]) : KCL^[m] :=
     (AnyBuf.ofTensor A, (AnyBuf.ofTensor x, ())) [m] (Tensor.replicate 0)
     (Reduce.Lemmas.gemvN_independent 8 _ _ _ _ _ m m)
 
-/-- The product of two row-major `m x m` matrices by the generated register-blocked kernel: `Ops.gemmNew` with a
+/-- The product of two row-major `m x m` matrices by the generated register-blocked kernel: `Ops.gemmNewByBlocks` with a
 batch of one (`unitBatch`) and `alpha = one`; the operands are plain, so nothing is gathered. -/
 def genGemm {m : Nat} (one : KCL) (A B : KCL^[m * m]) : KCL^[m * m] :=
   let l : Layout (.prod h(m) h(m)) h(m * m) := (Layout.rowMajor h(m, m)).cast _ _
-  (Ops.gemmNew one A l.unitBatch B l.unitBatch).reindex (by simp)
+  (Ops.gemmNewByBlocks one A l.unitBatch B l.unitBatch).reindex (by simp)
 
 end
 

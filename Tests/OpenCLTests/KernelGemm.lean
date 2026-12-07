@@ -5,9 +5,9 @@ import OpenCLTests.KernelExamplesLib
 # The matrix products of the kernel library, on the device
 
 The device half of NumLean's `Tests/Kernel/Ops/GemmRank.lean` and `Tests/Kernel/Lib/GemmTheorems.lean`. The
-kernels are library kernels (`NumLean/Kernel/Lib/Gemm.lean`: `gemmTiled`; `Lib/GemmRegB.lean`: `gemmRegB`;
-`Lib/GemmBatch.lean`: `gemmBatch`; `Ops/Gemm.lean`: `gemmNew`, `gemm`; `Ops/Internal/Gemm.lean`: the reference
-form `gemmNewRef`) and the register-blocked product of one matrix `gemmReg` (NumLean's
+kernels are library kernels (`NumLean/Kernel/Lib/Gemm/Tiled.lean`: `gemmTiled`; `Lib/Gemm/RegB.lean`: `gemmRegB`;
+`Lib/Gemm/Entry.lean`: `gemmBatch`; `Ops/GemmBlocks.lean`: the device driver `gemmNewByBlocks`, `gemmByBlocks`;
+`Ops/Gemm.lean`: the plain product `gemmNew`) and the register-blocked product of one matrix `gemmReg` (NumLean's
 `Tests/Kernel/Lib/Examples/Gemm.lean`, copied to `KernelExamplesLib.lean`; `gemmRegStd` is its shape of blocks of
 `128 x 128`). At `Float32` and `Float64`, **bit for bit**:
 
@@ -18,14 +18,14 @@ form `gemmNewRef`) and the register-blocked product of one matrix `gemmReg` (Num
   `al = false`, one product, `alpha = 1`, for the shapes of `gemmReg` above) on device tensors against the value
   the theorems state, `Gemm.entry` (the fused fold over `k`) evaluated in plain Lean, and for small sizes against
   the same functions on host tensors; 1 launch, 0 syncs;
-* the instance: `gemmNewRef` for the four groups of axes (ranks 1 and 2), with the row-major and the column-major
-  layouts of the operands (the transposed layouts), `gemmNew` (one launch of `gemmRegB`, with the tiles of a
-  4-byte and, `wide`, of an 8-byte scalar) and `gemm` (into a destination layout, with and without `beta`): the
+* the instance: `gemmNew` for the four groups of axes (ranks 1 and 2), with the row-major and the column-major
+  layouts of the operands (the transposed layouts), `gemmNewByBlocks` (one launch of `gemmRegB`, with the tiles of a
+  4-byte and, `wide`, of an 8-byte scalar) and `gemmByBlocks` (into a destination layout, with and without `beta`): the
   device against the host for the small shapes, and for all shapes with small integers (the arithmetic is exact)
-  against NumLean's `tensorGemmNew` and `tensorGemm`; with rounding data on every shape `gemmNew` (both tilings)
-  on the device against `gemmNewRef` on the device, and `gemmNewRef` with row-major operands against `alpha` times
+  against NumLean's `tensorGemmNew` and `tensorGemm`; with rounding data on every shape `gemmNewByBlocks` (both tilings)
+  on the device against `gemmNew` on the device, and `gemmNew` with row-major operands against `alpha` times
   `Gemm.entry` in plain Lean;
-* the pipelined product (`gemmPipe`, the launches of `gemmNew` with the exact loads and blocks of `128` or `64`):
+* the pipelined product (`gemmPipe`, the launches of `gemmNewByBlocks` with the exact loads and blocks of `128` or `64`):
   against the register-blocked product and the fused fold over `k` in plain Lean, with even and odd numbers of
   tiles of `k`.
 
@@ -60,7 +60,7 @@ def gemmRegBT (wy wx gm gn kv v : Nat) (hv : 0 < v) (hkv : 0 < kv) (I J K : Nat)
 into `zero` (NumLean's test function `gemmTiledT`, with flat operands). -/
 def gemmTiledT (ts : Nat) (I J K : Nat) {an bn : Nat} (A : R^[an]) (B : R^[bn]) (zero : R^[I * J]) : R^[I * J] :=
   (gemmTiled ts).run ((I : Int), ((J : Int), ((K : Int), ()))) (AnyBuf.ofTensor A, (AnyBuf.ofTensor B, ()))
-    [(I + ts - 1) / ts, (J + ts - 1) / ts] zero (Gemm.Lemmas.independent ts I J K _ _ _ _ _)
+    [(I + ts - 1) / ts, (J + ts - 1) / ts] zero (Gemm.Lemmas.tiled_independent ts I J K _ _ _ _ _)
 
 end
 
@@ -166,7 +166,7 @@ def products (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCL
     instance: device = the fused fold over k" ++ (if host then " = host" else "") ++ ", bit for bit; 1 launch, 0 syncs" ++
     (if strict then ", 0 allocations" else ""))
 
-/-- `gemmNewRef`, `gemmNew` (both tilings), `gemm` for the four groups of axes, with the row-major and the
+/-- `gemmNew`, `gemmNewByBlocks` (both tilings), `gemmByBlocks` for the four groups of axes, with the row-major and the
 column-major layouts of the operands. `host`: also against the same functions on host tensors (the interpreter). -/
 def testShapes (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLType K KCL] [CLScalar K (CL K)]
     [CLReal K] [ROps K] [ROps KCL] {Kt KCLt : {r : Rank} → Shape r → Type} [SmallTensorOps K Kt]
@@ -193,16 +193,16 @@ def testShapes (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [Open
     let alphaD : KCL := OpenCLType.toDevice alpha
     -- rounding data: the three routes on the device give the same bits, and the bits of the host
     let c0 ← OpenCL.counters
-    let dev := down (gemmNewRef alphaD Ard amap Brd bmap)
+    let dev := down (gemmNew alphaD Ard amap Brd bmap)
     let c := (← OpenCL.counters) - c0
     check (c.kernelLaunches == 3)
-      s!"{tag}, {lname}: gemmNewRef: {c.kernelLaunches} launches, expected 3 (two gathers and the product)"
-    let devF := down (gemmNew alphaD Ard amap Brd bmap)
+      s!"{tag}, {lname}: gemmNew: {c.kernelLaunches} launches, expected 3 (two gathers and the product)"
+    let devF := down (gemmNewByBlocks alphaD Ard amap Brd bmap)
     check (mism dev devF == 0)
-      s!"{tag}, {lname}: gemmNew on the device differs from gemmNewRef on the device ({firstDiff dev devF})"
-    let devW := down (gemmNew alphaD Ard amap Brd bmap (tune := DeviceTune.f64))
+      s!"{tag}, {lname}: gemmNewByBlocks on the device differs from gemmNew on the device ({firstDiff dev devF})"
+    let devW := down (gemmNewByBlocks alphaD Ard amap Brd bmap (tune := DeviceTune.f64))
     check (mism dev devW == 0)
-      s!"{tag}, {lname}: gemmNew (wide) on the device differs from gemmNewRef on the device ({firstDiff dev devW})"
+      s!"{tag}, {lname}: gemmNewByBlocks (wide) on the device differs from gemmNew on the device ({firstDiff dev devW})"
     if plain then
       -- row-major operands: `alpha` times the fused fold over `k` of every batch element, in plain Lean
       let (nb, I, J, KK) := (bs.numel, is.numel, js.numel, ks.numel)
@@ -210,26 +210,26 @@ def testShapes (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [Open
         acc ++ (entries I J KK (Ar.data.toArray.extract (b * (I * KK)) ((b + 1) * (I * KK)))
           (Br.data.toArray.extract (b * (KK * J)) ((b + 1) * (KK * J)))).map (alpha * ·)
       check (mism want dev == 0)
-        s!"{tag}, {lname}: gemmNewRef on the device differs from alpha times the fold over k: {mism want dev} of {cn} \
+        s!"{tag}, {lname}: gemmNew on the device differs from alpha times the fold over k: {mism want dev} of {cn} \
           ({firstDiff want dev})"
     if host then
-      let hostA := (gemmNewRef alpha Ar amap Br bmap).data.toArray
+      let hostA := (gemmNew alpha Ar amap Br bmap).data.toArray
       check (mism hostA dev == 0)
-        s!"{tag}, {lname}: gemmNewRef: device differs from host: {mism hostA dev} of {cn} ({firstDiff hostA dev})"
+        s!"{tag}, {lname}: gemmNew: device differs from host: {mism hostA dev} of {cn} ({firstDiff hostA dev})"
     -- small integers: NumLean's `tensorGemmNew`
     let alpha : K := TestReal.ofFloat 2
     let alphaD : KCL := OpenCLType.toDevice alpha
     let nl : Tensor K (Fin cn) := TensorRingOps.tensorGemmNew false false alpha Ae amap Be bmap
-    let dev := down (gemmNewRef alphaD Aed amap Bed bmap)
+    let dev := down (gemmNew alphaD Aed amap Bed bmap)
     check (mism nl.data.toArray dev == 0)
-      s!"{tag}, {lname}: gemmNewRef on the device differs from NumLean's tensorGemmNew ({firstDiff nl.data.toArray dev})"
-    let devF := down (gemmNew alphaD Aed amap Bed bmap)
+      s!"{tag}, {lname}: gemmNew on the device differs from NumLean's tensorGemmNew ({firstDiff nl.data.toArray dev})"
+    let devF := down (gemmNewByBlocks alphaD Aed amap Bed bmap)
     check (mism nl.data.toArray devF == 0)
-      s!"{tag}, {lname}: gemmNew on the device differs from NumLean's tensorGemmNew ({firstDiff nl.data.toArray devF})"
+      s!"{tag}, {lname}: gemmNewByBlocks on the device differs from NumLean's tensorGemmNew ({firstDiff nl.data.toArray devF})"
     if host then
-      let hostA := (gemmNewRef alpha Ae amap Be bmap).data.toArray
-      check (mism hostA nl.data.toArray == 0) s!"{tag}, {lname}: gemmNewRef on the host differs from NumLean's tensorGemmNew"
-  -- into a destination: `gemm` with the row-major and the column-major layout of `C`, with and without `beta`
+      let hostA := (gemmNew alpha Ae amap Be bmap).data.toArray
+      check (mism hostA nl.data.toArray == 0) s!"{tag}, {lname}: gemmNew on the host differs from NumLean's tensorGemmNew"
+  -- into a destination: `gemmByBlocks` with the row-major and the column-major layout of `C`, with and without `beta`
   let dest (cmap : Layout (bs.prod (is.prod js)) h(cn)) (hc : cmap.Injective) (beta : Option K)
       (lname : String) : IO Unit := do
     let amap : Layout (bs.prod (is.prod ks)) h(an) := Layout.colMajor _
@@ -238,12 +238,12 @@ def testShapes (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [Open
     let alphaD : KCL := OpenCLType.toDevice alpha
     let betaD : Option KCL := beta.map OpenCLType.toDevice
     let nl : Tensor K (Fin cn) := TensorRingOps.tensorGemm false false alpha beta Ae amap Be bmap Ce cmap hc
-    let dev := down (gemm alphaD betaD Aed amap Bed bmap (← up Ce) cmap hc)
+    let dev := down (gemmByBlocks alphaD betaD Aed amap Bed bmap (← up Ce) cmap hc)
     check (mism nl.data.toArray dev == 0)
-      s!"{tag}, {lname}: gemm on the device differs from NumLean's tensorGemm ({firstDiff nl.data.toArray dev})"
+      s!"{tag}, {lname}: gemmByBlocks on the device differs from NumLean's tensorGemm ({firstDiff nl.data.toArray dev})"
     if host then
-      let hostA := (gemm alpha beta Ae amap Be bmap Ce cmap hc).data.toArray
-      check (mism hostA dev == 0) s!"{tag}, {lname}: gemm: device differs from host ({firstDiff hostA dev})"
+      let hostA := (gemmByBlocks alpha beta Ae amap Be bmap Ce cmap hc).data.toArray
+      check (mism hostA dev == 0) s!"{tag}, {lname}: gemmByBlocks: device differs from host ({firstDiff hostA dev})"
   dest (Layout.rowMajor _) (FinHTupleMap.Lemmas.injective_rowMajorMap _) none "C row-major, no beta"
   dest (Layout.colMajor _) (FinHTupleMap.Lemmas.bijective_colMajorMap _).1 none "C column-major, no beta"
   dest (Layout.rowMajor _) (FinHTupleMap.Lemmas.injective_rowMajorMap _) (some (TestReal.ofFloat 3)) "C row-major, beta"
@@ -253,13 +253,13 @@ def testShapes (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [Open
   one (Layout.colMajor _) (Layout.rowMajor _) "col/row" false
   one (Layout.rowMajor _) (Layout.colMajor _) "row/col" false
   one (Layout.colMajor _) (Layout.colMajor _) "col/col" false
-  IO.println (s!"Kernel: {tag}: gemmNewRef, gemmNew (both tilings) on the device agree bit for bit" ++
+  IO.println (s!"Kernel: {tag}: gemmNew, gemmNewByBlocks (both tilings) on the device agree bit for bit" ++
     (if host then " and = host" else "") ++ ", and = alpha times the fused fold over k in plain Lean (row-major \
-    operands); on exact data gemmNewRef, gemmNew = NumLean's tensorGemmNew and gemm \
+    operands); on exact data gemmNew, gemmNewByBlocks = NumLean's tensorGemmNew and gemmByBlocks \
     (row- and column-major destination, with and without beta) = NumLean's tensorGemm; operands row/row, col/row, \
     row/col, col/col")
 
-/-- **The pipelined product** (`gemmPipe`): `gemmNew` of `nb` row-major products of `I x K` and `K x J` whose numbers
+/-- **The pipelined product** (`gemmPipe`): `gemmNewByBlocks` of `nb` row-major products of `I x K` and `K x J` whose numbers
 are those of the exact loads (the tile of `gemmTileD` is `128` or `64`, `I`, `J`, `K` multiples of the block and of
 the depth of a tile), on the device against the register-blocked product of the tiles of an 8-byte scalar
 (`wide := true`) and against `alpha` times the fused fold over `k` in plain Lean, bit for bit; one launch. -/
@@ -283,10 +283,10 @@ def pipelined (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenC
   let alpha : K := TestReal.ofFloat 0.731
   let alphaD : KCL := OpenCLType.toDevice alpha
   let c0 ← OpenCL.counters
-  let dev := down (gemmNew alphaD Ard amap Brd bmap)
+  let dev := down (gemmNewByBlocks alphaD Ard amap Brd bmap)
   let c := (← OpenCL.counters) - c0
-  check (c.kernelLaunches == 1) s!"{tag}: gemmNew: {c.kernelLaunches} launches, expected 1"
-  let devW := down (gemmNew alphaD Ard amap Brd bmap (tune := DeviceTune.f64))
+  check (c.kernelLaunches == 1) s!"{tag}: gemmNewByBlocks: {c.kernelLaunches} launches, expected 1"
+  let devW := down (gemmNewByBlocks alphaD Ard amap Brd bmap (tune := DeviceTune.f64))
   check (mism dev devW == 0)
     s!"{tag}: the pipelined product differs from the tiles of an 8-byte scalar ({firstDiff dev devW})"
   let want : Array K := (List.range nb).foldl (init := #[]) fun acc b =>

@@ -5,27 +5,27 @@ import OpenCLTests.KernelUtil
 
 The device half of NumLean's `Tests/Kernel/Ops/UpdateRank.lean`, `GerRank.lean` and `OpsRank.lean` (the old
 `Scatter/UpdateRank.lean`, `GerRank.lean`, `OpsRank.lean`, `ScatterRank.lean`). The operations are the library's
-(`NumLean/Kernel/Ops/Axpy.lean`, `Update.lean`, `Ger.lean`, `Scatter.lean`), over the library kernels `updN`
+(`NumLean/Kernel/Ops/Update.lean`, `Ger.lean`), over the library kernels `updN`
 (`.axpy`, `.mul`, `.set`, `.xpby`), `scalN`, `gerN`, `gatherN` (`NumLean/Kernel/Lib/`); nothing but the theorem
 `halves_disjoint` is copied.
 
 For shapes of ranks 1 to 5 and the row-major, the column-major and (rank 1) strided layouts, at `Float32` and
 `Float64`:
 
-* **the instance**: `Ops.axpy`, `scal`, `mul`, `axpySelf`, `gerGathered`, `gerByEntry`, `scatterR`, `scatterAddR`,
+* **the instance**: `Ops.axpy`, `scal`, `mul`, `axpySelf`, `gerGathered`, `gerByEntry`, `scatterSet`, `scatterXpby`,
   `scatterOp` (`axpy`, `mul`, `set`, `xpby`) at the host scalar on host tensors and at the device scalar on device
   tensors, **bit for bit**, on rounded data;
 * on data on which the arithmetic is exact (small integers), the device also against NumLean's `tensorAxpy`,
   `tensorScal`, `tensorMul`, `tensorAxpySelf`, `tensorGer` on the host, bit for bit (what the old tests compared);
-* **the launches**: the kernels of `axpy`, `mul`, `scal`, `scatterOp`, `scatterR`, `scatterAddR` and `gerGathered`
+* **the launches**: the kernels of `axpy`, `mul`, `scal`, `scatterOp`, `scatterSet`, `scatterXpby` and `gerGathered`
   with the parameters and the normalised grid the operations give them, as one launch against the interpreter
   (`checkLaunch`, and `checkInPlace` for the updates: no allocation), each asserted to be generated code with
   32-bit integers;
 * the counters of the operations in place on an exclusively held destination: 1 launch, 0 allocations, 0 bytes
   up, 0 syncs.
 
-The old `Scatter/ScatterRank.lean` had no device run (it only opened the namespaces); `scatterR` and
-`scatterAddR` are run here like the other operations.
+The old `Scatter/ScatterRank.lean` had no device run (it only opened the namespaces); `scatterSet` and
+`scatterXpby` are run here like the other operations.
 -/
 
 open NumLean NumLean.KernelLang NumLean.KernelLang.Ops NumLean.Tensor
@@ -85,8 +85,8 @@ def same3 (tag : String) {m : Nat} (host : Tensor K (Fin m)) (dev : Tensor KCL (
 
 variable (K)
 
-/-- The operations with one or two layouts of a shape into `N` entries: `axpy`, `scal`, `mul`, `scatterR`,
-`scatterAddR`, `scatterOp`. -/
+/-- The operations with one or two layouts of a shape into `N` entries: `axpy`, `scal`, `mul`, `scatterSet`,
+`scatterXpby`, `scatterOp`. -/
 def testLayouts {q : Rank} {shape : Shape q} {N : Nat} (xmap ymap : Layout shape h(N)) (hy : ymap.Injective)
     (name : String) : IO Unit := do
   let w32 : Want := .code .i32
@@ -111,24 +111,24 @@ def testLayouts {q : Rank} {shape : Shape q} {N : Nat} (xmap ymap : Layout shape
   same s!"mul {name}" (mul xr xmap yr ymap hy) (mul (up xr) xmap (up yr) ymap hy)
   same3 s!"mul {name}, exact data" (mul xe xmap ye ymap hy) (mul (up xe) xmap (up ye) ymap hy)
     (TensorRingOps.tensorMul xe xmap ye ymap hy)
-  -- a row-major tensor into the destination layout: `scatterR`, `scatterAddR`, `scatterOpt`, `scatterOp`
-  same s!"scatterR {name}" (scatterR pr yr ymap hy) (scatterR (up pr) (up yr) ymap hy)
-  same s!"scatterAddR {name}" (scatterAddR a pr yr ymap hy) (scatterAddR ad (up pr) (up yr) ymap hy)
+  -- a row-major tensor into the destination layout: `scatterSet`, `scatterXpby`, `scatterOpt`, `scatterOp`
+  same s!"scatterSet {name}" (scatterSet pr yr ymap hy) (scatterSet (up pr) (up yr) ymap hy)
+  same s!"scatterXpby {name}" (scatterXpby a pr yr ymap hy) (scatterXpby ad (up pr) (up yr) ymap hy)
   same s!"scatterOpt none {name}" (scatterOpt none pr yr ymap hy) (scatterOpt none (up pr) (up yr) ymap hy)
   same s!"scatterOpt some {name}" (scatterOpt (some a) pr yr ymap hy) (scatterOpt (some ad) (up pr) (up yr) ymap hy)
   for op in [Update.Op.axpy, .mul, .set, .xpby] do
     same s!"scatterOp {repr op} {name}" (scatterOp op a pr yr ymap hy) (scatterOp op ad (up pr) (up yr) ymap hy)
-  IO.println s!"Kernel: {name} {TestReal.name K}: axpy, scal, mul, scatterR, scatterAddR, scatterOpt, scatterOp \
+  IO.println s!"Kernel: {name} {TestReal.name K}: axpy, scal, mul, scatterSet, scatterXpby, scatterOpt, scatterOp \
     (axpy, mul, set, xpby) through the instance: device = host, bit for bit; on exact data = NumLean's tensorAxpy, \
     tensorScal, tensorMul"
   -- the kernels of these operations as one launch, with the parameters and the grid the operations give them
-  let r2 := (axpyGrid xmap ymap).dims.length
-  checkLaunch s!"updN .axpy {r2} {name}" (updN .axpy r2).toKernel (a, Env.ints (axpyInts xmap ymap) _)
-    (AnyBuf.ofTensor yr, (AnyBuf.ofTensor xr, ())) (axpyGrid xmap ymap).dims (rnd K N 4) w32
-  checkInPlace s!"updN .axpy {r2} {name}" (updN .axpy r2).toKernel (a, Env.ints (axpyInts xmap ymap) _)
-    (AnyBuf.ofTensor yr, (AnyBuf.ofTensor xr, ())) (axpyGrid xmap ymap).dims .here w32
-  checkInPlace s!"updN .mul {r2} {name}" (updN .mul r2).toKernel (a, Env.ints (axpyInts xmap ymap) _)
-    (AnyBuf.ofTensor yr, (AnyBuf.ofTensor xr, ())) (axpyGrid xmap ymap).dims .here w32
+  let r2 := (Layout.grid2 xmap ymap).dims.length
+  checkLaunch s!"updN .axpy {r2} {name}" (updN .axpy r2).toKernel (a, Env.ints (Layout.ints2 xmap ymap) _)
+    (AnyBuf.ofTensor yr, (AnyBuf.ofTensor xr, ())) (Layout.grid2 xmap ymap).dims (rnd K N 4) w32
+  checkInPlace s!"updN .axpy {r2} {name}" (updN .axpy r2).toKernel (a, Env.ints (Layout.ints2 xmap ymap) _)
+    (AnyBuf.ofTensor yr, (AnyBuf.ofTensor xr, ())) (Layout.grid2 xmap ymap).dims .here w32
+  checkInPlace s!"updN .mul {r2} {name}" (updN .mul r2).toKernel (a, Env.ints (Layout.ints2 xmap ymap) _)
+    (AnyBuf.ofTensor yr, (AnyBuf.ofTensor xr, ())) (Layout.grid2 xmap ymap).dims .here w32
   let r1 := (Layout.grid1 ymap).dims.length
   for op in [Update.Op.axpy, .mul] do
     checkInPlace s!"updN {repr op} {r1} rowMajor {name}" (updN op r1 true).toKernel
@@ -224,7 +224,7 @@ def testGer {rr rc : Rank} (rows : Shape rr) (cols : Shape rc) (name : String) :
     "x and y column-major"
 
 /-- **The counters** of the operations on a destination that the call holds alone. With `strict`, also for
-`scatterR`, which is `StoreKernel.run` into its destination (see `runStrict`). -/
+`scatterSet`, which is `StoreKernel.run` into its destination (see `runStrict`). -/
 def counts (strict : Bool) : IO Unit := do
   let shape : Shape _ := h(5, 3, 4)
   let N := shape.numel
@@ -252,10 +252,10 @@ def counts (strict : Bool) : IO Unit := do
   if !strict then
     one "axpy h(5, 3, 4) row/col" true (fun y => axpy a xr row y col hcol) (fun y => axpy ad xd row y col hcol)
     one "mul h(5, 3, 4) row/col" true (fun y => mul xr row y col hcol) (fun y => mul xd row y col hcol)
-    one "scatterAddR h(5, 3, 4) col" true (fun y => scatterAddR a xr y col hcol) (fun y => scatterAddR ad xd y col hcol)
+    one "scatterXpby h(5, 3, 4) col" true (fun y => scatterXpby a xr y col hcol) (fun y => scatterXpby ad xd y col hcol)
     one "scatterOp axpy h(5, 3, 4) col" true (fun y => scatterOp .axpy a xr y col hcol)
       (fun y => scatterOp .axpy ad xd y col hcol)
-  one "scatterR h(5, 3, 4) col" false (fun y => scatterR xr y col hcol) (fun y => scatterR xd y col hcol)
+  one "scatterSet h(5, 3, 4) col" false (fun y => scatterSet xr y col hcol) (fun y => scatterSet xd y col hcol)
 
 /-- Everything at one precision. -/
 def all : IO Unit := do
@@ -285,7 +285,7 @@ def run : IO Unit := do
   if ← hasFp64 then all Float64
   else IO.println "Kernel: Float64 skipped (the device has no double precision)"
 
-/-- **The allocations of `scatterR`**: it is `StoreKernel.run` into its destination, and a launch that stores into
+/-- **The allocations of `scatterSet`**: it is `StoreKernel.run` into its destination, and a launch that stores into
 the buffer of an `init` it holds alone allocates nothing. (The first driver made one allocation here.) -/
 def runStrict : IO Unit := do
   counts Float32 true

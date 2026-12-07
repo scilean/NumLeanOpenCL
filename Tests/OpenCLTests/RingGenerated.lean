@@ -106,7 +106,7 @@ def generated (act : IO Unit) : IO Nat := do
 
 /-- **The launches of one call of every method of `deviceRingOps32`** on row-major operands (the updated tensor
 held by the call alone): the launches of generated code, the other launches (fills of the tensors of zeros that
-`tensorRingOpsOfKernels` makes), the allocations. Printed (they are what `ai/notes/kernel_benchmarks.md`
+`tensorRingOpsByLanes` makes), the allocations. Printed (they are what `ai/notes/kernel_benchmarks.md`
 reports) and pinned: a change of NumLean's operations or of the driver that changes them shows here. -/
 def launchCounts : IO Unit := do
   let T : TensorRingOps (CLBuffer Float32) CLFloat32 := deviceRingOps32
@@ -155,7 +155,7 @@ def launchCounts : IO Unit := do
     -- `Ops.gerByEntry`: one launch in place, the vectors read through their layouts (NumLean `4df66ebd`; before, two
     -- gathers and the update)
     ← one "tensorGer" (fun (y : CLFloat32^[an]) => T.tensorGer a v idm v idm y amap hamap) (up (vec an (g Float32 47))) 1 0 0,
-    -- `Ops.gemmNew`: one launch of `gemmRegB` for the batch, the plain operands read as they are, `alpha` in the
+    -- `Ops.gemmNewByBlocks`: one launch of `gemmRegB` for the batch, the plain operands read as they are, `alpha` in the
     -- kernel (NumLean `kp-device`; before, two gathers, the product and a scaling); its fresh output is never
     -- filled: the launch carries NumLean's proof that it stores every entry (`Kernel.runNewCovered`,
     -- `Gemm.Lemmas.regB_covers`, 2026-11-22; before, one fill)

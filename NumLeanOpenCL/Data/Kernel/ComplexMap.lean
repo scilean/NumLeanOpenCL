@@ -18,7 +18,7 @@ reinterpretation of `PairStorage`.
 * `tensorMap`, `tensorZip`: one launch in place of the kernel of the tree on pairs (`KernelLang.Ops.cmap`, `czip`);
   exactly `Vector.tensorMap f` for a complex scalar that computes on pairs (`ComplexPairMapArith`, given here for
   the device scalars from the host's: `CLKernel.Lemmas.toVector_tensorCMap32`, …);
-* `tensorMapMax`: the real tree at the entries gathered into a fresh real tensor in parallel (`Ops.rgmap`), then the
+* `tensorMapMax`: the real tree at the entries gathered into a fresh real tensor in parallel (`Ops.gatherRealMap`), then the
   left fold of `ROps.max` over it by segments (`Ops.mapMaxSeg2` of the tree `var 0`, as for the real scalars,
   `Data/Kernel/Map.lean`): exactly the fold of the law (`CLKernel.Lemmas.tensorCMapMax_eq_foldl32`, …);
 * `tensorMapSum`: the gather, then the device's sum of real tensors (`TensorRingOps.tensorSum`, rounding law).
@@ -89,9 +89,9 @@ instance (priority := high) instComplexTensorKernelOpsCL32 :
   tensorZip _ k rparams cparams _ _ _ _ _ xs xmap hx ys ymap := Ops.czip k rparams cparams xs xmap hx ys ymap
   tensorMapMax _ k rparams cparams _ m _ xs xmap :=
     Ops.mapMaxSeg2 (CLKernel.segLen (m + 1)) (CLKernel.segLen (m + 1)) (.var 0 : MapExpr CLFloat32 1 0) ![]
-      (Ops.rgmap k rparams cparams xs xmap) (Layout.id h(m + 1))
+      (Ops.gatherRealMap k rparams cparams xs xmap) (Layout.id h(m + 1))
   tensorMapSum _ k rparams cparams _ _ _ _ xs xmap :=
-    TensorRingOps.tensorSum (Ops.rgmap k rparams cparams xs xmap) (Layout.id _)
+    TensorRingOps.tensorSum (Ops.gatherRealMap k rparams cparams xs xmap) (Layout.id _)
 
 /-- **The code of the complex map of a tree at a call site, `CL Complex32`**: the launch of the instance, inlined. -/
 @[inline] instance instCMapCode₁CL32 {nrparam ncparam : Nat} (k : ComplexMapExpr CLFloat32 CLComplex32 1 nrparam ncparam) :
@@ -135,19 +135,19 @@ theorem CLKernel.Lemmas.tensorCMapMax_eq_foldl32 {nrparam ncparam : Nat} (f : CL
           (f (xs.atLayout xmap (FinHTuple.ofFin 0))) := by
   refine (Ops.Lemmas.mapMaxSeg2_eq_foldl OpenCL.Spec.CLFloat32.rmax_assoc _ _ (.var 0 : MapExpr CLFloat32 1 0) ![]
     (fun v => v) (fun _ => rfl) _ _).trans ?_
-  have e : ∀ t : Fin (m + 1), (Ops.rgmap k rparams cparams xs xmap).atLayout (Layout.id h(m + 1)) (FinHTuple.ofFin t)
+  have e : ∀ t : Fin (m + 1), (Ops.gatherRealMap k rparams cparams xs xmap).atLayout (Layout.id h(m + 1)) (FinHTuple.ofFin t)
       = f (xs.atLayout xmap (FinHTuple.ofFin t)) := fun t =>
-    (Tensor.Lemmas.atLayout_id_ofFin _ t).trans (Ops.Lemmas.getElem_rgmap_eq k rparams cparams f hk xs xmap t)
+    (Tensor.Lemmas.atLayout_id_ofFin _ t).trans (Ops.Lemmas.getElem_gatherRealMap_eq k rparams cparams f hk xs xmap t)
   simp only [e]
 
 /-- **The sum of `CL Complex32` is the device's sum of the gathered real entries**, whose entry `t` is `f` of the
-entry of the layout at `fromFin t` (NumLean's `Ops.Lemmas.getElem_rgmap_eq`). -/
+entry of the layout at `fromFin t` (NumLean's `Ops.Lemmas.getElem_gatherRealMap_eq`). -/
 theorem CLKernel.Lemmas.tensorCMapSum_eq32 {nrparam ncparam : Nat} (f : CLComplex32 → CLFloat32)
     (k : RealMapExpr CLFloat32 CLComplex32 1 nrparam ncparam) (rparams : Fin nrparam → CLFloat32)
     (cparams : Fin ncparam → CLComplex32) (hk : IsRealMap₁ k rparams cparams f) {r : Rank} {n : Nat}
     {shape : Shape r} (xs : CLComplex32^[n]) (xmap : Layout shape h(n)) :
     ComplexTensorKernelOps.tensorMapSum (Ks := CLBuffer Complex32) f k rparams cparams hk xs xmap
-      = TensorRingOps.tensorSum (Ks := CLBuffer Float32) (Ops.rgmap k rparams cparams xs xmap) (Layout.id _) :=
+      = TensorRingOps.tensorSum (Ks := CLBuffer Float32) (Ops.gatherRealMap k rparams cparams xs xmap) (Layout.id _) :=
   rfl
 
 /-- **The complex element-wise maps and real map-reductions of `CL Complex64`**: launches of NumLean's kernels on
@@ -158,9 +158,9 @@ instance (priority := high) instComplexTensorKernelOpsCL64 :
   tensorZip _ k rparams cparams _ _ _ _ _ xs xmap hx ys ymap := Ops.czip k rparams cparams xs xmap hx ys ymap
   tensorMapMax _ k rparams cparams _ m _ xs xmap :=
     Ops.mapMaxSeg2 (CLKernel.segLen (m + 1)) (CLKernel.segLen (m + 1)) (.var 0 : MapExpr CLFloat64 1 0) ![]
-      (Ops.rgmap k rparams cparams xs xmap) (Layout.id h(m + 1))
+      (Ops.gatherRealMap k rparams cparams xs xmap) (Layout.id h(m + 1))
   tensorMapSum _ k rparams cparams _ _ _ _ xs xmap :=
-    TensorRingOps.tensorSum (Ops.rgmap k rparams cparams xs xmap) (Layout.id _)
+    TensorRingOps.tensorSum (Ops.gatherRealMap k rparams cparams xs xmap) (Layout.id _)
 
 /-- **The code of the complex map of a tree at a call site, `CL Complex64`**: the launch of the instance, inlined. -/
 @[inline] instance instCMapCode₁CL64 {nrparam ncparam : Nat} (k : ComplexMapExpr CLFloat64 CLComplex64 1 nrparam ncparam) :
@@ -204,19 +204,19 @@ theorem CLKernel.Lemmas.tensorCMapMax_eq_foldl64 {nrparam ncparam : Nat} (f : CL
           (f (xs.atLayout xmap (FinHTuple.ofFin 0))) := by
   refine (Ops.Lemmas.mapMaxSeg2_eq_foldl OpenCL.Spec.CLFloat64.rmax_assoc _ _ (.var 0 : MapExpr CLFloat64 1 0) ![]
     (fun v => v) (fun _ => rfl) _ _).trans ?_
-  have e : ∀ t : Fin (m + 1), (Ops.rgmap k rparams cparams xs xmap).atLayout (Layout.id h(m + 1)) (FinHTuple.ofFin t)
+  have e : ∀ t : Fin (m + 1), (Ops.gatherRealMap k rparams cparams xs xmap).atLayout (Layout.id h(m + 1)) (FinHTuple.ofFin t)
       = f (xs.atLayout xmap (FinHTuple.ofFin t)) := fun t =>
-    (Tensor.Lemmas.atLayout_id_ofFin _ t).trans (Ops.Lemmas.getElem_rgmap_eq k rparams cparams f hk xs xmap t)
+    (Tensor.Lemmas.atLayout_id_ofFin _ t).trans (Ops.Lemmas.getElem_gatherRealMap_eq k rparams cparams f hk xs xmap t)
   simp only [e]
 
 /-- **The sum of `CL Complex64` is the device's sum of the gathered real entries**, whose entry `t` is `f` of the
-entry of the layout at `fromFin t` (NumLean's `Ops.Lemmas.getElem_rgmap_eq`). -/
+entry of the layout at `fromFin t` (NumLean's `Ops.Lemmas.getElem_gatherRealMap_eq`). -/
 theorem CLKernel.Lemmas.tensorCMapSum_eq64 {nrparam ncparam : Nat} (f : CLComplex64 → CLFloat64)
     (k : RealMapExpr CLFloat64 CLComplex64 1 nrparam ncparam) (rparams : Fin nrparam → CLFloat64)
     (cparams : Fin ncparam → CLComplex64) (hk : IsRealMap₁ k rparams cparams f) {r : Rank} {n : Nat}
     {shape : Shape r} (xs : CLComplex64^[n]) (xmap : Layout shape h(n)) :
     ComplexTensorKernelOps.tensorMapSum (Ks := CLBuffer Complex64) f k rparams cparams hk xs xmap
-      = TensorRingOps.tensorSum (Ks := CLBuffer Float64) (Ops.rgmap k rparams cparams xs xmap) (Layout.id _) :=
+      = TensorRingOps.tensorSum (Ks := CLBuffer Float64) (Ops.gatherRealMap k rparams cparams xs xmap) (Layout.id _) :=
   rfl
 
 end NumLean

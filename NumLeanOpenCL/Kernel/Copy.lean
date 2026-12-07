@@ -1,7 +1,7 @@
 module
 
 public import NumLeanOpenCL.Kernel.Complex
-public import NumLean.Kernel.Ops.CopyLemmas
+public import NumLean.Kernel.Ops.UpdateLemmas
 public import NumLean.Kernel.Complex.OpsLemmas
 public import NumLean.Kernel.Complex.ReprLemmas
 public import NumLean.Kernel.Run.ElemKernelLemmas
@@ -10,7 +10,7 @@ public import NumLean.Interface.Spec.TensorTypeLemmas
 public import NumLean.Interface.TensorType
 public import NumLean.Index.Internal.LayoutRange
 public import NumLean.Index.Internal.LayoutInjective
-public import NumLean.Kernel.Ops.Internal.Axpy
+public import NumLean.Kernel.Ops.Internal.Update
 public import NumLean.Kernel.Complex.Internal.Ops
 public import NumLean.Kernel.Complex.Internal.Lib
 public import NumLean.Kernel.IR.AxesLemmas
@@ -27,7 +27,7 @@ class (`Vector.copySlice`, `Vector.copySliceSelf`, `Vector.swapSliceSelf`, `Vect
 model. Nothing is trusted beyond the launch of `KernelOps` (and, for the complex scalars, the reinterpretation
 `PairStorage` of `Kernel/Complex.lean`).
 
-* `copySlice`: one launch in place, `KernelLang.Ops.copySliceR` (real: `updN .set`) or `Ops.cupdK .set` (complex:
+* `copySlice`: one launch in place, `KernelLang.Ops.copySlice` (real: `updN .set`) or `Ops.cupd .set` (complex:
   `cupdN .set` on the pairs of the parts);
 * `copySliceSelf data src dst`: real scalars, **one launch in place** of `copySelfN` (below: a store kernel that reads
   the source slice of the buffer it stores into the destination slice of; the disjointness of the slices is what
@@ -373,10 +373,10 @@ section Real
 variable {R Rs : Type} [ROps R] {Rt : {r : Rank} → Shape r → Type} [SmallTensorOps R Rt] [HasDefaultFlatRepr R Rs]
   [ArrayType Rs R] [KernelOps R]
 
-/-- **`copySlice` of real scalars**: one launch of `updN .set` in place (`Ops.copySliceR`). -/
+/-- **`copySlice` of real scalars**: one launch of `updN .set` in place (`Ops.copySlice`). -/
 def copySliceFnR : CopySliceFn R Rs where
-  run src srcMap dst dstMap hdst := Ops.copySliceR src srcMap dst dstMap hdst
-  toVector_run src srcMap dst dstMap hdst := Ops.Lemmas.toVector_copySliceR src srcMap dst dstMap hdst
+  run src srcMap dst dstMap hdst := Ops.copySlice src srcMap dst dstMap hdst
+  toVector_run src srcMap dst dstMap hdst := Ops.Lemmas.toVector_copySlice src srcMap dst dstMap hdst
 
 /-- **`copyGather` of real scalars**: one launch of `lookupK .real` into a fresh output. -/
 def copyGatherR {m n width : Nat} (src : R^[n * width]) (map : LookupMap m n) : R^[m * width] :=
@@ -401,10 +401,10 @@ theorem Copy.Lemmas.toVector_copyGatherR {m n width : Nat} (src : R^[n * width])
 gathered. -/
 def copySliceSelfR {n : Nat} {r : Rank} {shape : Shape r} (data : R^[n]) (srcMap dstMap : Layout shape h(n))
     (hd : dstMap.Injective) (h : Disjoint srcMap.range dstMap.range) : R^[n] :=
-  (copySelfN (Ops.axpyGrid srcMap dstMap).dims.length).runInPlace (K := copySelfN.built _)
-    (Env.ints (Ops.axpyInts srcMap dstMap) _) (AnyBuf.ofTensor data, ()) (Ops.axpyGrid srcMap dstMap) .here
-    (Copy.Lemmas.copySelfN_independent _ _ _ _ n (Ops.Lemmas.axpy_posY_inj srcMap dstMap hd))
-    (Copy.Lemmas.copySelfN_inPlace _ _ _ _ n (Ops.Lemmas.axpySelf_disj srcMap dstMap h))
+  (copySelfN (Layout.grid2 srcMap dstMap).dims.length).runInPlace (K := copySelfN.built _)
+    (Env.ints (Layout.ints2 srcMap dstMap) _) (AnyBuf.ofTensor data, ()) (Layout.grid2 srcMap dstMap) .here
+    (Copy.Lemmas.copySelfN_independent _ _ _ _ n (Layout.Lemmas.posN_ints2_y_inj srcMap dstMap hd))
+    (Copy.Lemmas.copySelfN_inPlace _ _ _ _ n (Layout.Lemmas.posN_ints2_disj srcMap dstMap h))
 
 /-- **The entry of `copySliceSelfR` at the destination position of the work item `i`**: the entry of `data` at its
 source position. -/
@@ -415,17 +415,17 @@ theorem Copy.Lemmas.getElem_copySliceSelfR_dest {n : Nat} {r : Rank} {shape : Sh
     (hk : (srcMap.eval (IndexType.fromFin (I := FinHTuple shape) ⟨i, hi⟩).val).toScalar = k.val) :
     (copySliceSelfR data srcMap dstMap hd h)[j] = data[k] := by
   unfold copySliceSelfR
-  refine (StoreKernel.Lemmas.getElem_runInPlace (copySelfN (Ops.axpyGrid srcMap dstMap).dims.length) _
-    (AnyBuf.ofTensor data, ()) (Ops.axpyGrid srcMap dstMap) .here _ _ j).trans ?_
-  have hdst := copySelfN_destAt (Ops.axpyGrid srcMap dstMap).dims.length (Ops.axpyInts srcMap dstMap)
-    (AnyBuf.ofTensor data).view (Ops.axpyGrid srcMap dstMap) i 0
-  have hv := copySelfN_valAt (Ops.axpyGrid srcMap dstMap).dims.length (Ops.axpyInts srcMap dstMap)
-    (AnyBuf.ofTensor data).view (Ops.axpyGrid srcMap dstMap) i 0
-  rw [Ops.Lemmas.axpy_posY srcMap dstMap i hi, hj] at hdst
-  rw [Ops.Lemmas.axpy_posX srcMap dstMap i hi, hk, AnyBuf.Lemmas.read_ofTensor] at hv
-  have key := StoreKernel.Lemmas.evalSeq_dest (copySelfN (Ops.axpyGrid srcMap dstMap).dims.length)
-    (Env.ints (Ops.axpyInts srcMap dstMap) _) ((AnyBuf.ofTensor data).view, ()) (Ops.axpyGrid srcMap dstMap) n
-    (copySelfN_independent _ _ _ _ n (Ops.Lemmas.axpy_posY_inj srcMap dstMap hd)) (initFn data) (i := i)
+  refine (StoreKernel.Lemmas.getElem_runInPlace (copySelfN (Layout.grid2 srcMap dstMap).dims.length) _
+    (AnyBuf.ofTensor data, ()) (Layout.grid2 srcMap dstMap) .here _ _ j).trans ?_
+  have hdst := copySelfN_destAt (Layout.grid2 srcMap dstMap).dims.length (Layout.ints2 srcMap dstMap)
+    (AnyBuf.ofTensor data).view (Layout.grid2 srcMap dstMap) i 0
+  have hv := copySelfN_valAt (Layout.grid2 srcMap dstMap).dims.length (Layout.ints2 srcMap dstMap)
+    (AnyBuf.ofTensor data).view (Layout.grid2 srcMap dstMap) i 0
+  rw [Layout.Lemmas.posN_ints2_y srcMap dstMap i hi, hj] at hdst
+  rw [Layout.Lemmas.posN_ints2_x srcMap dstMap i hi, hk, AnyBuf.Lemmas.read_ofTensor] at hv
+  have key := StoreKernel.Lemmas.evalSeq_dest (copySelfN (Layout.grid2 srcMap dstMap).dims.length)
+    (Env.ints (Layout.ints2 srcMap dstMap) _) ((AnyBuf.ofTensor data).view, ()) (Layout.grid2 srcMap dstMap) n
+    (copySelfN_independent _ _ _ _ n (Layout.Lemmas.posN_ints2_y_inj srcMap dstMap hd)) (initFn data) (i := i)
     (s := 0) hi (by rw [copySelfN_countAt]; omega)
     (by rw [hdst]; exact ⟨Int.natCast_nonneg _, by exact_mod_cast j.isLt⟩)
   rw [hdst, hv] at key
@@ -438,12 +438,12 @@ theorem Copy.Lemmas.getElem_copySliceSelfR_other {n : Nat} {r : Rank} {shape : S
       (dstMap.eval (IndexType.fromFin (I := FinHTuple shape) ⟨i, hi⟩).val).toScalar ≠ j.val) :
     (copySliceSelfR data srcMap dstMap hd h)[j] = data[j] := by
   unfold copySliceSelfR
-  refine (StoreKernel.Lemmas.getElem_runInPlace (copySelfN (Ops.axpyGrid srcMap dstMap).dims.length) _
-    (AnyBuf.ofTensor data, ()) (Ops.axpyGrid srcMap dstMap) .here _ _ j).trans ?_
-  refine (StoreKernel.Lemmas.evalSeq_untouched (copySelfN (Ops.axpyGrid srcMap dstMap).dims.length)
-    (Env.ints (Ops.axpyInts srcMap dstMap) _) ((AnyBuf.ofTensor data).view, ()) (Ops.axpyGrid srcMap dstMap) n
+  refine (StoreKernel.Lemmas.getElem_runInPlace (copySelfN (Layout.grid2 srcMap dstMap).dims.length) _
+    (AnyBuf.ofTensor data, ()) (Layout.grid2 srcMap dstMap) .here _ _ j).trans ?_
+  refine (StoreKernel.Lemmas.evalSeq_untouched (copySelfN (Layout.grid2 srcMap dstMap).dims.length)
+    (Env.ints (Layout.ints2 srcMap dstMap) _) ((AnyBuf.ofTensor data).view, ()) (Layout.grid2 srcMap dstMap) n
     (initFn data) j.val fun i s hi _ => ?_).trans (KernelLang.Lemmas.initFn_fin data j)
-  rw [copySelfN_destAt, Ops.Lemmas.axpy_posY srcMap dstMap i hi]
+  rw [copySelfN_destAt, Layout.Lemmas.posN_ints2_y srcMap dstMap i hi]
   intro he
   exact hno i hi (by exact_mod_cast he)
 
@@ -503,14 +503,14 @@ variable {R K Rs Ks : Type} [ROps R] [RCOps R K] {Rt : {r : Rank} → Shape r �
   [KernelOps R]
 
 /-- **`copySlice` of complex scalars**: one launch of `cupdN .set` in place on the pairs of the parts
-(`Ops.cupdK .set`). -/
+(`Ops.cupd .set`). -/
 def copySliceFnC : CopySliceFn K Ks where
-  run src srcMap dst dstMap hdst := Ops.cupdK .set (RCOps.make 0 0) (Cx.toPairs (R := R) src) srcMap dst dstMap hdst
+  run src srcMap dst dstMap hdst := Ops.cupd .set (RCOps.make 0 0) (Cx.toPairs (R := R) src) srcMap dst dstMap hdst
   toVector_run src srcMap dst dstMap hdst := by
     apply Vector.ext
     intro i hi
     rw [Tensor.Lemmas.getElem_toVector, IndexType.fromFin_fin, Tensor.Lemmas.getElem_fin_eq_getElem_nat,
-      Ops.Lemmas.getElem_cupdK, Vector.getElem_copySlice]
+      Ops.Lemmas.getElem_cupd, Vector.getElem_copySlice]
     split
     · simp only [Cx.Op.usesX, Cx.Op.eval, ↓reduceIte, Cx.Lemmas.getElem_toPairs, Cx.Lemmas.ofPair_toPair]
       simp only [HTuple.Lemmas.getElem_leaf, Tensor.Lemmas.getElem_toVector]
@@ -549,10 +549,10 @@ of any shape, in place: one launch of `ccopySelfN` over the normalised axes of t
 def ccopySelfFlat {m : Nat} {r : Rank} {shape : Shape r} (ys : Tensor R (Fin (m * 2)))
     (srcMap dstMap : Layout shape h(m)) (hd : dstMap.Injective) (h : Disjoint srcMap.range dstMap.range) :
     Tensor R (Fin (m * 2)) :=
-  (ccopySelfN (Ops.axpyGrid srcMap dstMap).dims.length).runInPlace (K := ccopySelfN.built _)
-    (Env.ints (Ops.axpyInts srcMap dstMap) _) (AnyBuf.ofTensor ys, ()) (Ops.axpyGrid srcMap dstMap) .here
-    (Copy.Lemmas.ccopySelfN_independent _ _ _ _ (m * 2) (Ops.Lemmas.axpy_posY_inj srcMap dstMap hd))
-    (Copy.Lemmas.ccopySelfN_inPlace _ _ _ _ (m * 2) (Ops.Lemmas.axpySelf_disj srcMap dstMap h))
+  (ccopySelfN (Layout.grid2 srcMap dstMap).dims.length).runInPlace (K := ccopySelfN.built _)
+    (Env.ints (Layout.ints2 srcMap dstMap) _) (AnyBuf.ofTensor ys, ()) (Layout.grid2 srcMap dstMap) .here
+    (Copy.Lemmas.ccopySelfN_independent _ _ _ _ (m * 2) (Layout.Lemmas.posN_ints2_y_inj srcMap dstMap hd))
+    (Copy.Lemmas.ccopySelfN_inPlace _ _ _ _ (m * 2) (Layout.Lemmas.posN_ints2_disj srcMap dstMap h))
 
 /-- **`data[dstMap t] := data[srcMap t]` on complex scalars, two disjoint layouts**, in place: one launch of
 `ccopySelfN` on the flat storage of the parts. -/
@@ -570,30 +570,30 @@ theorem Copy.Lemmas.getElem_ccopySelfFlat_dest {m : Nat} {r : Rank} {shape : Sha
     (hk : (srcMap.eval (IndexType.fromFin (I := FinHTuple shape) ⟨i, hi⟩).val).toScalar = k.val) (c : Fin 2) :
     (ccopySelfFlat ys srcMap dstMap hd h)[(⟨2 * j.val + c.val, by have := j.isLt; omega⟩ : Fin (m * 2))]
       = ys[(⟨2 * k.val + c.val, by have := k.isLt; omega⟩ : Fin (m * 2))] := by
-  have hdst := ccopySelfN_destAt (Ops.axpyGrid srcMap dstMap).dims.length (Ops.axpyInts srcMap dstMap)
-    (AnyBuf.ofTensor ys).view (Ops.axpyGrid srcMap dstMap) i 0
-  have hv := ccopySelfN_valAt (Ops.axpyGrid srcMap dstMap).dims.length (Ops.axpyInts srcMap dstMap)
-    (AnyBuf.ofTensor ys).view (Ops.axpyGrid srcMap dstMap) i 0
-  rw [Ops.Lemmas.axpy_posY srcMap dstMap i hi, hj] at hdst
-  rw [Ops.Lemmas.axpy_posX srcMap dstMap i hi, hk, Ops.Internal.readPair_ofTensor] at hv
+  have hdst := ccopySelfN_destAt (Layout.grid2 srcMap dstMap).dims.length (Layout.ints2 srcMap dstMap)
+    (AnyBuf.ofTensor ys).view (Layout.grid2 srcMap dstMap) i 0
+  have hv := ccopySelfN_valAt (Layout.grid2 srcMap dstMap).dims.length (Layout.ints2 srcMap dstMap)
+    (AnyBuf.ofTensor ys).view (Layout.grid2 srcMap dstMap) i 0
+  rw [Layout.Lemmas.posN_ints2_y srcMap dstMap i hi, hj] at hdst
+  rw [Layout.Lemmas.posN_ints2_x srcMap dstMap i hi, hk, Ops.Internal.readPair_ofTensor] at hv
   unfold ccopySelfFlat
-  refine (StoreKernel.Lemmas.getElem_runInPlace (ccopySelfN (Ops.axpyGrid srcMap dstMap).dims.length) _
-    (AnyBuf.ofTensor ys, ()) (Ops.axpyGrid srcMap dstMap) .here _ _
+  refine (StoreKernel.Lemmas.getElem_runInPlace (ccopySelfN (Layout.grid2 srcMap dstMap).dims.length) _
+    (AnyBuf.ofTensor ys, ()) (Layout.grid2 srcMap dstMap) .here _ _
     ⟨2 * j.val + c.val, show 2 * j.val + c.val < m * 2 by have := j.isLt; have := c.isLt; omega⟩).trans ?_
   have hin : Stores.InB (m * 2) (((Ty.vec 2).outWidth : Int) *
-      (ccopySelfN (Ops.axpyGrid srcMap dstMap).dims.length).destAt (Env.ints (Ops.axpyInts srcMap dstMap) _)
-        ((AnyBuf.ofTensor ys).view, ()) (Ops.axpyGrid srcMap dstMap) i 0 + (c.val : Int)) := by
+      (ccopySelfN (Layout.grid2 srcMap dstMap).dims.length).destAt (Env.ints (Layout.ints2 srcMap dstMap) _)
+        ((AnyBuf.ofTensor ys).view, ()) (Layout.grid2 srcMap dstMap) i 0 + (c.val : Int)) := by
     rw [hdst]
     have := j.isLt
     have := c.isLt
     constructor <;> simp [Ty.outWidth] <;> omega
-  have key := StoreKernel.Lemmas.evalSeq_destW (ccopySelfN (Ops.axpyGrid srcMap dstMap).dims.length)
-    (Env.ints (Ops.axpyInts srcMap dstMap) _) ((AnyBuf.ofTensor ys).view, ()) (Ops.axpyGrid srcMap dstMap) (m * 2)
-    (ccopySelfN_independent _ _ _ _ (m * 2) (Ops.Lemmas.axpy_posY_inj srcMap dstMap hd))
+  have key := StoreKernel.Lemmas.evalSeq_destW (ccopySelfN (Layout.grid2 srcMap dstMap).dims.length)
+    (Env.ints (Layout.ints2 srcMap dstMap) _) ((AnyBuf.ofTensor ys).view, ()) (Layout.grid2 srcMap dstMap) (m * 2)
+    (ccopySelfN_independent _ _ _ _ (m * 2) (Layout.Lemmas.posN_ints2_y_inj srcMap dstMap hd))
     (initFn ys) (i := i) (s := 0) (c := c.val) hi Nat.one_pos c.isLt hin
   have e : ((((Ty.vec 2).outWidth : Int) *
-      (ccopySelfN (Ops.axpyGrid srcMap dstMap).dims.length).destAt (Env.ints (Ops.axpyInts srcMap dstMap) _)
-        ((AnyBuf.ofTensor ys).view, ()) (Ops.axpyGrid srcMap dstMap) i 0 + (c.val : Int)).toNat)
+      (ccopySelfN (Layout.grid2 srcMap dstMap).dims.length).destAt (Env.ints (Layout.ints2 srcMap dstMap) _)
+        ((AnyBuf.ofTensor ys).view, ()) (Layout.grid2 srcMap dstMap) i 0 + (c.val : Int)).toNat)
       = 2 * j.val + c.val := by
     rw [hdst]
     simp [Ty.outWidth]
@@ -613,16 +613,16 @@ theorem Copy.Lemmas.getElem_ccopySelfFlat_other {m : Nat} {r : Rank} {shape : Sh
     (ccopySelfFlat ys srcMap dstMap hd h)[(⟨2 * j.val + c.val, by have := j.isLt; omega⟩ : Fin (m * 2))]
       = ys[(⟨2 * j.val + c.val, by have := j.isLt; omega⟩ : Fin (m * 2))] := by
   unfold ccopySelfFlat
-  refine (StoreKernel.Lemmas.getElem_runInPlace (ccopySelfN (Ops.axpyGrid srcMap dstMap).dims.length) _
-    (AnyBuf.ofTensor ys, ()) (Ops.axpyGrid srcMap dstMap) .here _ _
+  refine (StoreKernel.Lemmas.getElem_runInPlace (ccopySelfN (Layout.grid2 srcMap dstMap).dims.length) _
+    (AnyBuf.ofTensor ys, ()) (Layout.grid2 srcMap dstMap) .here _ _
     ⟨2 * j.val + c.val, show 2 * j.val + c.val < m * 2 by have := j.isLt; have := c.isLt; omega⟩).trans ?_
-  refine (StoreKernel.Lemmas.evalSeq_untouchedW (ccopySelfN (Ops.axpyGrid srcMap dstMap).dims.length)
-    (Env.ints (Ops.axpyInts srcMap dstMap) _) ((AnyBuf.ofTensor ys).view, ())
-    (Ops.axpyGrid srcMap dstMap) (m * 2) (initFn ys) (2 * j.val + c.val) fun g s c' hg _ hc' => ?_).trans
+  refine (StoreKernel.Lemmas.evalSeq_untouchedW (ccopySelfN (Layout.grid2 srcMap dstMap).dims.length)
+    (Env.ints (Layout.ints2 srcMap dstMap) _) ((AnyBuf.ofTensor ys).view, ())
+    (Layout.grid2 srcMap dstMap) (m * 2) (initFn ys) (2 * j.val + c.val) fun g s c' hg _ hc' => ?_).trans
       (KernelLang.Lemmas.initFn_fin ys ⟨2 * j.val + c.val, by have := j.isLt; have := c.isLt; omega⟩)
-  have hdst := ccopySelfN_destAt (Ops.axpyGrid srcMap dstMap).dims.length (Ops.axpyInts srcMap dstMap)
-    (AnyBuf.ofTensor ys).view (Ops.axpyGrid srcMap dstMap) g s
-  rw [Ops.Lemmas.axpy_posY srcMap dstMap g hg] at hdst
+  have hdst := ccopySelfN_destAt (Layout.grid2 srcMap dstMap).dims.length (Layout.ints2 srcMap dstMap)
+    (AnyBuf.ofTensor ys).view (Layout.grid2 srcMap dstMap) g s
+  rw [Layout.Lemmas.posN_ints2_y srcMap dstMap g hg] at hdst
   rw [hdst]
   intro he
   have hc : c.val < 2 := c.isLt

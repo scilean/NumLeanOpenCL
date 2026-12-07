@@ -22,7 +22,7 @@ the conjugation flags and with `beta = none` and `beta = some β`:
 **The storage** (`pairs`): `Cx.toPairs` and `Cx.ofPairs` of a device tensor make no allocation, no launch and no
 sync, and give the parts and the scalars of the host; an update in place of a complex tensor that the call holds
 alone allocates nothing (`tensorAxpy`, `tensorScal`, `tensorMul`: one launch, the buffer of `y`; the placeholder
-operand of `Ops.cscalR` is a constant, made once per process); when the buffer is held
+operand of `Ops.cscal` is a constant, made once per process); when the buffer is held
 elsewhere it is copied once and the other holder keeps its contents: also for a buffer that was reinterpreted
 while it was shared (two buffer objects on one `cl_mem`).
 
@@ -263,7 +263,7 @@ def pairs32 : IO Unit := do
   let id := Layout.id h(n)
   let hid : id.Injective := Layout.Lemmas.injective_id _
   let a : CLComplex32 := OpenCLType.toDevice (TestCx.make 0.5 0.25 : Complex32)
-  -- (the first `tensorScal` of the process makes the placeholder operand of `Ops.cscalR`, a constant: warm up)
+  -- (the first `tensorScal` of the process makes the placeholder operand of `Ops.cscal`, a constant: warm up)
   let _ ← counted (fun (t : Tensor CLComplex32 (Fin n)) => T.tensorScal a t id hid) (← up z)
   let (s, c3) ← counted (fun (t : Tensor CLComplex32 (Fin n)) => T.tensorScal a t id hid) z2
   check (c3.kernelLaunches == 1 && c3.allocations == 1 && c3.hostSyncs == 0)

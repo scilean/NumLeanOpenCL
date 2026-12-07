@@ -6,7 +6,7 @@ public import NumLeanOpenCL.Kernel.Internal.Launch
 # Kernels on OpenCL device tensors: the instances `KernelOps (CL Float32)` and `KernelOps (CL Float64)`
 
 The two launches of the kernel language, `KernelOps.launch` and `KernelOps.launchNew`
-(`NumLean/Kernel/Run/Tensor.lean`), and with them the definitions over them (`Kernel.run`, `Kernel.runInPlace`,
+(`NumLean/Kernel/Run/Launch.lean`), and with them the definitions over them (`Kernel.run`, `Kernel.runInPlace`,
 `Kernel.runInPlaceArr`, `Kernel.runAll`, `Kernel.runAllInPlace`, `Kernel.runNew`, `Kernel.runNewCovered`,
 `Kernel.runAllNew`), `ElemKernel.run`, `StoreKernel.run` and every function built on them, on tensors of `CL K`
 (buffers of reals) and of `SmallTensor (CL K) s` (buffers of small arrays), for `K = Float32` and `K = Float64`.

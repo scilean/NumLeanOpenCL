@@ -9,7 +9,7 @@ public import NumLeanOpenCL.Kernel.Tuning.Built
 # The tensor algebra of the real device scalars by generated kernels
 
 `deviceRingOps32 : TensorRingOps (CLBuffer Float32) CLFloat32` and `deviceRingOps64` are NumLean's
-`tensorRingOpsOfKernels` (`NumLean/Kernel/Ring/TensorRingOps.lean`) over the instances `KernelOps (CL Float32)`
+`tensorRingOpsByLanes` (`NumLean/Kernel/Ring/TensorRingOps.lean`) over the instances `KernelOps (CL Float32)`
 and `KernelOps (CL Float64)` of this library (`Kernel/Run.lean`): every method of the tensor algebra is launches
 of the generated kernels of `NumLean/Kernel/Ops/` on the device, their device choices (groups of the reductions,
 lanes of the matrix-vector products, tiles of the matrix products) by the tuning table of this run
@@ -22,7 +22,7 @@ lanes of the matrix-vector products, tiles of the matrix products) by the tuning
   (`LawfulRoundingROps (CL K)`: `Data/Scalar/Rounding.lean`).
 
 They are **definitions, not instances**. The instance `TensorRingOps (CLBuffer K) (CL K)` of this library is the
-one of the hand-written kernels (`Data/Ring/Instances.lean`): at small sizes a method of `tensorRingOpsOfKernels`
+one of the hand-written kernels (`Data/Ring/Instances.lean`): at small sizes a method of `tensorRingOpsByLanes`
 is several launches where a hand-written kernel is one, and every launch costs more on the host
 (`ai/notes/kernel_benchmarks.md` has the measurements per operation and size and what NumLean must change;
 `ai/notes/generated_kernels_migration.md` the state of the replacement). To compute with the generated kernels
@@ -38,17 +38,17 @@ namespace NumLean.KernelLang
 
 open NumLean
 
-/-- **The tensor algebra of `CL Float32` by generated kernels** (`tensorRingOpsOfKernels` with the table
+/-- **The tensor algebra of `CL Float32` by generated kernels** (`tensorRingOpsByLanes` with the table
 `OpenCL.Tuning.current.f32`). Not an instance. -/
 @[reducible] def deviceRingOps32 : TensorRingOps (CLBuffer Float32) CLFloat32 :=
-  tensorRingOpsOfKernels OpenCL.Tuning.current.f32
+  tensorRingOpsByLanes OpenCL.Tuning.current.f32
 
-/-- **The tensor algebra of `CL Float64` by generated kernels** (`tensorRingOpsOfKernels` with the table
+/-- **The tensor algebra of `CL Float64` by generated kernels** (`tensorRingOpsByLanes` with the table
 `OpenCL.Tuning.current.f64`; by default `DeviceTune.f64`: the tiles of the matrix products for a scalar of 8 bytes,
 which the device multiplies at a small fraction of the rate of 4-byte ones: many small tiles keep its compute units
 busy). Not an instance. -/
 @[reducible] def deviceRingOps64 : TensorRingOps (CLBuffer Float64) CLFloat64 :=
-  tensorRingOpsOfKernels OpenCL.Tuning.current.f64
+  tensorRingOpsByLanes OpenCL.Tuning.current.f64
 
 /-- Adding a zero is exact on `CL Float32`: it is on `Float32`. -/
 theorem addZeroExact32 : AddZeroExact CLFloat32 := fun a b h => by

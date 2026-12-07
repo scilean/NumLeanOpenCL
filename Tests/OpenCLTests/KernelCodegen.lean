@@ -166,8 +166,8 @@ the dot product of the entries `lid` and `lid + 1` (the last one outside, zero) 
 def sharedVecs : Kernel where
   sig := { params := [], bufs := [.real], outs := [.real] }
   shared := [.vec 2]
-  ssize := [3]
-  laxes := [3]
+  sharedSizes := [3]
+  groupAxes := [3]
   body :=
     .seq
       (.step (.store .here (.ibin .sub (.param .here) (.litInt 1))

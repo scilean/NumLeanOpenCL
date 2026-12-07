@@ -24,7 +24,7 @@ of the same host tensors.
 * `gather`, `scatterAdd`, `View.scatterAdd` and the slice operations (`extract`, `set`, `fill`) are compared
   **bit for bit**; any mismatch fails. Scatter-add adds in NumLean's order in both paths, gather copies.
 * `matVecMul`, `vecMatMul` and `matMul` (the instance is NumLean's kernel language since 2026-11-22: lanes and
-  fused multiply-adds): **bit for bit the kernels interpreted on the host** (`KernelLang.tensorRingOpsOfKernels` on
+  fused multiply-adds): **bit for bit the kernels interpreted on the host** (`KernelLang.tensorRingOpsByLanes` on
   `Buffer Float32`), and within the GEMV bound `2·γ(c+4)·W_i + (c+4)·2·2^-126` of NumLean's sequential result
   (`instTensorRingOpsOfArrayType`, `W_i = Σ|A||x|` over the `c` terms of output `i`; for `matMul` `c = k`). The
   bitwise comparison with the sequential result and the largest ulp distance are printed. (Before, the
@@ -155,7 +155,7 @@ def colW (A x : Array Float32) (m n : Nat) : Array Float :=
 /-! ### `matVecMul`, `vecMatMul`, `matMul` -/
 
 /-- NumLean's `matVecMul`/`vecMatMul`/`matMul` write a fresh output (`tensorGemvNew`/`tensorGemmNew`): one launch
-into a fresh output that it stores entirely (`Ops.gemvNewByLanes`, `Ops.gemmNew`; the operands read through their
+into a fresh output that it stores entirely (`Ops.gemvNewByLanes`, `Ops.gemmNewByBlocks`; the operands read through their
 layouts, nothing gathered, nothing filled). Re-pinned 2026-11-22 (the instance is NumLean's kernel language; the
 hand-written kernels split wide GEMVs and long GEMMs, `OpenCLTests.RingGemv.gemvSplitExtra`). -/
 def gemvCounters (m : Nat) : OpenCL.Counters :=
@@ -176,7 +176,7 @@ def matVecCase (m n : Nat) : IO Unit := do
   let xH := hostVec n 5000
   let seq := (letI : TensorRingOps (Buffer Float32) Float32 := instTensorRingOpsOfArrayType;
     Tensor.matVecMul AH xH).data.toArray
-  let kref := (letI : TensorRingOps (Buffer Float32) Float32 := KernelLang.tensorRingOpsOfKernels;
+  let kref := (letI : TensorRingOps (Buffer Float32) Float32 := KernelLang.tensorRingOpsByLanes;
     Tensor.matVecMul AH xH).data.toArray
   let label := s!"matVecMul {m}x{n}"
   let got ← runTensor label (do return (← up AH, ← up xH))
@@ -189,7 +189,7 @@ def vecMatCase (m n : Nat) : IO Unit := do
   let xH := hostVec m 5000
   let seq := (letI : TensorRingOps (Buffer Float32) Float32 := instTensorRingOpsOfArrayType;
     Tensor.vecMatMul xH AH).data.toArray
-  let kref := (letI : TensorRingOps (Buffer Float32) Float32 := KernelLang.tensorRingOpsOfKernels;
+  let kref := (letI : TensorRingOps (Buffer Float32) Float32 := KernelLang.tensorRingOpsByLanes;
     Tensor.vecMatMul xH AH).data.toArray
   let label := s!"vecMatMul {m}x{n}"
   let got ← runTensor label (do return (← up xH, ← up AH))
@@ -202,7 +202,7 @@ def matMulCase (m k n : Nat) : IO Unit := do
   let BH := hostMat k n 7000
   let seq := (letI : TensorRingOps (Buffer Float32) Float32 := instTensorRingOpsOfArrayType;
     Tensor.matMul AH BH).data.toArray
-  let kref := (letI : TensorRingOps (Buffer Float32) Float32 := KernelLang.tensorRingOpsOfKernels;
+  let kref := (letI : TensorRingOps (Buffer Float32) Float32 := KernelLang.tensorRingOpsByLanes;
     Tensor.matMul AH BH).data.toArray
   let label := s!"matMul {m}x{k}x{n}"
   let got ← runTensor label (do return (← up AH, ← up BH))
@@ -351,7 +351,7 @@ def algebra : IO Unit := do
       (InjectiveView.set (p.2.2[2, :]&) (Tensor.matVecMul p.1 p.2.1).asView).data) (cnt 2 1)
   -- the reference: the kernels of the instance interpreted on the host (since 2026-11-22; before, NumLean's loop)
   exactEq "B[2, :]& := A x" got
-    (letI : TensorRingOps (Buffer Float32) Float32 := KernelLang.tensorRingOpsOfKernels;
+    (letI : TensorRingOps (Buffer Float32) Float32 := KernelLang.tensorRingOpsByLanes;
       InjectiveView.set (BH[2, :]&) (Tensor.matVecMul AH xH).asView).data.data.toArray
   -- `matVecMul` of a submatrix view with a vector slice: short rows (5 terms), bit for bit the kernels interpreted
   -- on the host
@@ -360,7 +360,7 @@ def algebra : IO Unit := do
   let got ← runTensor "View.matVecMul A[1:5, 2:7]& x[0:5]& (short rows)" (do return (← up A2, ← up x2))
     (fun (p : Mat 6 8 × Vec 8) => View.matVecMul (p.1[1:5, 2:7]&).toView (p.2[0:5]&).toView) (cnt 1 1)
   exactEq "View.matVecMul A[1:5, 2:7]& x[0:5]&" got
-    (letI : TensorRingOps (Buffer Float32) Float32 := KernelLang.tensorRingOpsOfKernels;
+    (letI : TensorRingOps (Buffer Float32) Float32 := KernelLang.tensorRingOpsByLanes;
       View.matVecMul (A2[1:5, 2:7]&).toView (x2[0:5]&).toView).data.toArray
   -- the same with 270 terms per row: within the GEMV bound of NumLean's sequential result
   let A3 := hostMat 40 300 0

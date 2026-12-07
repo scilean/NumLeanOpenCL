@@ -2,7 +2,7 @@ module
 
 public import NumLeanOpenCL.Data.Tensor
 public import NumLeanOpenCL.Data.Scalar
-public import NumLean.Kernel.Run.Tensor
+public import NumLean.Kernel.Run.Launch
 public import NumLean.Kernel.Codegen.C
 public import NumLean.Kernel.Machine.Int
 public import NumLean.SmallTensor.Scalars

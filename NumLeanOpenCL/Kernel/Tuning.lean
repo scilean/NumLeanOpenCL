@@ -1,16 +1,16 @@
 module
 
-public import NumLean.Kernel.Tuning
-public import NumLean.Kernel.DeviceTune
+public import NumLean.Kernel.TuningFiles
+public import NumLean.Kernel.Ops.DeviceTune
 public import NumLeanOpenCL.Runtime
 
 /-!
 # The tuning of the OpenCL backend
 
 NumLean's kernels make their device choices by a table (`NumLean.KernelLang.DeviceTune`, NumLean's
-`Kernel/DeviceTune.lean`): the work-groups of a reduction, the lanes of a row of a matrix-vector product, the tile
+`Kernel/Ops/DeviceTune.lean`): the work-groups of a reduction, the lanes of a row of a matrix-vector product, the tile
 of a matrix product, the register-blocked complex product. This file gives the backend `opencl` its tuning in the
-sense of NumLean's `Kernel/Tuning.lean`:
+sense of NumLean's `Kernel/TuningFiles.lean`:
 
 * `OpenCL.Tuning.Tables`: a `DeviceTune` for `Float32`, `Float64`, `Complex32` and `Complex64`; the default tables
   are `DeviceTune.f32`, `f64`, `c32`, `c64` (the constants measured on the RTX 5070 Ti).

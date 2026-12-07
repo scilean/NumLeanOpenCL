@@ -44,12 +44,12 @@ theorem pair_stepsSafe (x : BufView R .real) (groups g : Nat) :
 theorem pair_outKeys (x : BufView R .real) (groups g j : Nat) (hj : j < 2) :
     ((pair.evalGroup (R := R) () (x, ()) [groups] g).flatMap (Write.scalarsAt j)).map Prod.fst
       = (List.finRange 4).map fun lid => ((g * 4 + lid.val : Nat) : Int) := by
-  unfold Kernel.evalGroup Kernel.initState Kernel.lsize
+  unfold Kernel.evalGroup Kernel.initState Kernel.groupSize
   simp only [pair, eval_seq, eval_skip]
   rw [out_eval_step]
   obtain rfl | rfl : j = 0 ∨ j = 1 := by omega
   all_goals
-    simp [Stmt.writes, Write.toOuts, Var.split, Write.scalarsAt, Expr.eval, wctx, Var.idx, List.finRange_succ, axesSize,
+    simp [Stmt.writes, Write.toOuts, Var.split, Write.scalarsAt, Expr.eval, stepCtx, Var.idx, List.finRange_succ, axesSize,
       IBin.eval, Env.get]
 
 /-- **The launch of `pair` is independent for every output**, for every input, number of groups and output

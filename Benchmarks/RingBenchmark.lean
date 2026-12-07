@@ -13,7 +13,7 @@ this library (the *sides*):
 
 * `hand`: the hand-written kernels, kept as a reference for optimisation (`HandWritten.tensorRingOps`). With
   `NUMLEAN_OPENCL_FMA=1` its reductions fuse (`ai/notes/kernel_benchmarks.md` calls that run `handfma`);
-* `gen`: the generated kernels, the instances of the library: `deviceRingOps32/64` (`tensorRingOpsOfKernels`) for
+* `gen`: the generated kernels, the instances of the library: `deviceRingOps32/64` (`tensorRingOpsByLanes`) for
   the real scalars, `deviceCxLanes32/64` (`Cx.tensorRingOpsLanes`, `true` for `Complex64`) for the complex ones;
 * `built` (only with `--sides built`, `Float32`, the vector rows): `gen` with `tensorAxpy` launched by the
   kernel object built once (`updN.built .axpy`), to measure what the kernel object built per launch costs.
@@ -262,7 +262,7 @@ def bench (S : Scalar K) (side : String) (T : TensorRingOps (CLBuffer K) KCL) (q
 
 end
 
-/-- `--gemm-tiles`: the product of row-major `m x m` matrices by one launch of each tile of `Ops.gemmNew`
+/-- `--gemm-tiles`: the product of row-major `m x m` matrices by one launch of each tile of `Ops.gemmNewByBlocks`
 (`Ops.gemmRunD`, the aligned loads when `m` is a multiple of `4`), with the exact loads where the launch allows
 them (for blocks of `128` and `64` the pipelined product `gemmPipe`) and without, to choose the tile by the size
 (`Ops.gemmTileD`; rows `RESULT <scalar> gemm<size>[x] <m> gen …`, `x`: the exact loads). -/
@@ -317,16 +317,16 @@ variable {R Rs : Type} [ROps R] {Rt : {r : Rank} → Shape r → Type} [SmallTen
 /-- `Ops.axpy` with the kernel object built once (`updN.built .axpy`): the same launch by definition. -/
 def axpyRW {n m : Nat} (a : R) (xs : R^[n]) (xmap : Layout shape h(n)) (ys : R^[m]) (ymap : Layout shape h(m))
     (hymap : ymap.Injective) : R^[m] :=
-  (updN .axpy (axpyGrid xmap ymap).dims.length).runInPlace
-    (a, Env.ints (axpyInts xmap ymap) _)
-    (AnyBuf.ofTensor ys, (AnyBuf.ofTensor xs, ())) (axpyGrid xmap ymap) .here
-    (Update.Lemmas.updN_independent .axpy _ a _ _ _ _ m (Lemmas.axpy_posY_inj xmap ymap hymap))
+  (updN .axpy (Layout.grid2 xmap ymap).dims.length).runInPlace
+    (a, Env.ints (Layout.ints2 xmap ymap) _)
+    (AnyBuf.ofTensor ys, (AnyBuf.ofTensor xs, ())) (Layout.grid2 xmap ymap) .here
+    (Update.Lemmas.updN_independent .axpy _ a _ _ _ _ m (Layout.Lemmas.posN_ints2_y_inj xmap ymap hymap))
     (Update.Lemmas.updN_inPlace .axpy _ a _ _ _ _ m)
-    (K := updN.built .axpy (axpyGrid xmap ymap).dims.length)
+    (K := updN.built .axpy (Layout.grid2 xmap ymap).dims.length)
 
-/-- `tensorRingOpsOfKernels` with `tensorAxpy` launched by the kernel object built once. -/
+/-- `tensorRingOpsByLanes` with `tensorAxpy` launched by the kernel object built once. -/
 @[instance_reducible] def built : TensorRingOps Rs R :=
-  { (tensorRingOpsOfKernels : TensorRingOps Rs R) with
+  { (tensorRingOpsByLanes : TensorRingOps Rs R) with
     tensorAxpy := fun a xs xmap ys ymap h => axpyRW a xs xmap ys ymap h }
 
 
@@ -350,14 +350,14 @@ unsafe def microImpl : IO Unit := do
     IO.println s!"MICRO {name}: {(t1 - t0).toFloat / N.toFloat / 1000.0} us (acc {acc})"
   time "grid+ints" fun i => do
     let m ← blackBox xmap
-    let g := axpyGrid m m
-    let e : Env CLFloat32 (updN .axpy g.dims.length).sig.params := (a, Env.ints (axpyInts m m) _)
+    let g := Layout.grid2 m m
+    let e : Env CLFloat32 (updN .axpy g.dims.length).sig.params := (a, Env.ints (Layout.ints2 m m) _)
     let _ ← blackBox e.1
     return g.dims.length + i % 2 + (Env.toArgs (K := Float32) IntW.i32 _ e).length
-  let g := axpyGrid xmap xmap
+  let g := Layout.grid2 xmap xmap
   let r := g.dims.length
   let k := updN.built .axpy r
-  let params : Env CLFloat32 k.sig.params := (a, Env.ints (axpyInts xmap xmap) _)
+  let params : Env CLFloat32 k.sig.params := (a, Env.ints (Layout.ints2 xmap xmap) _)
   let ins : Ins CLFloat32 k.sig.bufs := (AnyBuf.ofTensor y, (AnyBuf.ofTensor x, ()))
   time "planOf" fun i => do
     let j ← blackBox i

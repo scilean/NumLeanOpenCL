@@ -3,12 +3,12 @@ import OpenCLTests.KernelUtil
 /-!
 # Gathers through a relation with its transpose, on the device
 
-The device half of NumLean's `Tests/Kernel/Scatter/Relations.lean`, `RelationTheorems.lean` (`runPair`),
+The device half of NumLean's `Tests/Kernel/Relation/Relations.lean`, `RelationTheorems.lean` (`runPair`),
 `TableTheorems.lean` (`runTablePair`) and `GridTheorems.lean` (`runGridPair`). The kernels and the references in
 plain Lean are copied from there (NumLean's tests cannot be imported), with the specification side of the grid
 shift on two axes (`shiftPt`, which NumLean moved from the library into that test); the relations themselves
 (`Rel.shiftFlat`, `Table.transpose`, `Table.check`, the buffers of a table) are the library's
-(`NumLean/Kernel/Scatter/Relation.lean`).
+(`NumLean/Kernel/Relation.lean`).
 
 Every kernel is per-element; an adjoint is a gather over the backward enumeration of the relation its primal reads
 through. At `Float32` and at `Float64`:
@@ -36,7 +36,7 @@ open OpenCLTests.KernelUtil
 
 namespace OpenCLTests.KernelRelations
 
-/-! ### The grid shift with two axes on points (copied from NumLean's `Tests/Kernel/Scatter/Relations.lean`) -/
+/-! ### The grid shift with two axes on points (copied from NumLean's `Tests/Kernel/Relation/Relations.lean`) -/
 
 /-- One axis: the index `i + off` of an axis with `m` points, or nothing outside. -/
 def shift1 (m : Nat) (off : Int) (i : Nat) : Option (Fin m) :=

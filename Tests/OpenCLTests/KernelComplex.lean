@@ -61,8 +61,8 @@ stores `y[i] + a * conj(x[i])` at the element `i + off`. Parameters: `a`, `off`;
 def caxpyStore : Kernel where
   sig := { params := [.vec 2, .int], bufs := [.vec 2, .vec 2], outs := [.vec 2] }
   shared := []
-  ssize := []
-  laxes := []
+  sharedSizes := []
+  groupAxes := []
   body := .step (.store .here (.ibin .add .gid (.param (.there (.there .here))))
     (Expr.cmuladd (.load (.there .here) .gid) (.param (.there .here)) (Expr.cconjIf true (.load .here .gid))))
 

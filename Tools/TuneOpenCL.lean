@@ -11,7 +11,7 @@ below `DIR`, or prints it. A build with `NUMLEAN_TUNING=native` (or `NUMLEAN_TUN
 NumLeanOpenCL (`Kernel/Tuning/Built.lean`). `NUMLEAN_TUNE_RAW=<file>` writes every measurement.
 
 **What is measured.** For each scalar (`Float32`, `Float64`, `Complex32`, `Complex64`; the 8-byte ones only when
-the device has `fp64`) the methods of the structures of the library (`tensorRingOpsOfKernels tune`,
+the device has `fp64`) the methods of the structures of the library (`tensorRingOpsByLanes tune`,
 `Cx.tensorRingOpsLanes tune`), each choice forced by a table (`DeviceTune`). With `NUMLEAN_TUNE_MAX_CALL_MS=<ms>`
 (the time budget of `Benchmarks/Tuning/collect.sh`) a call longer than `<ms>` is timed once, and the `gemv` shapes
 and the `gemm` sizes stop growing at the first one that the last measured one predicts longer than `<ms>` (a line
@@ -304,9 +304,9 @@ def tune (_device : String) : IO String := do
   let fp64 := ((← OpenCL.deviceInfo).splitOn "fp64 (double precision): yes").length > 1
   let d : OpenCL.Tuning.Tables := {}
   let mut ts := d
-  ts := { ts with f32 := ← tuneScalar f32 (fun t => (tensorRingOpsOfKernels t : TensorRingOps (CLBuffer Float32) CLFloat32)) d.f32 false 2048 }
+  ts := { ts with f32 := ← tuneScalar f32 (fun t => (tensorRingOpsByLanes t : TensorRingOps (CLBuffer Float32) CLFloat32)) d.f32 false 2048 }
   if fp64 then
-    ts := { ts with f64 := ← tuneScalar f64 (fun t => (tensorRingOpsOfKernels t : TensorRingOps (CLBuffer Float64) CLFloat64)) d.f64 false 1024 }
+    ts := { ts with f64 := ← tuneScalar f64 (fun t => (tensorRingOpsByLanes t : TensorRingOps (CLBuffer Float64) CLFloat64)) d.f64 false 1024 }
   ts := { ts with c32 := ← tuneScalar c32 (fun t => (Cx.tensorRingOpsLanes (R := CLFloat32) t : TensorRingOps (CLBuffer Complex32) CLComplex32)) d.c32 true 1024 }
   if fp64 then
     ts := { ts with c64 := ← tuneScalar c64 (fun t => (Cx.tensorRingOpsLanes (R := CLFloat64) t : TensorRingOps (CLBuffer Complex64) CLComplex64)) d.c64 true 512 }

@@ -25,7 +25,7 @@ import OpenCLTests.TensorTypeInstance
   everywhere: no per-element path.
 * **Smoke**: NumLean's `x + y`, `x - y`, `a • x` and `Axpy.axpy` on `(CL Float32)^[n]` go through the class
   and are one launch, 0 allocations (exclusive operand) and 0 syncs each; the results equal the host
-  evaluation bitwise (`Axpy.axpy`: NumLean's kernel structure `tensorRingOpsOfKernels` interpreted on host
+  evaluation bitwise (`Axpy.axpy`: NumLean's kernel structure `tensorRingOpsByLanes` interpreted on host
   tensors, the same fused kernel; re-pinned 2026-11-22 from the generic loop, whose `a * x + y` rounds twice).
 -/
 
@@ -334,7 +334,7 @@ def smoke : IO Unit := do
   run "(2 : CL Float32) • x" (fun p => (2 : CLFloat32) • p.1) ((2 : Float32) • xH)
   -- the reference is NumLean's kernel structure interpreted on the host (the same kernels, fused: `fma(a, x, y)`),
   -- not the generic loop `a * x + y`: the instance of the device is the kernel structure since 2026-11-22
-  run "Axpy.axpy a x y" (fun p => Axpy.axpy (3 : CLFloat32) p.1 p.2) (letI : TensorRingOps (Buffer Float32) Float32 := KernelLang.tensorRingOpsOfKernels OpenCL.Tuning.current.f32; Axpy.axpy (3 : Float32) xH yH)
+  run "Axpy.axpy a x y" (fun p => Axpy.axpy (3 : CLFloat32) p.1 p.2) (letI : TensorRingOps (Buffer Float32) Float32 := KernelLang.tensorRingOpsByLanes OpenCL.Tuning.current.f32; Axpy.axpy (3 : Float32) xH yH)
 
 /-- The counters of the real structures (`deviceRingOps32/64`): one launch per method below `2 ^ 14` entries, a
 fresh output of one entry for the reductions; `gemv` and `gemm` with `beta` are the fresh product and its update
