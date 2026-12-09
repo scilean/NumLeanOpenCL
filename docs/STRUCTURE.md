@@ -10,6 +10,8 @@ Written by hand, one line per folder. Each module starts with a docstring that s
 - `NumLeanOpenCL/Data/Ring/`: the launchers of the hand-written ring kernels and the admissible values of the
   reductions.
 - `NumLeanOpenCL/Data/Kernel/`: `TensorKernelOps` and `ComplexTensorKernelOps` by NumLean's kernel language.
+- `NumLeanOpenCL/Data/Model.lean`: `RealModelOps` for `CL Float32` and `CL Float64`, so that code generic in the
+  scalar model runs on the device.
 - `NumLeanOpenCL/Data/CLTensor/`: `CLLookupMap`, lookup maps resident on the device.
 - `NumLeanOpenCL/Kernel/`: the driver of NumLean's kernel language (`KernelOps (CL K)`), the instances of the
   tensor algebra, scatter-add and `TensorType`, the tuning tables. `Internal/`: the run-time bodies.

@@ -25,8 +25,10 @@ package NumLeanOpenCL where
 -- `Kernel.preIssues`), one `TensorRingOps`/`TensorKernelOps` instance per storage and scalar (the generic loops are
 -- definitions). Since 2026-12-07 NumLean `main` cf444e91: the host JIT and the platform (`HasPlatform`,
 -- `TensorKernelOps` a parent of `RealModelOps` again; the device reals are `gpu`, `Data/Scalar/Basic`) merged with
--- the kernel renames and file moves of f08ef48e (`docs/migrations/2026-12-kernel-renames.md`).
-require NumLean from git "git@github.com:scilean/NumLean.git" @ "cf444e91c289be751a96b79f0524fff21e9b2254"
+-- the kernel renames and file moves of f08ef48e (`docs/migrations/2026-12-kernel-renames.md`). Since 2026-12-09
+-- NumLean `main` 07e8dc8e, the tag `v4.37.0-rc2`: Lean and Mathlib v4.37.0-rc2
+-- (`docs/migrations/2026-12-lean-v4.37.0-rc2.md`) and the host fast paths of the matrix product.
+require NumLean from git "git@github.com:scilean/NumLean.git" @ "07e8dc8e2efb986a0ab094f2d8c42f473c4a94f6"
 
 def hexByte (b : UInt8) : String :=
   let h := Nat.toDigits 16 b.toNat

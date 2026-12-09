@@ -104,7 +104,6 @@ theorem not_lt_of_isNaN_right (a : Float64) {b : Float64} (h : b.isNaN = true) :
   rw [isNaN_def] at h
   generalize b.toModel.unpack = y at h
   cases y <;> simp_all [UnpackedFloat.isNaN]
-  cases a.toModel.unpack <;> simp [UnpackedFloat.lt, UnpackedFloat.compare]
 
 /-- On non-NaN values, `<` is the order of the extended reals. -/
 theorem lt_iff_extReal {a b : Float64} (ha : a.isNaN = false) (hb : b.isNaN = false) :

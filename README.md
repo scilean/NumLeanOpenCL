@@ -11,6 +11,8 @@ language, so the theorems NumLean proves about its operations hold for the devic
 - Device scalars `CL Float32`, `CL Float64`, `CL Complex32`, `CL Complex64`. A device scalar computed on the device
   stays there until the program reads it, so a chain such as "sum a vector, then scale another vector by the sum"
   runs without waiting for the device.
+- `CL Float32` and `CL Float64` are NumLean scalar models (`RealModelOps`), so a program written once against
+  `[RealModelOps R Rs]` runs on the device as it runs on the host.
 - The tensor algebra of NumLean (vector operations, matrix-vector and matrix products, scatter-add, element-wise maps
   and their reductions, slices and gathers) on device tensors, as kernels of NumLean's kernel language compiled to
   OpenCL C.

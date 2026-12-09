@@ -61,8 +61,8 @@ theorem CLKernel.Lemmas.toHost_absAB64 (a b : CLFloat64) :
 instance : ComplexPairMapArith CLFloat32 CLComplex32 where
   re_neg z := by apply CLFloat32.ext; simp [RCOps.re]; rfl
   im_neg z := by apply CLFloat32.ext; simp [RCOps.im]; rfl
-  re_div z w := by apply CLFloat32.ext; simp [RCOps.re, RCOps.im]; rfl
-  im_div z w := by apply CLFloat32.ext; simp [RCOps.re, RCOps.im]; rfl
+  re_div z w := by apply CLFloat32.ext; simp [RCOps.re, RCOps.im, -Float32.neg_div]; rfl
+  im_div z w := by apply CLFloat32.ext; simp [RCOps.re, RCOps.im, -Float32.neg_div]; rfl
   cabs_eq z := by
     apply CLFloat32.ext
     show (CLComplex32.abs z).toHost = (CMap.absAB (ROps.abs (RCOps.re z)) (ROps.abs (RCOps.im z))).toHost
@@ -75,8 +75,8 @@ instance : ComplexPairMapArith CLFloat32 CLComplex32 where
 instance : ComplexPairMapArith CLFloat64 CLComplex64 where
   re_neg z := by apply CLFloat64.ext; simp [RCOps.re]; rfl
   im_neg z := by apply CLFloat64.ext; simp [RCOps.im]; rfl
-  re_div z w := by apply CLFloat64.ext; simp [RCOps.re, RCOps.im]; rfl
-  im_div z w := by apply CLFloat64.ext; simp [RCOps.re, RCOps.im]; rfl
+  re_div z w := by apply CLFloat64.ext; simp [RCOps.re, RCOps.im, -Float.neg_div]; rfl
+  im_div z w := by apply CLFloat64.ext; simp [RCOps.re, RCOps.im, -Float.neg_div]; rfl
   cabs_eq z := by
     apply CLFloat64.ext
     show (CLComplex64.abs z).toHost = (CMap.absAB (ROps.abs (RCOps.re z)) (ROps.abs (RCOps.im z))).toHost

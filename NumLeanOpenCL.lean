@@ -17,5 +17,6 @@ public import NumLeanOpenCL.Spec.Gemv
 public import NumLeanOpenCL.Spec.MaxFloat32
 public import NumLeanOpenCL.Data.CLTensor
 public import NumLeanOpenCL.Data.Kernel
+public import NumLeanOpenCL.Data.Model
 public import NumLeanOpenCL.Kernel
 public import NumLeanOpenCL.HandWritten

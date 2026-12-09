@@ -74,6 +74,7 @@ import OpenCLTests.TuningBuilt
 import OpenCLTests.SemanticsStop
 import OpenCLTests.Concurrent
 import OpenCLTests.Platform
+import OpenCLTests.ModelInstance
 
 open NumLean
 
@@ -169,6 +170,7 @@ def main (args : List String) : IO UInt32 := do
   let ok₃₈ ← runGroup "Launch" OpenCLTests.Launch.run
   let ok₄₂ ← runGroup "Concurrent" OpenCLTests.Concurrent.run
   let ok₄₃ ← runGroup "Platform" OpenCLTests.Platform.run
+  let okModel ← runGroup "ModelInstance" OpenCLTests.ModelInstance.run
   -- the kernel language on the device (`NumLeanOpenCL/Kernel/`)
   let kernelGroups : List (String × IO Unit) := [
     ("KernelCodegen", do OpenCLTests.KernelCodegen.run),
@@ -211,4 +213,4 @@ def main (args : List String) : IO UInt32 := do
   let okTune ← runGroup "TuningBuilt" OpenCLTests.TuningBuilt.run
   -- every reason of a fall-back to the semantics stops a child process without the opt-in
   let okStop ← runGroup "SemanticsStop" OpenCLTests.SemanticsStop.run
-  return if okK && ok₁ && ok₂ && ok₃ && ok₄ && ok₅ && ok₆ && ok₇ && ok₈ && ok₉ && ok₁₀ && ok₁₁ && ok₁₂ && ok₁₃ && ok₁₄ && ok₁₅ && ok₁₆ && ok₁₇ && ok₁₈ && ok₁₉ && ok₂₀ && ok₂₁ && ok₂₂ && ok₂₃ && ok₂₄ && ok₂₅ && ok₂₆ && ok₂₇ && ok₂₈ && ok₂₉ && ok₃₀ && ok₃₁ && ok₃₂ && ok₃₃ && ok₃₄ && ok₃₅ && ok₃₆ && ok₃₇ && ok₃₈ && ok₃₉ && ok₄₀ && ok₄₁ && ok₄₂ && ok₄₃ && okFnDev && okTune && okStop then 0 else 1
+  return if okK && ok₁ && ok₂ && ok₃ && ok₄ && ok₅ && ok₆ && ok₇ && ok₈ && ok₉ && ok₁₀ && ok₁₁ && ok₁₂ && ok₁₃ && ok₁₄ && ok₁₅ && ok₁₆ && ok₁₇ && ok₁₈ && ok₁₉ && ok₂₀ && ok₂₁ && ok₂₂ && ok₂₃ && ok₂₄ && ok₂₅ && ok₂₆ && ok₂₇ && ok₂₈ && ok₂₉ && ok₃₀ && ok₃₁ && ok₃₂ && ok₃₃ && ok₃₄ && ok₃₅ && ok₃₆ && ok₃₇ && ok₃₈ && ok₃₉ && ok₄₀ && ok₄₁ && ok₄₂ && ok₄₃ && okModel && okFnDev && okTune && okStop then 0 else 1
