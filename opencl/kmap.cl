@@ -9,7 +9,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 // * `KF1(v0)` or `KF2(v0, v1)`: the printed expression, fully parenthesised, over the input element(s) `v0`, `v1`
 //   and the parameters `p0, p1, …`, with literals as exact hexadecimal constants and the functions `fabs`, `sqrt`,
 //   `exp`, `log`, `sin`, `cos` (OpenCL's, the device's: the same built-ins as the scalar kernels of `scalar.cl`)
-//   and `k_min`, `k_max` (below: NumLean's `ROps.min`/`ROps.max`, not C's `fmin`/`fmax`);
+//   `pow` (exponents above 3), `k_min`, `k_max` (below: NumLean's `ROps.min`/`ROps.max`, not C's `fmin`/`fmax`)
+//   and `k_sq`, `k_cube` (below);
 // * `KPARAMS`: the parameter list appended to every kernel's arguments, one scalar triple per parameter
 //   (design rule 2: `T p{i}_val, __global const T* p{i}_buf, int p{i}_dev`), empty without parameters;
 // * `KLOAD`: the statements `T p{i} = p{i}_dev ? p{i}_buf[0] : p{i}_val;` (a pending parameter is read on the
@@ -63,6 +64,15 @@ static T k_max(T a, T b) {
 // NumLean's `ROps.min a b = if b.isNaN then b else if b < a then b else a`.
 static T k_min(T a, T b) {
     return isnan(b) ? b : (b < a ? b : a);
+}
+
+// The powers `a ^ 2`, `a ^ 3` of NumLean's real scalars (`Float32.powNat`, `Float64.powNat`): products, left to right.
+static T k_sq(T a) {
+    return a * a;
+}
+
+static T k_cube(T a) {
+    return a * a * a;
 }
 
 static T s_add(T a, T b) {

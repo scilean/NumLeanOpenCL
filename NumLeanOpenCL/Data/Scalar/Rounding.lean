@@ -127,6 +127,13 @@ instance : LawfulRoundingROps CLFloat32 where
     rw [isFinite_toHost, toHost_ropsFma] at h
     rw [unitRoundoff_eq, underflowBound_eq, toReal_def, toReal_def a, toReal_def b, toReal_def c, toHost_ropsFma]
     exact LawfulRoundingROps.fma_error_le h
+  npow_two x := by
+    apply CLFloat32.ext
+    exact ((toHost_npow 2 x).trans (LawfulRoundingROps.npow_two x.toHost)).trans (toHost_mul x x).symm
+  npow_three x := by
+    apply CLFloat32.ext
+    refine ((toHost_npow 3 x).trans (LawfulRoundingROps.npow_three x.toHost)).trans ?_
+    rw [toHost_mul, toHost_mul]
   toReal_one := by
     rw [toReal_def, toHost_one]
     exact LawfulRoundingROps.toReal_one
@@ -316,6 +323,13 @@ instance : LawfulRoundingROps CLFloat64 where
     rw [isFinite_toHost, toHost_ropsFma] at h
     rw [unitRoundoff_eq, underflowBound_eq, toReal_def, toReal_def a, toReal_def b, toReal_def c, toHost_ropsFma]
     exact LawfulRoundingROps.fma_error_le h
+  npow_two x := by
+    apply CLFloat64.ext
+    exact ((toHost_npow 2 x).trans (LawfulRoundingROps.npow_two x.toHost)).trans (toHost_mul x x).symm
+  npow_three x := by
+    apply CLFloat64.ext
+    refine ((toHost_npow 3 x).trans (LawfulRoundingROps.npow_three x.toHost)).trans ?_
+    rw [toHost_mul, toHost_mul]
   toReal_one := by
     rw [toReal_def, toHost_one]
     exact LawfulRoundingROps.toReal_one
@@ -437,6 +451,13 @@ instance : LawfulRoundingRCOps (R := CLFloat32) CLComplex32 where
   im_add z w := by apply CLFloat32.ext; simp [RCOps.im]; rfl
   re_star z := by apply CLFloat32.ext; simp [RCOps.re]; rfl
   im_star z := by apply CLFloat32.ext; simp [RCOps.im]; rfl
+  npow_two z := by
+    apply CLComplex32.ext
+    exact ((toHost_npow 2 z).trans (LawfulRoundingRCOps.npow_two (R := Float32) z.toHost)).trans (toHost_mul z z).symm
+  npow_three z := by
+    apply CLComplex32.ext
+    refine ((toHost_npow 3 z).trans (LawfulRoundingRCOps.npow_three (R := Float32) z.toHost)).trans ?_
+    rw [toHost_mul, toHost_mul]
   isFinite_of_isFinite_re_mul z w h := by
     rw [isFinite_toHost z, isFinite_toHost w]
     rw [CLFloat32.isFinite_toHost, re_toHost, toHost_mul] at h
@@ -484,6 +505,13 @@ instance : LawfulRoundingRCOps (R := CLFloat64) CLComplex64 where
   im_add z w := by apply CLFloat64.ext; simp [RCOps.im]; rfl
   re_star z := by apply CLFloat64.ext; simp [RCOps.re]; rfl
   im_star z := by apply CLFloat64.ext; simp [RCOps.im]; rfl
+  npow_two z := by
+    apply CLComplex64.ext
+    exact ((toHost_npow 2 z).trans (LawfulRoundingRCOps.npow_two (R := Float64) z.toHost)).trans (toHost_mul z z).symm
+  npow_three z := by
+    apply CLComplex64.ext
+    refine ((toHost_npow 3 z).trans (LawfulRoundingRCOps.npow_three (R := Float64) z.toHost)).trans ?_
+    rw [toHost_mul, toHost_mul]
   isFinite_of_isFinite_re_mul z w h := by
     rw [isFinite_toHost z, isFinite_toHost w]
     rw [CLFloat64.isFinite_toHost, re_toHost, toHost_mul] at h

@@ -88,6 +88,7 @@ def rexprC : RealMapExpr RCL KCL nvar nrparam ncparam → String
   | .cos a => s!"cos({rexprC a})"
   | .min a b => s!"k_min({rexprC a}, {rexprC b})"
   | .max a b => s!"k_max({rexprC a}, {rexprC b})"
+  | .npow n a => npowC n (rexprC a)
   | .re a => s!"({cexprC a}).x"
   | .im a => s!"({cexprC a}).y"
   | .cabs a => s!"c_abs({cexprC a})"

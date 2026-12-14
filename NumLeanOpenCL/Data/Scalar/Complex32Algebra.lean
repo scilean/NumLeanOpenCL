@@ -133,6 +133,7 @@ instance : FieldOps CLComplex32 where
   ofScientific m s e := toDevice (OfScientific.ofScientific m s e)
 
 instance : RNorm CLComplex32 CLFloat32 where
+  rnormSq z := z.re ^ 2 + z.im ^ 2
   rnorm := abs
 
 /-! ### `RCOps CLFloat32 CLComplex32` -/

@@ -54,6 +54,15 @@ static R k_min(R a, R b) {
     return isnan(b) ? b : (b < a ? b : a);
 }
 
+// The powers `a ^ 2`, `a ^ 3` of NumLean's real scalars (`Float32.powNat`, `Float64.powNat`): products, left to right.
+static R k_sq(R a) {
+    return a * a;
+}
+
+static R k_cube(R a) {
+    return a * a * a;
+}
+
 // NumLean's complex operations (`scalar.cl`).
 static T c_add(T p, T q) {
     R re = p.x + q.x;

@@ -20,8 +20,10 @@ does not see, it is `ext; simp` with the `toHost_*` lemmas.
 * `nsmul`, `zsmul`, `nnqsmul`, `qsmul` and the mixed `•` have the logical body
   `toDevice (op … (toHost x))` and run as `mul` with the host scalar passed by value: a
   pending `x` costs one launch and no upload, a host `x` no launch.
-* `npow`, `zpow` are `pow` with the exponent as a float (`pow x (toDevice n.toFloat32)`), as NumLean's
-  `NatPow Float32`: the host's `pow` unless `NUMLEAN_OPENCL_SCALAR_FN=device` (`Data/Scalar/Basic.lean`).
+* `npow`, `zpow` have the cases of NumLean's `Float32.powNat` and `Float32.powInt`: `1`, `x`, `x * x`, `x * x * x` for an
+  exponent `0 ≤ n ≤ 3` (device products for a pending `x`: at most two launches, no sync), and above and for a
+  negative exponent `pow` with the exponent as a float (`pow x (toDevice n.toFloat32)`): the host's `pow` unless
+  `NUMLEAN_OPENCL_SCALAR_FN=device` (`Data/Scalar/Basic.lean`).
 * `floorInt`, `cellIndex`, `isNaN`, `isFinite`, `isInf` are host data through `toHost`: they sync
   only for a pending scalar.
 -/
@@ -82,11 +84,22 @@ def qsmulImpl (q : ℚ) (x : CLFloat32) : CLFloat32 := mul (toDevice (Rat.cast q
 @[implemented_by qsmulImpl] def qsmul (q : ℚ) (x : CLFloat32) : CLFloat32 :=
   toDevice ((Rat.cast q : Float32) * toHost x)
 
-/-- `x ^ n`: `pow` with the exponent `n.toFloat32`, as NumLean's `NatPow Float32`. -/
-def npow (n : Nat) (x : CLFloat32) : CLFloat32 := pow x (toDevice n.toFloat32)
+/-- `x ^ n`, with the cases of NumLean's `Float32.powNat`: products for `n ≤ 3`, `pow` with the exponent `n.toFloat32`
+above. -/
+def npow (n : Nat) (x : CLFloat32) : CLFloat32 :=
+  match n with
+  | 0 => 1
+  | 1 => x
+  | 2 => x * x
+  | 3 => x * x * x
+  | n => pow x (toDevice n.toFloat32)
 
-/-- `x ^ n` for an integer `n`: `pow` with the exponent `n.toFloat32`. -/
-def zpow (n : Int) (x : CLFloat32) : CLFloat32 := pow x (toDevice n.toFloat32)
+/-- `x ^ n` for an integer `n`, with the cases of NumLean's `Float32.powInt`: `npow` for `n ≥ 0`, `pow` with the
+exponent `n.toFloat32` for `n < 0`. -/
+def zpow (n : Int) (x : CLFloat32) : CLFloat32 :=
+  match n with
+  | .ofNat n => npow n x
+  | .negSucc _ => pow x (toDevice n.toFloat32)
 
 /-- The real action of a host `Float32` on a device scalar: `toDevice (a * toHost x)`, run as `mul`
 with the host scalar `a` first. -/
@@ -106,11 +119,20 @@ def hsmulImpl (a : Float32) (x : CLFloat32) : CLFloat32 := mul (toDevice a) x
     (qsmul q x).toHost = (Rat.cast q : Float32) * x.toHost := by
   simp [qsmul]
 @[simp] theorem toHost_npow (n : Nat) (x : CLFloat32) : (npow n x).toHost = x.toHost ^ n := by
-  simp only [npow, toHost_pow, toHost_toDevice]
-  rfl
+  match n with
+  | 0 => exact toHost_one
+  | 1 => rfl
+  | 2 => exact toHost_mul x x
+  | 3 => exact (toHost_mul (x * x) x).trans (congrArg (· * x.toHost) (toHost_mul x x))
+  | n + 4 =>
+    simp only [npow, toHost_pow, toHost_toDevice]
+    rfl
 @[simp] theorem toHost_zpow (n : Int) (x : CLFloat32) : (zpow n x).toHost = x.toHost ^ n := by
-  simp only [zpow, toHost_pow, toHost_toDevice]
-  rfl
+  match n with
+  | .ofNat n => exact toHost_npow n x
+  | .negSucc n =>
+    simp only [zpow, toHost_pow, toHost_toDevice]
+    rfl
 @[simp] theorem toHost_hsmul (a : Float32) (x : CLFloat32) :
     (hsmul a x).toHost = a * x.toHost := by
   simp [hsmul]
@@ -143,6 +165,7 @@ instance : Star CLFloat32 where
 @[simp] theorem toHost_star (a : CLFloat32) : (Star.star a).toHost = Star.star a.toHost := rfl
 
 instance : RNorm CLFloat32 CLFloat32 where
+  rnormSq x := x ^ 2
   rnorm := abs
 
 instance : RCOps CLFloat32 CLFloat32 where

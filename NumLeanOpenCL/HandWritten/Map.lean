@@ -49,10 +49,21 @@ class CLKernelScalar (K : Type) where
 instance : CLKernelScalar Float32 := ⟨Float32.toCHexLiteral⟩
 instance : CLKernelScalar Float64 := ⟨Float64.toCHexLiteral⟩
 
+/-- **The power `a ^ n`** of a real expression `a`, as NumLean's `Float32.powNat` and `Float64.powNat` compute it: `1`,
+`a`, `k_sq(a)` (`a * a`), `k_cube(a)` (`a * a * a`) for `n ≤ 3`, OpenCL's `pow` above. The functions `k_sq`, `k_cube`
+of `opencl/kmap.cl` and `opencl/kcmap.cl` evaluate `a` once; `R` is the real type of the program. -/
+def npowC (n : Nat) (a : String) : String :=
+  match n with
+  | 0 => "((R)1)"
+  | 1 => a
+  | 2 => s!"k_sq({a})"
+  | 3 => s!"k_cube({a})"
+  | n => s!"pow({a}, (R){n})"
+
 /-- **The tree as an OpenCL C expression** (the printer of the hand-written kernels): fully parenthesised, over the
 names `v0, v1, …` (inputs) and `p0, p1, …` (parameters); OpenCL's overloaded `fabs`, `sqrt`, `exp`, `log`, `sin`,
-`cos`, and `k_min`/`k_max` of `opencl/kmap.cl` (NumLean's NaN-propagating `ROps.min`/`ROps.max`); a literal is
-printed from its host value as an exact hexadecimal constant. -/
+`cos`, and `k_min`/`k_max` of `opencl/kmap.cl` (NumLean's NaN-propagating `ROps.min`/`ROps.max`); a power by `npowC`;
+a literal is printed from its host value as an exact hexadecimal constant. -/
 def exprC {K KCL : Type} [OpenCLType K KCL] [CLKernelScalar K] {nvar nparam : Nat} :
     MapExpr KCL nvar nparam → String
   | .var i => s!"v{i}"
@@ -71,6 +82,7 @@ def exprC {K KCL : Type} [OpenCLType K KCL] [CLKernelScalar K] {nvar nparam : Na
   | .cos a => s!"cos({exprC (K := K) a})"
   | .min a b => s!"k_min({exprC (K := K) a}, {exprC (K := K) b})"
   | .max a b => s!"k_max({exprC (K := K) a}, {exprC (K := K) b})"
+  | .npow n a => npowC n (exprC (K := K) a)
 
 /-- The generated prelude of `opencl/kmap.cl` for the tree `k` of `nvar` inputs (1 or 2) and `nparam`
 parameters: `KPARAMS`, `KLOAD` and `KF1`/`KF2`. -/
