@@ -6,6 +6,7 @@ import NumLean
 import NumLeanOpenCL
 import OpenCLTests.CLBuffer
 import OpenCLTests.ScalarOps
+import OpenCLTests.Scalar64
 import OpenCLTests.ScalarPow
 
 /-!
@@ -324,12 +325,61 @@ def casePow (n : Nat) : IO Unit := do
     let h : Complex32^[n] ← inside Tensor.toHost r
     let bad := (Array.zipWith ScalarPow.sameC32 h.data.toArray want).filter (!·)
     check bad.isEmpty s!"C32 {src} re ^ 2, im ^ 3 n={n}: {bad.size} entries differ"
-  IO.println s!"KernelMap: powers n={n}: v ^ n for n ≤ 3 bit for bit (NaN, ±∞, -0, over- and underflow in the data), \
+  IO.println s!"KernelMap: powers, Float32 and Complex32, n={n}: v ^ n for n ≤ 3 bit for bit \
+    (NaN, ±∞, -0, over- and underflow in the data), \
+    v ^ 5 within 16 ulp, re ^ 2 and im ^ 3 of a complex map bit for bit; generated and hand-written"
+
+/-- The hand-written map of `kmap.cl` at `Float64`. -/
+@[inline] def handMap64 {n : Nat} (f : CLFloat64 → CLFloat64) (x : (CL Float64)^[n]) {np : Nat}
+    {k : MapExpr CLFloat64 1 np} {params : Fin np → CLFloat64} (hk : IsMap₁ k params f := by compile_map) :
+    (CL Float64)^[n] :=
+  CLKernel.HandWritten.tensorMap (e := 8) f k params hk x (Layout.id h(n)) (Layout.Lemmas.injective_id _)
+
+/-- The hand-written map of `kcmap.cl` at `Complex64`. -/
+@[inline] def handCMap64 {n : Nat} (f : CLComplex64 → CLComplex64) (x : (CL Complex64)^[n]) {nr nc : Nat}
+    {k : ComplexMapExpr CLFloat64 CLComplex64 1 nr nc} {rs : Fin nr → CLFloat64} {cs : Fin nc → CLComplex64}
+    (hk : IsComplexMap₁ k rs cs f := by compile_map) : (CL Complex64)^[n] :=
+  CLKernel.tensorCMap (R := Float64) (er := 8) (e := 16) f k rs cs hk x (Layout.id h(n)) (Layout.Lemmas.injective_id _)
+
+/-- `casePow` at `Float64` and `Complex64` (the device must have double precision). -/
+def casePow64 (n : Nat) : IO Unit := do
+  let sp := ScalarPow.specials64
+  let xH : Float64^[n] := Tensor.ofFn fun i => sp.getD i.val (f64 i.val)
+  let exact (label : String) (r : (CL Float64)^[n]) (d : OpenCL.Counters) (want : Float64^[n]) : IO Unit := do
+    check (d == one) s!"F64 {label} n={n}: counters {repr d}"
+    let bad := (Array.zipWith ScalarPow.same64 (← back64 r) want.data.toArray).filter (!·)
+    check bad.isEmpty s!"F64 {label} n={n}: {bad.size} entries differ"
+  for (src, m) in [("generated", true), ("hand-written", false)] do
+    let (r, d) ← runCounted (toDev64 xH) fun x => if m then x.map fun v => v ^ 2 else handMap64 (fun v => v ^ 2) x
+    exact s!"{src} v ^ 2" r d (xH.map fun v => v ^ 2)
+    let (r, d) ← runCounted (toDev64 xH) fun x => if m then x.map fun v => v ^ 3 else handMap64 (fun v => v ^ 3) x
+    exact s!"{src} v ^ 3" r d (xH.map fun v => v ^ 3)
+    let (r, d) ← runCounted (toDev64 xH) fun x =>
+      if m then x.map fun v => (v - 1) ^ 2 * v ^ 1 + v ^ 0 else handMap64 (fun v => (v - 1) ^ 2 * v ^ 1 + v ^ 0) x
+    exact s!"{src} (v - 1) ^ 2 * v ^ 1 + v ^ 0" r d (xH.map fun v => (v - 1) ^ 2 * v ^ 1 + v ^ 0)
+    let (r, d) ← runCounted (toDev64 xH) fun x => if m then x.map fun v => v ^ 5 else handMap64 (fun v => v ^ 5) x
+    check (d == one) s!"F64 {src} v ^ 5 n={n}: counters {repr d}"
+    let bad := (Array.zipWith (Scalar64.acceptable 16) (xH.map fun v => v ^ 5).data.toArray (← back64 r)).filter (!·)
+    check bad.isEmpty s!"F64 {src} v ^ 5 n={n}: {bad.size} entries out of tolerance"
+  -- a power of the real sort of a complex map
+  let zH : Complex64^[n] := Tensor.ofFn fun i => ⟨sp.getD i.val (f64 i.val), sp.getD (i.val / 2) (f64 (i.val + 7))⟩
+  let want := (zH.cmap fun z => RCOps.make (RCOps.re z ^ 2) (RCOps.im z ^ 3)).data.toArray
+  for (src, m) in [("generated", true), ("hand-written", false)] do
+    let (r, d) ← runCounted (inside Tensor.ofHost zH) fun (x : (CL Complex64)^[n]) =>
+      if m then x.cmap fun z => RCOps.make (RCOps.re z ^ 2) (RCOps.im z ^ 3)
+      else handCMap64 (fun z => RCOps.make (RCOps.re z ^ 2) (RCOps.im z ^ 3)) x
+    check (d == one) s!"C64 {src} re ^ 2, im ^ 3 n={n}: counters {repr d}"
+    let h : Complex64^[n] ← inside Tensor.toHost r
+    let bad := (Array.zipWith ScalarPow.sameC64 h.data.toArray want).filter (!·)
+    check bad.isEmpty s!"C64 {src} re ^ 2, im ^ 3 n={n}: {bad.size} entries differ"
+  IO.println s!"KernelMap: powers, Float64 and Complex64, n={n}: v ^ n for n ≤ 3 bit for bit \
+    (NaN, ±∞, -0, over- and underflow in the data), \
     v ^ 5 within 16 ulp, re ^ 2 and im ^ 3 of a complex map bit for bit; generated and hand-written"
 
 def run : IO Unit := do
   for n in [1, 4096, 1000003] do casePow n
   for n in [1, 31, 4096, 1000003] do caseF32 n
+  for n in [1, 4096, 100003] do casePow64 n
   for n in [1, 4096, 100003] do caseF64 n
   for n in [1, 31, 4096, 1000003] do caseC32 n
   for n in [1, 4096, 100003] do caseC64 n
