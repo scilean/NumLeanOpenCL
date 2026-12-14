@@ -26,8 +26,9 @@ package NumLeanOpenCL where
 -- definitions). Since 2026-12-07 NumLean `main` cf444e91: the host JIT and the platform (`HasPlatform`,
 -- `TensorKernelOps` a parent of `RealModelOps` again; the device reals are `gpu`, `Data/Scalar/Basic`) merged with
 -- the kernel renames and file moves of f08ef48e (`docs/migrations/2026-12-kernel-renames.md`). Since 2026-12-09
--- NumLean `main` 07e8dc8e, the tag `v4.37.0-rc2`: Lean and Mathlib v4.37.0-rc2
--- (`docs/migrations/2026-12-lean-v4.37.0-rc2.md`) and the host fast paths of the matrix product.
+-- NumLean `main` 07e8dc8e: Lean and Mathlib v4.37.0-rc2 (`docs/migrations/2026-12-lean-v4.37.0-rc2.md`) and the host
+-- fast paths of the matrix product. Since 2026-12-14 the tag `v4.37.0-rc2` is df10f8e8: small powers as products,
+-- `rnormSq`, the `npow` laws (`docs/migrations/2026-12-float-powers.md`, `2026-12-rnorm-sq.md`).
 require NumLean from git "git@github.com:scilean/NumLean.git" @ "v4.37.0-rc2"
 
 def hexByte (b : UInt8) : String :=
