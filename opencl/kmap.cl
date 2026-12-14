@@ -8,7 +8,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 //
 // * `KF1(v0)` or `KF2(v0, v1)`: the printed expression, fully parenthesised, over the input element(s) `v0`, `v1`
 //   and the parameters `p0, p1, …`, with literals as exact hexadecimal constants and the functions `fabs`, `sqrt`,
-//   `exp`, `log`, `sin`, `cos` (OpenCL's, the device's: the same built-ins as the scalar kernels of `scalar.cl`)
+//   `exp`, `log`, `sin`, `cos` (OpenCL's, the device's: the same built-ins as the scalar kernels of `scalar.cl`),
 //   `pow` (exponents above 3), `k_min`, `k_max` (below: NumLean's `ROps.min`/`ROps.max`, not C's `fmin`/`fmax`)
 //   and `k_sq`, `k_cube` (below);
 // * `KPARAMS`: the parameter list appended to every kernel's arguments, one scalar triple per parameter

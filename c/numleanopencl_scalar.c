@@ -385,7 +385,8 @@ static lean_obj_res cpow_apply(lean_obj_arg z, cl_ulong count, cl_int negative) 
 }
 
 // `CLComplex32.devNpow (n : @& Nat) (z : CLComplex32) : CLComplex32`: `Complex32.powNat z n`,
-// products for `n ≤ 3` and repeated squaring above, in the kernel. A count that is not a scalar `Nat` panics (returning a host zero).
+// products for `n ≤ 3` and repeated squaring above, in the kernel. A count that is not a scalar `Nat`
+// panics (returning a host zero).
 LEAN_EXPORT lean_obj_res numleanopencl_c32_npow(b_lean_obj_arg n, lean_obj_arg z) {
     if (!lean_is_scalar(n)) {
         lean_dec(z);

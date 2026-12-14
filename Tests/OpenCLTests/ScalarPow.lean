@@ -31,7 +31,8 @@ the complex scalars every pair of such components.
   launch whatever the exponent.
 * **Double precision**: on a device without it the cases that launch a kernel are left out at `Float64` and
   `Complex64`; the host operands and the pending ones that launch nothing are still tested.
-* **`‖x‖₂²`** (`RNorm.rnormSq`): `x ^ 2`, and `re ^ 2 + im ^ 2` at a complex scalar, bit for bit, with no sync.
+* **`‖x‖₂²`** (`RNorm.rnormSq`): `x ^ 2`, and `re ^ 2 + im ^ 2` at a complex scalar, bit for bit, with no sync: one launch, and five
+  at a complex scalar (the two parts, two squares, the sum).
 -/
 
 open NumLean
@@ -156,7 +157,7 @@ def complex32 : IO Unit := do
       check (ScalarComplex.accNorm want v) s!"Complex32 z ^ ({n}) at {disp z}: {disp v}, host {disp want}"
       unless sameC32 v want do differ := differ + 1
     let (r, d) ← OpenCL.withCounters (inside (fun a : CLComplex32 => ‖a‖₂²) (← pend))
-    check (d.hostSyncs == 0 && d.bytesUp == 0) s!"Complex32 ‖z‖₂² at {disp z}: counters {repr d}"
+    check (d.kernelLaunches == 5 && d.hostSyncs == 0 && d.bytesUp == 0) s!"Complex32 ‖z‖₂² at {disp z}: counters {repr d}"
     let v ← inside CLFloat32.toHost r
     check (same32 v ‖z‖₂²) s!"Complex32 ‖z‖₂² at {disp z}: {v}, host {(‖z‖₂² : Float32)}"
   IO.println s!"ScalarPow: Complex32: z ^ n for n ≤ 4, n = 7 and ‖z‖₂² at {zs.size} pairs of special values, bit for \
@@ -180,7 +181,7 @@ def complex64 (fp64 : Bool) : IO Unit := do
     go "z ^ 3 = z * z * z" (· ^ 3) (z * z * z)
     let (r, d) ← OpenCL.withCounters (inside (fun a : CLComplex64 => ‖a‖₂²)
       (← if fp64 then pend else pure (.toDevice z)))
-    check (d.hostSyncs == 0 && d.bytesUp == 0) s!"Complex64 ‖z‖₂² at {disp z}: counters {repr d}"
+    check (d.kernelLaunches == (if fp64 then 5 else 0) && d.hostSyncs == 0 && d.bytesUp == 0) s!"Complex64 ‖z‖₂² at {disp z}: counters {repr d}"
     let v ← inside CLFloat64.toHost r
     check (same64 v ‖z‖₂²) s!"Complex64 ‖z‖₂² at {disp z}: {v}, host {(‖z‖₂² : Float64)}"
   IO.println s!"ScalarPow: Complex64: z ^ n for n ≤ 4, n = 7, z ^ k for -3 ≤ k < 0 and ‖z‖₂² at {zs.size} pairs of \

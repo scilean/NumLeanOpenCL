@@ -27,7 +27,7 @@ products and two sums as the host); `inv`: 5 (one division per component, as the
 host component (the errors of the inverse's divisions are amplified by the product); `npow` and
 `zpow` with a nonnegative exponent: 1.
 
-`npow` (n = 0, 1, 2, 7, 13) and `zpow` (−3 … 3) are compared with NumLean's `^` on `Complex32` 
+`npow` (n = 0, 1, 2, 7, 13) and `zpow` (−3 … 3) are compared with NumLean's `^` on `Complex32`
 (`Complex32.powNat`, `zpowRec` over it); the small powers at special values, bit for bit: `ScalarPow.lean`.
 
 **Elementary functions** (`abs arg log exp sqrt sin cos tan sinh cosh tanh` in both states on
