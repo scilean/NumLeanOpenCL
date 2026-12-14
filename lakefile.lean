@@ -28,7 +28,7 @@ package NumLeanOpenCL where
 -- the kernel renames and file moves of f08ef48e (`docs/migrations/2026-12-kernel-renames.md`). Since 2026-12-09
 -- NumLean `main` 07e8dc8e, the tag `v4.37.0-rc2`: Lean and Mathlib v4.37.0-rc2
 -- (`docs/migrations/2026-12-lean-v4.37.0-rc2.md`) and the host fast paths of the matrix product.
-require NumLean from git "git@github.com:scilean/NumLean.git" @ "07e8dc8e2efb986a0ab094f2d8c42f473c4a94f6"
+require NumLean from git "git@github.com:scilean/NumLean.git" @ "v4.37.0-rc2"
 
 def hexByte (b : UInt8) : String :=
   let h := Nat.toDigits 16 b.toNat
