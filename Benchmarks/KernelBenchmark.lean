@@ -186,6 +186,8 @@ def benchMaps32 (quick : Bool) : IO Unit := do
       (← run fun x => x.map fun v => v * 0.5 + 1.0)
     row s!"map poly n={n}" (← run fun x => handMap32 (fun v => ((v * 0.5 - 1.0) * v + 2.0) * v / (v * v + 1.0)) x)
       (← run fun x => x.map fun v => ((v * 0.5 - 1.0) * v + 2.0) * v / (v * v + 1.0))
+    row s!"map v³·0.5+0.25 n={n}" (← run fun x => handMap32 (fun v => v ^ 3 * 0.5 + 0.25) x)
+      (← run fun x => x.map fun v => v ^ 3 * 0.5 + 0.25)
     row s!"zip u·0.5+v n={n}" (← run fun x => handZip32 (fun u v => u * 0.5 + v) x y)
       (← run fun x => x.zipWith (fun u v => u * 0.5 + v) y)
 
@@ -204,6 +206,8 @@ def benchMaps64 (quick : Bool) : IO Unit := do
       (← run fun x => x.map fun v => v * 0.5 + 1.0)
     row s!"map poly n={n}" (← run fun x => handMap64 (fun v => ((v * 0.5 - 1.0) * v + 2.0) * v / (v * v + 1.0)) x)
       (← run fun x => x.map fun v => ((v * 0.5 - 1.0) * v + 2.0) * v / (v * v + 1.0))
+    row s!"map v³·0.5+0.25 n={n}" (← run fun x => handMap64 (fun v => v ^ 3 * 0.5 + 0.25) x)
+      (← run fun x => x.map fun v => v ^ 3 * 0.5 + 0.25)
     row s!"zip u·0.5+v n={n}" (← run fun x => handZip64 (fun u v => u * 0.5 + v) x y)
       (← run fun x => x.zipWith (fun u v => u * 0.5 + v) y)
 
