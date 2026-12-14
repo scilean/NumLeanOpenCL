@@ -17,7 +17,7 @@ tests of the instances of `Float32Algebra.lean`: casts and literals cost nothing
 `npow`, `zpow`, `nnqsmul`, `qsmul`, the mixed `•` and `Axpy` match the host operations, with no
 launch on host scalars and one launch per operation with a pending operand (no upload, no sync);
 `isNaN`, `isFinite`, `isInf`, `floorInt` and `cellIndex` sync once for a pending scalar and never
-for a host one; `RCOps.re`/`make`/`im` launch nothing.
+for a host one; `RCOps.re`/`make`/`im` launch nothing. The small powers, which are products: `ScalarPow.lean`.
 -/
 
 open NumLean
@@ -138,10 +138,11 @@ def factorTests : IO Unit := do
   for x in values do
     for n in [0, 1, 3, 10] do
       unCase s!"nsmul {n}" 0 (fun a => n • a) (fun a => n • a) x
-      unCase s!"npow {n}" 18 (fun a => a ^ n) (fun a => a ^ n) x (fn := true)
     for n in [(0 : Int), 2, -3] do
       unCase s!"zsmul {n}" 0 (fun a => n • a) (fun a => n • a) x
-      unCase s!"zpow {n}" 18 (fun a => a ^ n) (fun a => a ^ n) x (fn := true)
+    -- the exponents that are `pow`; the products, `0 ≤ n ≤ 3`, are in the group `ScalarPow`
+    unCase "npow 10" 18 (fun a => a ^ 10) (fun a => a ^ 10) x (fn := true)
+    unCase "zpow -3" 18 (fun a => a ^ (-3 : Int)) (fun a => a ^ (-3 : Int)) x (fn := true)
     for q in [(0 : ℚ≥0), 1 / 3, 22 / 7] do
       unCase s!"nnqsmul {(q : ℚ)}" 0 (fun a => q • a) (fun a => q • a) x
     for q in [(0 : ℚ), -1 / 3, 22 / 7] do

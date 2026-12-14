@@ -5,6 +5,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import NumLean
 import NumLeanOpenCL
 import OpenCLTests.CLBuffer
+import OpenCLTests.ScalarOps
+import OpenCLTests.ScalarPow
 
 /-!
 # Kernel maps: NumLean's `Tensor.map`, `zipWith`, `mapMax`, `mapSum` on device tensors
@@ -26,6 +28,11 @@ with the same NumLean call on the host tensor:
   `make`, `re`, `im`, a complex and a real parameter, and zips bit for bit (the kernels use NumLean's complex
   formulas operation by operation); `cmapMax` of `cabs` (the scaled hypot) bit for bit; `cmapSum` of `|z|²` within
   the summation bound.
+
+* **powers** `x ^ n` with a literal `n` (`MapExpr.npow`, `RealMapExpr.npow`): for `n ≤ 3` the products of the host's
+  power, bit for bit at signed zeros, infinities, NaN and where they overflow or underflow; `n = 5` is the device's
+  `pow`, within 16 ulp. The generated kernels and the hand-written ones (`CLKernel.HandWritten`, whose printer has its
+  own case).
 
 Parameters: a host scalar captured by the lambda, and a pending one (the result of a device `mapSum`): 0 syncs
 either way. Exact counters for an exclusive input: `map`/`zipWith` 1 launch, 0 allocations (in place);
@@ -274,7 +281,54 @@ def caseC64 (n : Nat) : IO Unit := do
     check (mD.toBits == (x'.cmapMax fun z => RCOps.cabs z).toBits) s!"C64 cmapMax cabs n={n}"
   IO.println s!"KernelMap: Complex64 n={n}: cmap (with /) and cmapMax cabs bit for bit"
 
+/-- The hand-written map of `kmap.cl` of `f`, the tree by `compile_map`. -/
+@[inline] def handMap32 {n : Nat} (f : CLFloat32 → CLFloat32) (x : (CL Float32)^[n]) {np : Nat}
+    {k : MapExpr CLFloat32 1 np} {params : Fin np → CLFloat32} (hk : IsMap₁ k params f := by compile_map) :
+    (CL Float32)^[n] :=
+  CLKernel.HandWritten.tensorMap (e := 4) f k params hk x (Layout.id h(n)) (Layout.Lemmas.injective_id _)
+
+/-- The hand-written map of `kcmap.cl`. -/
+@[inline] def handCMap32 {n : Nat} (f : CLComplex32 → CLComplex32) (x : (CL Complex32)^[n]) {nr nc : Nat}
+    {k : ComplexMapExpr CLFloat32 CLComplex32 1 nr nc} {rs : Fin nr → CLFloat32} {cs : Fin nc → CLComplex32}
+    (hk : IsComplexMap₁ k rs cs f := by compile_map) : (CL Complex32)^[n] :=
+  CLKernel.tensorCMap (R := Float32) (er := 4) (e := 8) f k rs cs hk x (Layout.id h(n)) (Layout.Lemmas.injective_id _)
+
+/-- Maps with powers: special values first, then the values of `f32`. -/
+def casePow (n : Nat) : IO Unit := do
+  let sp := ScalarPow.specials32
+  let xH : Float32^[n] := Tensor.ofFn fun i => sp.getD i.val (f32 i.val)
+  let exact (label : String) (r : (CL Float32)^[n]) (d : OpenCL.Counters) (want : Float32^[n]) : IO Unit := do
+    check (d == one) s!"F32 {label} n={n}: counters {repr d}"
+    let bad := (Array.zipWith ScalarPow.same32 (← back32 r) want.data.toArray).filter (!·)
+    check bad.isEmpty s!"F32 {label} n={n}: {bad.size} entries differ"
+  for (src, m) in [("generated", true), ("hand-written", false)] do
+    let (r, d) ← runCounted (toDev32 xH) fun x => if m then x.map fun v => v ^ 2 else handMap32 (fun v => v ^ 2) x
+    exact s!"{src} v ^ 2" r d (xH.map fun v => v ^ 2)
+    let (r, d) ← runCounted (toDev32 xH) fun x => if m then x.map fun v => v ^ 3 else handMap32 (fun v => v ^ 3) x
+    exact s!"{src} v ^ 3" r d (xH.map fun v => v ^ 3)
+    let (r, d) ← runCounted (toDev32 xH) fun x =>
+      if m then x.map fun v => (v - 1) ^ 2 * v ^ 1 + v ^ 0 else handMap32 (fun v => (v - 1) ^ 2 * v ^ 1 + v ^ 0) x
+    exact s!"{src} (v - 1) ^ 2 * v ^ 1 + v ^ 0" r d (xH.map fun v => (v - 1) ^ 2 * v ^ 1 + v ^ 0)
+    let (r, d) ← runCounted (toDev32 xH) fun x => if m then x.map fun v => v ^ 5 else handMap32 (fun v => v ^ 5) x
+    check (d == one) s!"F32 {src} v ^ 5 n={n}: counters {repr d}"
+    let bad := (Array.zipWith (ScalarOps.acceptable 16) (xH.map fun v => v ^ 5).data.toArray (← back32 r)).filter (!·)
+    check bad.isEmpty s!"F32 {src} v ^ 5 n={n}: {bad.size} entries out of tolerance"
+  -- a power of the real sort of a complex map
+  let zH : Complex32^[n] := Tensor.ofFn fun i => ⟨sp.getD i.val (f32 i.val), sp.getD (i.val / 2) (f32 (i.val + 7))⟩
+  let want := (zH.cmap fun z => RCOps.make (RCOps.re z ^ 2) (RCOps.im z ^ 3)).data.toArray
+  for (src, m) in [("generated", true), ("hand-written", false)] do
+    let (r, d) ← runCounted (inside Tensor.ofHost zH) fun (x : (CL Complex32)^[n]) =>
+      if m then x.cmap fun z => RCOps.make (RCOps.re z ^ 2) (RCOps.im z ^ 3)
+      else handCMap32 (fun z => RCOps.make (RCOps.re z ^ 2) (RCOps.im z ^ 3)) x
+    check (d == one) s!"C32 {src} re ^ 2, im ^ 3 n={n}: counters {repr d}"
+    let h : Complex32^[n] ← inside Tensor.toHost r
+    let bad := (Array.zipWith ScalarPow.sameC32 h.data.toArray want).filter (!·)
+    check bad.isEmpty s!"C32 {src} re ^ 2, im ^ 3 n={n}: {bad.size} entries differ"
+  IO.println s!"KernelMap: powers n={n}: v ^ n for n ≤ 3 bit for bit (NaN, ±∞, -0, over- and underflow in the data), \
+    v ^ 5 within 16 ulp, re ^ 2 and im ^ 3 of a complex map bit for bit; generated and hand-written"
+
 def run : IO Unit := do
+  for n in [1, 4096, 1000003] do casePow n
   for n in [1, 31, 4096, 1000003] do caseF32 n
   for n in [1, 4096, 100003] do caseF64 n
   for n in [1, 31, 4096, 1000003] do caseC32 n

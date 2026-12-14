@@ -11,6 +11,7 @@ import OpenCLTests.Scalar
 import OpenCLTests.ScalarOps
 import OpenCLTests.ScalarAlgebra
 import OpenCLTests.ScalarComplex
+import OpenCLTests.ScalarPow
 import OpenCLTests.ScalarPhase
 import OpenCLTests.ScalarElem
 import OpenCLTests.Scalar64
@@ -137,6 +138,7 @@ def main (args : List String) : IO UInt32 := do
   let ok₅ ← runGroup "ScalarOps" OpenCLTests.ScalarOps.run
   let ok₆ ← runGroup "ScalarAlgebra" OpenCLTests.ScalarAlgebra.run
   let ok₇ ← runGroup "ScalarComplex" OpenCLTests.ScalarComplex.run
+  let okPow ← runGroup "ScalarPow" OpenCLTests.ScalarPow.run
   let ok₈ ← runGroup "ScalarPhase" OpenCLTests.ScalarPhase.run
   let ok₉ ← runGroup "ScalarElem" OpenCLTests.ScalarElem.run
   let ok₃₂ ← runGroup "Scalar64" OpenCLTests.Scalar64.run
@@ -213,4 +215,4 @@ def main (args : List String) : IO UInt32 := do
   let okTune ← runGroup "TuningBuilt" OpenCLTests.TuningBuilt.run
   -- every reason of a fall-back to the semantics stops a child process without the opt-in
   let okStop ← runGroup "SemanticsStop" OpenCLTests.SemanticsStop.run
-  return if okK && ok₁ && ok₂ && ok₃ && ok₄ && ok₅ && ok₆ && ok₇ && ok₈ && ok₉ && ok₁₀ && ok₁₁ && ok₁₂ && ok₁₃ && ok₁₄ && ok₁₅ && ok₁₆ && ok₁₇ && ok₁₈ && ok₁₉ && ok₂₀ && ok₂₁ && ok₂₂ && ok₂₃ && ok₂₄ && ok₂₅ && ok₂₆ && ok₂₇ && ok₂₈ && ok₂₉ && ok₃₀ && ok₃₁ && ok₃₂ && ok₃₃ && ok₃₄ && ok₃₅ && ok₃₆ && ok₃₇ && ok₃₈ && ok₃₉ && ok₄₀ && ok₄₁ && ok₄₂ && ok₄₃ && okModel && okFnDev && okTune && okStop then 0 else 1
+  return if okK && ok₁ && ok₂ && ok₃ && ok₄ && ok₅ && ok₆ && ok₇ && ok₈ && ok₉ && ok₁₀ && ok₁₁ && ok₁₂ && ok₁₃ && ok₁₄ && ok₁₅ && ok₁₆ && ok₁₇ && ok₁₈ && ok₁₉ && ok₂₀ && ok₂₁ && ok₂₂ && ok₂₃ && ok₂₄ && ok₂₅ && ok₂₆ && ok₂₇ && ok₂₈ && ok₂₉ && ok₃₀ && ok₃₁ && ok₃₂ && ok₃₃ && ok₃₄ && ok₃₅ && ok₃₆ && ok₃₇ && ok₃₈ && ok₃₉ && ok₄₀ && ok₄₁ && ok₄₂ && ok₄₃ && okModel && okPow && okFnDev && okTune && okStop then 0 else 1

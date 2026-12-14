@@ -46,6 +46,16 @@ measurement show that it matters.
   pending one as its one-element buffer, read by the kernel on the device. So `2 • x` uploads nothing, and a scaling
   by the result of a reduction never waits for the device.
 
+## Powers
+
+`x ^ n` has the cases of the host's power (NumLean's `Float32.powNat`, `Complex32.powNat`, …): `1`, `x`, `x * x`,
+`x * x * x` for `n ≤ 3`. So `npow_two` and `npow_three` of the rounding laws hold, and a pending real operand costs
+`n - 1` launches and no sync. Above `3`, and for a negative exponent, a real power is `pow`, an elementary function
+(below), and a complex one repeated squaring. A complex power is always one launch, of the kernel `scalar_cpow`, which
+multiplies by no `1`: `(1, 0) * z` differs from `z` at signed zeros and non-finite components.
+`Tests/OpenCLTests/ScalarPow.lean` compares the bits with the host's at such operands. `‖x‖₂²` is `x ^ 2`, and
+`re ^ 2 + im ^ 2` at a complex scalar.
+
 ## Elementary functions
 
 The elementary functions of a device scalar (`exp`, `log`, the trigonometric and hyperbolic functions and their

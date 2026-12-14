@@ -16,7 +16,8 @@ runs the body when every operand is a host scalar and otherwise calls a scalar k
 `im`): a pending result, one launch, at most one allocation (none when an exclusive pending operand
 of the same type is reused in place), no sync, no upload. The kernels follow NumLean's definitions
 operation by operation (`Mul`: `⟨a*c - b*d, a*d + b*c⟩`; `Inv`: `d = a*a + b*b; ⟨a/d, -b/d⟩`;
-`Div`: `z * w⁻¹`; `npowBinRec`: `acc = 1; x = z; per bit, LSB first: if set, acc = acc * x; x = x * x`).
+`Div`: `z * w⁻¹`; `Complex32.powNat`: `1`, `z`, `z * z`, `z * z * z` for `n ≤ 3`, above `npowBinRec`: `acc = 1; x = z;
+per bit, LSB first: if set, acc = acc * x; x = x * x`).
 
 Operations: `add sub mul div neg inv star`; `make` (two real scalars), `re`, `im`; the real action
 `rsmul`; `algebraMap`; `npow` and `zpow`. The op codes `Op.*` must equal the `SCALAR_OP_*` of the
@@ -81,11 +82,11 @@ unsafe opaque devOfReal (r : CLFloat32) : CLComplex32
 @[extern "numleanopencl_c32_rsmul"]
 unsafe opaque devRsmul (r : CLFloat32) (z : CLComplex32) : CLComplex32
 
-/-- Kernel `scalar_cpow`: `npowBinRec n z` (a count that is not a scalar `Nat` panics). -/
+/-- Kernel `scalar_cpow`: `Complex32.powNat z n` (a count that is not a scalar `Nat` panics). -/
 @[extern "numleanopencl_c32_npow"]
 unsafe opaque devNpow (n : @& Nat) (z : CLComplex32) : CLComplex32
 
-/-- Kernel `scalar_cpow` with the inverse for a negative exponent: `zpowRec npowBinRec n z`. -/
+/-- Kernel `scalar_cpow` with the inverse for a negative exponent: `zpowRec` over `Complex32.powNat`. -/
 @[extern "numleanopencl_c32_zpow"]
 unsafe opaque devZpow (n : @& Int) (z : CLComplex32) : CLComplex32
 
@@ -174,14 +175,14 @@ unsafe def algebraMapImpl (r : CLFloat32) : CLComplex32 :=
 unsafe def npowImpl (n : Nat) (z : CLComplex32) : CLComplex32 :=
   if isHost z then toDevice (toHost z ^ n) else devNpow n z
 
-/-- `z ^ n` as NumLean's `npowBinRec`: repeated squaring. -/
+/-- `z ^ n` as NumLean's `Complex32.powNat`: products for `n ≤ 3`, repeated squaring (`npowBinRec`) above. -/
 @[implemented_by npowImpl] def npow (n : Nat) (z : CLComplex32) : CLComplex32 :=
   toDevice (toHost z ^ n)
 
 unsafe def zpowImpl (n : Int) (z : CLComplex32) : CLComplex32 :=
   if isHost z then toDevice (toHost z ^ n) else devZpow n z
 
-/-- `z ^ n` for an integer `n` as NumLean's `zpowRec npowBinRec`. -/
+/-- `z ^ n` for an integer `n` as NumLean's: `zpowRec` over `Complex32.powNat`. -/
 @[implemented_by zpowImpl] def zpow (n : Int) (z : CLComplex32) : CLComplex32 :=
   toDevice (toHost z ^ n)
 
