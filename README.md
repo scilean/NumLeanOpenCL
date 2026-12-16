@@ -31,7 +31,8 @@ language, so the theorems NumLean proves about its operations hold for the devic
 
 ## Usage
 
-Add the dependency and NumLean's compiler flags to your package:
+The easiest way to start is to fork the [example project](https://github.com/scilean/SciLeanExample). To use the library in
+a package of your own, add the dependency and NumLean's compiler flags:
 
 ```lean
 -- lakefile.lean
