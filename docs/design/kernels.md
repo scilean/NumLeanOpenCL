@@ -38,12 +38,11 @@ kernel for a second summed axis.
 the order of NumLean's generic loops. The scatter-add and the copies are exact. The maps are exact in the model
 of the device scalars, `mapMax` and `mapSum` are the left folds.
 
-**Retired (2026-11-19): the library's own maximum and softmax kernels.** With the kernel maps on the device,
-NumLean's own `Tensor.maxEntry`, `logSumExp` and `softmax` run on the device as written. The library's versions
-were measured against them first (RTX 5070 Ti, 2026-11-19): equal within noise except `softmax`, where NumLean's
-algorithm makes three passes over memory (46 against 52 µs at `10⁶`, 173 against 212 µs at `10⁷`, device time).
-The duplicates were removed; the extra passes of `softmax` are a request to NumLean. The proofs that justify the
-device maximum stayed (`Spec/OrderedTree.lean`, `Spec/MaxFloat32.lean`, `Spec/MaxFloat64.lean`).
+**The maximum and softmax are NumLean's.** `Tensor.maxEntry`, `logSumExp` and `softmax` run on the device as NumLean
+writes them: `softmax` is `mapMax`, `mapSum` and one map, the two reductions one work item each (since 2026-12-16). The
+library's own kernels for them were retired on 2026-11-19, when NumLean's reductions were parallel and as fast within
+noise (`softmax` 46 against 52 µs at `10⁶`, RTX 5070 Ti). No kernel runs a parallel maximum now; the proofs that such a
+tree is the left fold stay for one (`Spec/OrderedTree.lean`, `Spec/MaxFloat32.lean`, `Spec/MaxFloat64.lean`).
 
 ## A launch
 
@@ -104,7 +103,7 @@ the hand-written kernels:
 | operation | gap | what is open |
 |---|---|---|
 | complex gemm | `Complex32` `256³`: 1.35x of cuBLAS | one group per `16 x 16` block: too few groups for a tile of `4 x 4` |
-| `mapSum`, `mapMax`, `maxEntry`, `logSumExp`, `softmax` (2026-12-16, Iris Xe) | 1300–2900x of the version before, at `10^6` entries | one work item in the order of the law. The maximum has a parallel form with the same bits (a tree that keeps the order of its operands, `Spec/OrderedTree.lean`); the sum needs a rounding law in place of the fold. Both are NumLean's: `KernelOps` gives a backend no choice of the kernel |
+| `mapSum`, `mapMax`, and with them `maxEntry`, `logSumExp`, `softmax` (2026-12-16, Iris Xe) | the last three 1300–2900x of the version before, at `10^6` entries | one work item in the order of the law. The maximum has a parallel form with the same bits (a tree that keeps the order of its operands, `Spec/OrderedTree.lean`); the sum needs a rounding law in place of the fold. Both are NumLean's: `KernelOps` gives a backend no choice of the kernel |
 | complex axpy, scal, gemv | 1.1–1.4x below `10^6` entries | the host cost of a complex launch (seven arguments against four) |
 
 Other open items:
