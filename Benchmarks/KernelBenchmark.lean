@@ -160,7 +160,7 @@ def mapsRow (label : String) (t : Timing) : IO Unit :=
 /-- The maps and reductions at `Float32`; the maps are threaded on their output (in place). -/
 def benchMaps32 (quick : Bool) : IO Unit := do
   mapsHead "maps and their reductions, Float32"
-  for n in (if quick then [4096] else [4096, 1000000, 10000000]) do
+  for n in (if quick then [4096] else [4096, 100000, 1000000, 10000000]) do
     let xH : Float32^[n + 1] := Tensor.ofFn fun i => (value i.val).toFloat32
     let x : CLFloat32^[n + 1] := Tensor.ofHost xH
     let y : CLFloat32^[n + 1] := Tensor.ofHost (Tensor.ofFn fun i => (value (i.val + 7)).toFloat32 : Float32^[n + 1])
@@ -171,18 +171,20 @@ def benchMaps32 (quick : Bool) : IO Unit := do
     mapsRow s!"map poly n={n}" (← run fun x => x.map fun v => ((v * 0.5 - 1.0) * v + 2.0) * v / (v * v + 1.0))
     mapsRow s!"map v³·0.5+0.25 n={n}" (← run fun x => x.map fun v => v ^ 3 * 0.5 + 0.25)
     mapsRow s!"zip u·0.5+v n={n}" (← run fun x => x.zipWith (fun u v => u * 0.5 + v) y)
-    let red (f : CLFloat32^[n + 1] → CLFloat32) : IO Timing := do
-      let r ← IO.mkRef (0 : CLFloat32)
-      timeIt quick (do r.set (← inside f x)) (do return (← r.get).toHost.toFloat)
-    mapsRow s!"maxEntry n={n}" (← red fun x => x.maxEntry)
-    mapsRow s!"mapSum exp(v-c) n={n}" (← red fun x => x.mapSum fun v => ROps.exp (v - 0.25))
-    mapsRow s!"(map exp(v-c)).sum n={n}" (← red fun x => (x.map fun v => ROps.exp (v - 0.25)).sum)
-    mapsRow s!"softmax n={n}" (← run fun x => x.softmax)
+    -- one work item per reduction, up to a microsecond per entry: no larger rows
+    if n ≤ 100000 then
+      let red (f : CLFloat32^[n + 1] → CLFloat32) : IO Timing := do
+        let r ← IO.mkRef (0 : CLFloat32)
+        timeIt quick (do r.set (← inside f x)) (do return (← r.get).toHost.toFloat)
+      mapsRow s!"maxEntry n={n}" (← red fun x => x.maxEntry)
+      mapsRow s!"mapSum exp(v-c) n={n}" (← red fun x => x.mapSum fun v => ROps.exp (v - 0.25))
+      mapsRow s!"(map exp(v-c)).sum n={n}" (← red fun x => (x.map fun v => ROps.exp (v - 0.25)).sum)
+      mapsRow s!"softmax n={n}" (← run fun x => x.softmax)
 
 /-- The maps and reductions at `Float64`. -/
 def benchMaps64 (quick : Bool) : IO Unit := do
   mapsHead "maps and their reductions, Float64"
-  for n in (if quick then [4096] else [4096, 1000000, 10000000]) do
+  for n in (if quick then [4096] else [4096, 100000, 1000000, 10000000]) do
     let xH : Float64^[n + 1] := Tensor.ofFn fun i => value i.val
     let x : CLFloat64^[n + 1] := Tensor.ofHost xH
     let y : CLFloat64^[n + 1] := Tensor.ofHost (Tensor.ofFn fun i => value (i.val + 7) : Float64^[n + 1])
@@ -193,18 +195,20 @@ def benchMaps64 (quick : Bool) : IO Unit := do
     mapsRow s!"map poly n={n}" (← run fun x => x.map fun v => ((v * 0.5 - 1.0) * v + 2.0) * v / (v * v + 1.0))
     mapsRow s!"map v³·0.5+0.25 n={n}" (← run fun x => x.map fun v => v ^ 3 * 0.5 + 0.25)
     mapsRow s!"zip u·0.5+v n={n}" (← run fun x => x.zipWith (fun u v => u * 0.5 + v) y)
-    let red (f : CLFloat64^[n + 1] → CLFloat64) : IO Timing := do
-      let r ← IO.mkRef (0 : CLFloat64)
-      timeIt quick (do r.set (← inside f x)) (do return (← r.get).toHost)
-    mapsRow s!"maxEntry n={n}" (← red fun x => x.maxEntry)
-    mapsRow s!"mapSum exp(v-c) n={n}" (← red fun x => x.mapSum fun v => ROps.exp (v - 0.25))
-    mapsRow s!"(map exp(v-c)).sum n={n}" (← red fun x => (x.map fun v => ROps.exp (v - 0.25)).sum)
-    mapsRow s!"softmax n={n}" (← run fun x => x.softmax)
+    -- one work item per reduction, up to a microsecond per entry: no larger rows
+    if n ≤ 100000 then
+      let red (f : CLFloat64^[n + 1] → CLFloat64) : IO Timing := do
+        let r ← IO.mkRef (0 : CLFloat64)
+        timeIt quick (do r.set (← inside f x)) (do return (← r.get).toHost)
+      mapsRow s!"maxEntry n={n}" (← red fun x => x.maxEntry)
+      mapsRow s!"mapSum exp(v-c) n={n}" (← red fun x => x.mapSum fun v => ROps.exp (v - 0.25))
+      mapsRow s!"(map exp(v-c)).sum n={n}" (← red fun x => (x.map fun v => ROps.exp (v - 0.25)).sum)
+      mapsRow s!"softmax n={n}" (← run fun x => x.softmax)
 
 /-- The complex maps and reductions at `Complex32`. -/
 def benchComplex32 (quick : Bool) : IO Unit := do
   mapsHead "complex maps and their reductions, Complex32"
-  for n in (if quick then [4096] else [4096, 1000000, 10000000]) do
+  for n in (if quick then [4096] else [4096, 100000, 1000000, 10000000]) do
     let xH : Complex32^[n + 1] := Tensor.ofFn fun i => ⟨(value i.val).toFloat32, (value (i.val + 3)).toFloat32⟩
     let y : CLComplex32^[n + 1] :=
       Tensor.ofHost (Tensor.ofFn fun i => ⟨(value (i.val + 7)).toFloat32, (value (i.val + 5)).toFloat32⟩ : Complex32^[n + 1])
@@ -217,11 +221,14 @@ def benchComplex32 (quick : Bool) : IO Unit := do
     mapsRow s!"map 0.5/(z+2) n={n}" (← run fun x => x.map fun z => 0.5 / (z + 2))
     mapsRow s!"zip (u+v)·a n={n}" (← run fun x => x.zipWith (fun u v => (u + v) * a) y)
     let x : CLComplex32^[n + 1] := Tensor.ofHost xH
-    let red (f : CLComplex32^[n + 1] → CLFloat32) : IO Timing := do
-      let r ← IO.mkRef (0 : CLFloat32)
-      timeIt quick (do r.set (← inside f x)) (do return (← r.get).toHost.toFloat)
-    mapsRow s!"mapMax cabs n={n}" (← red fun x => x.mapMax fun z => RCOps.cabs z)
-    mapsRow s!"mapSum |z|² n={n}" (← red fun x => x.mapSum fun z => RCOps.re z * RCOps.re z + RCOps.im z * RCOps.im z)
+    -- one work item per reduction, microseconds per entry: the small row only (a queue of them at 10^5 was reset by the
+    -- watchdog of an integrated GPU)
+    if n ≤ 4096 then
+      let red (f : CLComplex32^[n + 1] → CLFloat32) : IO Timing := do
+        let r ← IO.mkRef (0 : CLFloat32)
+        timeIt quick (do r.set (← inside f x)) (do return (← r.get).toHost.toFloat)
+      mapsRow s!"mapMax cabs n={n}" (← red fun x => x.mapMax fun z => RCOps.cabs z)
+      mapsRow s!"mapSum |z|² n={n}" (← red fun x => x.mapSum fun z => RCOps.re z * RCOps.re z + RCOps.im z * RCOps.im z)
 
 /-- All rows at one precision. -/
 def bench (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLType K KCL] [CLScalar K (CL K)]

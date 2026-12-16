@@ -317,9 +317,9 @@ def casePow64 (n : Nat) : IO Unit := do
     v ^ 5 within 16 ulp, re ^ 2 and im ^ 3 of a complex map bit for bit"
 
 def run : IO Unit := do
-  for n in [1, 4096, 1000003] do casePow n
-  for n in [1, 31, 4096, 1000003] do caseF32 n
-  for n in [1, 31, 4096, 1000003] do caseC32 n
+  for n in [1, 4096, 100003] do casePow n
+  for n in [1, 31, 4096, 100003] do caseF32 n
+  for n in [1, 31, 4096, 100003] do caseC32 n
   if ← Scalar64.deviceHasFp64 then
     for n in [1, 4096, 100003] do casePow64 n
     for n in [1, 4096, 100003] do caseF64 n
