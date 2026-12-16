@@ -12,7 +12,7 @@ public import NumLean.Tensor.Notation
 
 `CLScalar.size_data_eq`: the storage of a device tensor of `N` scalars holds `N` scalars;
 `CLScalar.tensorOfBuffer`: the tensor of `N` scalars stored in a device buffer of size `N`. The wrappers of the
-operations on device buffers (`HandWritten/`, `Data/Kernel/`) rebuild their results with them.
+operations on device buffers (`HandWritten/`) rebuild their results with them.
 -/
 
 public section

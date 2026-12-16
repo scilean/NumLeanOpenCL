@@ -10,7 +10,7 @@ public import NumLeanOpenCL.Spec.ReduceSum
 # The sum of shifted exponentials: `sumExpSub` on the fixed reduction tree
 
 `Spec.sumExpSub xs xmap m` was the logical body of the library's `sumExpSub` kernel (removed 2026-11-19; NumLean's `Tensor.sumExpSub`
-runs on the kernel maps): the strided lane/halving tree of
+is a `mapSum`: one work item in the order of the fold): the strided lane/halving tree of
 `NumLeanOpenCL/Spec/Reduce.lean` (`treeSum`: `L = 256` lanes, `G = 64` groups), with the term formed per
 element, `ROps.exp (entryAt xs xmap j - m)`, where `entryAt` is the entry at the `j`-th position of the
 shape in row-major order. It is NumLean's `Tensor.sumExpSub` (`Fin.foldl` from `0` of `s + exp (x[i] - m)`)

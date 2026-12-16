@@ -7,7 +7,7 @@ module
 public import NumLean.Scalar.Model
 public import NumLeanOpenCL.Kernel.Scalar
 public import NumLeanOpenCL.Kernel.Copy
-public import NumLeanOpenCL.Data.Kernel.Map
+public import NumLeanOpenCL.Kernel.RingInstance
 
 /-!
 # The scalar models of the device scalars
@@ -22,7 +22,7 @@ With them, code written once against `[RealModelOps R Rs]` runs on the device at
 
 Every field is the standalone instance of the library: the scalar operations (`Data/Scalar/`), the storage
 `CLBuffer K`, the device `TensorType` (`Kernel/Copy.lean`), the tensor algebra (`Kernel/RingInstance.lean`), the
-kernel operations (`Data/Kernel/Map.lean`) and the small tensors (`Kernel/Scalar.lean`). The standalone instances
+launches of kernels (`Kernel/Run.lean`) and the small tensors (`Kernel/Scalar.lean`). The standalone instances
 of the parents have high priority, so a search for one of them selects the standalone instance and not the
 projection out of the model (`Tests/OpenCLTests/RingInstance.lean`, `Tests/OpenCLTests/ModelInstance.lean`).
 
