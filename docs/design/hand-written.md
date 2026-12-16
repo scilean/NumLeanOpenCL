@@ -12,7 +12,6 @@ cuBLAS. The gaps between the two are the backlog of the generated kernels (`docs
 |---|---|---|
 | tensor algebra: axpy, scal, mul, ger; sum and dot; gemv; gemm | `ring.cl`, `reduce.cl`, `gemv.cl`, `gemm.cl` | `HandWritten.tensorRingOps` (`HandWritten/Ring/`), on the launchers of `Data/Ring/` |
 | scatter-add | `scatter.cl` | `CLScalar.tensorScatterAdd` (`Data/Ring/Scatter.lean`) |
-| element-wise maps and map-reductions | `kmap.cl`, `kcmap.cl` | `HandWritten/Map.lean`, `HandWritten/ComplexMap.lean` |
 | copies and gathers (`TensorType`) | `layout.cl` | `handWrittenTensorType` (`HandWritten/TensorType.lean`) |
 | fill, device scalars | `fill.cl`, `scalar.cl` | `Data/Scalar/`, `Data/CLBuffer/` (these are in use: they are not kernels of the language) |
 
@@ -48,9 +47,12 @@ same for the others). The test groups `RingElementwise`, `RingReduce`, `RingGemv
 * **`fma` is opt-in** (`OpenCL.enableFMA` before initialization, or `NUMLEAN_OPENCL_FMA=1`): the accumulations of
   the hand-written reductions, gemv and gemm use `fma`; the element-wise kernels do not. It changes no result of
   the instances (the generated kernels have their own `fma`s).
-* **The maximum** is an order-preserving tree (`Spec/OrderedTree.lean`): `ROps.max` is a selection, associative
+* **The maps and their reductions** (`kmap.cl`, `kcmap.cl`) were removed on 2026-12-16 with NumLean's `MapExpr`, whose
+  trees they were printed from. Their last numbers are in `docs/performance/device.md`.
+* **The maximum** was an order-preserving tree (`Spec/OrderedTree.lean`): `ROps.max` is a selection, associative
   with identity `-∞` on `Float32` and `Float64` (`Spec/MaxFloat32.lean`, `MaxFloat64.lean`, proved from Lean's IEEE
-  model), so the tree equals the left fold, NaN and signed zeros included. A variant that staged loads through local
+  model), so the tree equals the left fold, NaN and signed zeros included. The proofs stay: they are what a parallel maximum
+  needs. A variant that staged loads through local
   memory was slower (2026-11-06): occupancy, not coalescing, was the limit.
 
 Not done: `cp.async` through inline PTX (it works in NVIDIA's OpenCL compiler) to drop the register staging of the

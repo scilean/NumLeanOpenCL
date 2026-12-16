@@ -79,8 +79,9 @@ The rules are numbered; comments in the sources refer to them as "design rule N"
 - **The kernel language on the device** (`NumLeanOpenCL/Kernel/`): the instances `KernelOps (CL Float32)` and
   `KernelOps (CL Float64)` of NumLean's kernel language, and through them **every instance of the tensor
   interfaces** of the four device scalars: `TensorRingOps` (`Kernel/RingInstance.lean`), `TensorScatterAddOps`
-  (`Kernel/Scatter.lean`), `TensorType` (`Kernel/Copy.lean`), `TensorKernelOps` and `ComplexTensorKernelOps`
-  (`Data/Kernel/`). See `kernels.md`.
+  (`Kernel/Scatter.lean`), `TensorType` (`Kernel/Copy.lean`). The element-wise
+  maps (`Tensor.map`, `zipWith`, `mapSum`, `mapMax`) are launches of NumLean's own and need no instance. See
+  `kernels.md`.
 - **The hand-written kernels** (`NumLeanOpenCL/HandWritten/`, `NumLeanOpenCL/Data/Ring/`, `opencl/`, the C
   wrappers in `c/`): a reference for the generated kernels, measured against them, and the fall-back of the
   scatter-add where NumLean has no kernel. See `hand-written.md`.
@@ -107,7 +108,9 @@ The counts below are for operands on the device, an output that the operation ho
 | `Tensor.matVecMul`, `Tensor.vecMatMul`, `Tensor.matMul` | 1 | 1 | `EndToEndMatrix` |
 | `TensorRingOps.tensorGemm` (one matrix, not a batch) | 2 | 1 | `RingInstance` |
 | `x.map f`, `Tensor.zipWith f x y` | 1 | 0 | `KernelMap` |
-| `x.mapSum f` | 1 (2 from `2^15` entries) | not asserted | `KernelMap` |
+| `x.mapSum f` (one work item) | 1 | 1 | `KernelMap` |
+| `x.mapMax f` (one work item) | 1, and those of `f x[0]` on device scalars | not asserted | `KernelMap` |
+| `Tensor.softmax x` | 3 | not asserted | `DeviceSoftMax` |
 | `Tensor.gather x map` (`m` entries) | 1 | 2, and `4m` bytes up | `EndToEndMatrix`, `TensorTypeCounts` |
 | `CLTensor.gather x dmap` (a `CLLookupMap`) | 1 | 1, nothing up | `CLLookup` |
 | `Tensor.scatterAdd` where NumLean's kernel applies | 1 | 0 | `EndToEndMatrix` |
@@ -115,8 +118,12 @@ The counts below are for operands on the device, an output that the operation ho
 | `Tensor.replicate x` | 1 | 1 | `TensorArrayType` |
 | `Tensor.ofHost` / `Tensor.toHost` | 0 / 0 | 1 / 0 | `TensorTransfer` |
 
-The maximum (`x.mapMax f`, `Tensor.maxEntry`) and `softmax` are a few launches each; the tests assert that they
-do not sync, not their exact counts. `Tensor.logSumExp` syncs once by default: it takes the scalar `log` of a
+**`mapSum`, `mapMax`, and so `Tensor.maxEntry`, `logSumExp` and `softmax`, are one work item over all entries**, in the
+order of their laws: about 0.5 µs per entry on an integrated GPU, half a second at `10^6` entries, and a launch of seconds
+may be reset by the watchdog of the driver (`docs/performance/device.md`, 2026-12-16). A long sum is
+`(x.map f).sum`, which adds by lanes; the maximum has no parallel form yet. `x.mapMax f` computes its start `f x[0]` with
+operations of device scalars, outside the kernel; with `exp` or `log` in `f` that is a sync (`device-scalars.md`).
+`Tensor.logSumExp` syncs once by default: it takes the scalar `log` of a
 pending sum, which runs on the host (`device-scalars.md`). Slices, `reshape` and `reindex` are views over the same
 storage and launch nothing.
 
@@ -127,7 +134,7 @@ a command, and often an allocation, per element:
 |---|---|---|
 | `Tensor.ofFn` | an allocation, then one staged write (host scalar) or device copy (pending scalar) per element | build the host tensor and upload it with `Tensor.ofHost` |
 | `x[i]`, `x.set i v` in a loop | an allocation and a command per access | slices and the kernels |
-| `Fin.foldl` over `x[i]`, `Tensor.ofFn fun i => f x[i]` | `O(n)` launches | `x.map f`, `x.mapSum f`, `x.mapMax f` |
+| `Fin.foldl` over `x[i]`, `Tensor.ofFn fun i => f x[i]` | `O(n)` launches | `x.map f`, `(x.map f).sum` |
 | `OpenCLType.toHost x[i]` per element | an allocation and a sync per element | one `Tensor.toHost` |
 
 ## Limitations
@@ -143,12 +150,11 @@ a command, and often an allocation, per element:
   relaxed-math options. A device that rounds `/` or `sqrt` differently is not refused; the tests print bitwise
   comparisons with the host but do not fail on them.
 - **Sums are specified by NumLean's rounding laws, not by an order.** `tensorSum`, `tensorDot`, `inner`, `rnorm`,
-  `tensorGemv`, `tensorGemm` and `x.mapSum f` satisfy bounds that hold for every order of the additions, and
-  nothing more is provable about their values. There is no `LawfulTensorRingOps` instance on the device. The
-  maximum `x.mapMax f` (and so `Tensor.maxEntry`) is exactly the host's left fold.
-- **The kernel maps are not lawful.** There is no `LawfulTensorKernelOps` or `LawfulComplexTensorKernelOps`
-  instance, because `mapSum` adds in the device's order. Maps, zips and maxima are exact in the model of the
-  device scalars (with the exception of the elementary functions above).
+  `tensorGemv` and `tensorGemm` satisfy bounds that hold for every order of the additions, and
+  nothing more is provable about their values. There is no `LawfulTensorRingOps` instance on the device. Maps, zips,
+  `x.mapSum f` and `x.mapMax f` are exact: the host's left folds in the model of the device scalars (with the exception
+  of the elementary functions above).
+- **The reductions of maps are sequential** (above, the costs).
 - **One device and one command queue per process.** No streams, no multiple devices. (An opt-in second queue
   carries large uploads only, `runtime.md`.)
 - **Lean functions become kernels only through NumLean's kernel language** (`compile_map` for element-wise maps,
