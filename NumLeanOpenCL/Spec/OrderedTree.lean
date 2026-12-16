@@ -7,9 +7,13 @@ module
 public import NumLeanOpenCL.Spec.Reduce
 
 /-!
-# The order-preserving fixed tree (the max kernel)
+# The order-preserving fixed tree (a parallel maximum)
 
-`orderedTree op e` is the logical body of the max reduction kernel. Unlike `treeReduce`
+No kernel runs this tree since 2026-12-16: the hand-written max kernel that did (`opencl/kmap.cl`) is gone, and
+`Tensor.mapMax` is one work item in the order of its law. The module states, and `Spec/MaxFloat32.lean` proves for the
+maximum, what a parallel kernel may compute in its place: it is called "the max kernel" below.
+
+`orderedTree op e` is the logical body of that kernel. Unlike `treeReduce`
 (`Spec/Reduce.lean`), whose strided lanes and halving tree interleave the terms, it keeps the order
 of the terms: every `op` has the lower indices on the left. So for an `op` that is associative with
 a two-sided identity `e`, but not commutative (`ROps.max` on `Float32` as a selection: the NaN
@@ -85,8 +89,8 @@ def maxLog2Groups : Nat := 6
 def maxTree (N : Nat) (f : Fin N → K) : K :=
   orderedTree op e maxLog2Lanes maxLog2Groups N f
 
-/-- The tree the max kernel evaluates (`opencl/rops.cl`): stage 1 with `2 ^ lgG` groups, `lgG` chosen by the host
-from `N` (`c/numleanopencl_rops.c`), then the order-preserving tree of one group of `2 ^ maxLog2Lanes` lanes over
+/-- The tree the max kernel evaluates: stage 1 with `2 ^ lgG` groups, `lgG` chosen by the host
+from `N`, then the order-preserving tree of one group of `2 ^ maxLog2Lanes` lanes over
 the group values. For an associative `op` with identity `e` it is the sequential fold whatever `lgG` is
 (`maxTreeAt_eq_foldl`), so it equals `maxTree`. -/
 def maxTreeAt (lgG N : Nat) (f : Fin N → K) : K :=

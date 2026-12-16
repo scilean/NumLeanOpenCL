@@ -8,13 +8,13 @@ import OpenCLTests.CLBuffer
 import OpenCLTests.CLBufferMatrix
 
 /-!
-# NumLean's `Tensor.maxEntry` on the device: the fold of the maximum by segments
+# NumLean's `Tensor.maxEntry` on the device
 
-`Tensor.maxEntry` on a device tensor is the kernel map `mapMax` of the identity (`instTensorKernelOpsCLFloat32`:
-NumLean's kernels, the fold by segments on two levels `KernelLang.Ops.mapMaxSeg2`, exactly the left fold of the law
-because `ROps.max` is associative). Every case builds a device vector `(CL Float32)^[m + 1]` from **raw bit
+`Tensor.maxEntry` on a device tensor is `mapMax` of the identity: one launch of one work item that runs the left fold
+of `ROps.max` of the law. Every case builds a device
+vector `(CL Float32)^[m + 1]` from **raw bit
 patterns** (the bytes of a `Buffer Float32` uploaded by `CLBuffer.ofBuffer`, so NaN payloads reach the device
-unchanged) and checks, with 0 mismatches allowed (max is exact: `CLKernel.Lemmas.tensorMapMax_eq_foldl32`):
+unchanged) and checks, with 0 mismatches allowed (max is exact):
 
 * the bits (`toBits`) of the result read back against NumLean's host `Tensor.maxEntry` of the same data
   (`Tensor.toHost`);
@@ -22,16 +22,17 @@ unchanged) and checks, with 0 mismatches allowed (max is exact: `CLKernel.Lemmas
   bytes) against the raw bits of the entry that the sequential `ROps.max` fold selects: the last NaN, else
   the first occurrence of the maximum. Lean's `Float32.toBits` canonicalizes NaNs, so only the raw bytes
   show the payload;
-* the same bits under the local-size caps 256, 64, 7 and 1 and over 10 repeated runs.
+* the same bits under the local-size caps 256, 64, 7 and 1 and over 10 repeated runs (from 10^5 entries under the cap 7
+  and in one more run: one call is one work item over all entries).
 
-Data: random values for `m + 1 = 1, 2, 31, 4096, 10^6, 10^7`; the maximum at the first, the last and a
+Data: random values for `m + 1 = 1, 2, 31, 4096, 10^5`; the maximum at the first, the last and a
 middle index; `+0` and `-0` ties in both orders (also across lanes and groups); several NaNs with distinct
 payloads and signs (the last one must win); `+∞`, `-∞`, and an all-`-∞` vector.
 
-Counters for one call: launches on the device only (the fold by segments, `Ops.mapMaxSeg2`), 0 syncs, 0 bytes up or
-down; the readback is 1
-sync, 4 bytes down and 1 scalar transfer. The timings of `Tensor.maxEntry` and `CLScalar.tensorSum` at `10^6` and
-`10^7` are printed (the bandwidth of the contiguous chunks).
+Counters for one call: 1 launch, 0 syncs, 0 bytes up or down; the
+readback is 1 sync, 4 bytes down and 1 scalar transfer. The timings of `Tensor.maxEntry` (one work item) and
+`CLScalar.tensorSum` (strided lanes) at `10^4` and `10^5` are printed. No larger sizes: one work item reads about one
+entry per microsecond.
 -/
 
 open NumLean Tensor
@@ -91,22 +92,23 @@ def case (label : String) (m : Nat) (bits : Array UInt32) : IO Unit := do
   let refRaw := expectedRaw bits
   -- one call, exact counters
   let (r, d) ← OpenCL.withCounters (inside Tensor.maxEntry xD)
-  check (d.hostSyncs == 0 && d.bytesUp == 0 && d.bytesDown == 0 && d.kernelLaunches ≥ 2) s!"{label}: counters {repr d}"
+  check (d.kernelLaunches == 1 && d.hostSyncs == 0 && d.bytesUp == 0 && d.bytesDown == 0) s!"{label}: counters {repr d}"
   let (v, d2) ← OpenCL.withCounters (hostVal r)
   check (d2 == { hostSyncs := 1, bytesDown := 4, scalarTransfers := 1 }) s!"{label}: readback counters {repr d2}"
   check (v.toBits == ref.toBits)
     s!"{label}: device {hex v.toBits}, host Tensor.maxEntry {hex ref.toBits}"
   let raw ← rawBits r
   check (raw == refRaw) s!"{label}: raw device bits {hex raw}, expected {hex refRaw}"
-  -- local-size caps and repeated runs
-  for cap in [256, 64, 7, 1] do
+  -- local-size caps and repeated runs; few on a large vector, where one call (one work item) takes a tenth of a second
+  let big := m ≥ 100000
+  for cap in (if big then [7] else [256, 64, 7, 1]) do
     OpenCL.debugSetLocalSizeCap cap
     let got ← try runOnce xD finally OpenCL.debugSetLocalSizeCap 0
     check (got == (v.toBits, raw)) s!"{label}: local-size cap {cap} gives {hex got.1}/{hex got.2}"
-  for _ in [0:10] do
+  for _ in [0:if big then 1 else 10] do
     let got ← runOnce xD
     check (got == (v.toBits, raw)) s!"{label}: a repeated run gives {hex got.1}/{hex got.2}"
-  IO.println s!"DeviceMaxEntry: {label}: {m + 1} entries, max {Float32.ofBits raw} (raw {hex raw}), bit-identical to Tensor.maxEntry under caps 256, 64, 7, 1 and 10 runs"
+  IO.println s!"DeviceMaxEntry: {label}: {m + 1} entries, max {Float32.ofBits raw} (raw {hex raw}), bit-identical to Tensor.maxEntry under {if big then "cap 7 and 1 run" else "caps 256, 64, 7, 1 and 10 runs"}"
 
 /-- Pseudo-random values in `[-1000, 1000)` with three decimals (a 32-bit LCG). -/
 def randBits (seed n : Nat) : Array UInt32 := Id.run do
@@ -146,17 +148,17 @@ def timeIt (f : IO Unit) : IO Nat := do
 
 def run : IO Unit := do
   -- random data
-  for N in [1, 2, 31, 4096, 1000000, 10000000] do
+  for N in [1, 2, 31, 4096, 100000] do
     case s!"random N={N}" (N - 1) (randBits N N)
   -- the maximum at the first, the last and a middle index
-  for N in [31, 4096, 1000000] do
+  for N in [31, 4096, 100000] do
     let b := randBits (N + 1) N
     case s!"max first N={N}" (N - 1) (withAt b [(0, bitsOf 5000)])
     case s!"max last N={N}" (N - 1) (withAt b [(N - 1, bitsOf 5000)])
     case s!"max middle N={N}" (N - 1) (withAt b [(N / 2 + 1, bitsOf 5000)])
     case s!"max twice N={N}" (N - 1) (withAt b [(N / 3, bitsOf 5000), (2 * N / 3, bitsOf 5000)])
   -- `+0/-0` ties in both orders, within a lane and across lanes and groups
-  for N in [2, 31, 4096, 1000000] do
+  for N in [2, 31, 4096, 100000] do
     let b := negBits (N + 2) N
     let pairs : List (Nat × Nat) :=
       [(0, 1), (0, N - 1), (N / 2, N / 2 + 1), (N / 3, 2 * N / 3)].filter fun (i, j) => i < j && j < N
@@ -164,21 +166,21 @@ def run : IO Unit := do
       case s!"-0 then +0 at {i}, {j} N={N}" (N - 1) (withAt b [(i, negZero), (j, posZero)])
       case s!"+0 then -0 at {i}, {j} N={N}" (N - 1) (withAt b [(i, posZero), (j, negZero)])
   -- NaNs with distinct payloads and signs: the last one wins
-  for N in [3, 31, 4096, 1000000, 10000000] do
+  for N in [3, 31, 4096, 100000] do
     let b := randBits (N + 3) N
     let nans : List (Nat × UInt32) :=
       [(0, 0x7fc00011), (N / 3, 0xffc00022), (N / 2, 0x7fc12345), (N - 1 - N / 5, 0xffd00044)]
     case s!"NaNs N={N}" (N - 1) (withAt b (nans.filter (·.1 < N)))
     case s!"NaN then max N={N}" (N - 1) (withAt b [(1, 0x7fc00055), (N - 1, bitsOf 5000)])
   -- infinities
-  for N in [1, 31, 4096, 1000000] do
+  for N in [1, 31, 4096, 100000] do
     let b := randBits (N + 4) N
     case s!"+inf N={N}" (N - 1) (withAt b [(N / 2, posInf), (N - 1, negInf)])
     case s!"-inf first N={N}" (N - 1) (withAt b [(0, negInf)])
     case s!"all -inf N={N}" (N - 1) (Array.replicate N negInf)
     case s!"+inf and NaN N={N}" (N - 1) (withAt b [(0, posInf), (N - 1, 0x7fc00066)])
-  -- bandwidth: `Tensor.maxEntry` against `CLScalar.tensorSum` (strided lanes) on the same data
-  for N in [1000000, 10000000] do
+  -- time: `Tensor.maxEntry` against `CLScalar.tensorSum` (strided lanes) on the same data
+  for N in [10000, 100000] do
     let xD ← devVec (N - 1) (randBits 11 N)
     let tm ← timeIt do discard <| hostVal (← inside Tensor.maxEntry xD)
     let ts ← timeIt do

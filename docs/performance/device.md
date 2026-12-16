@@ -1507,3 +1507,63 @@ side is 4 times slower at 10^3 and 2 300 to 6 500 times slower at 10^7. `cgemvK`
 
 The complex updates in place (`caxpyR`, `cscalR`, `cmulR`) are already one launch on the one buffer; their
 remaining gap is the host cost of a generated launch (R1 does not apply: they use `cupdN.built`; R2 does).
+
+## The maps and their reductions as launches (2026-12-16, NumLean d19a3fe3, Intel Iris Xe)
+
+`Tensor.map`, `zipWith`, `mapSum`, `mapMax` are one launch of the kernel of `compile_map`; `mapSum` and `mapMax` are **one
+work item** in the order of their laws, where they were trees and segments. `Float32`; "before" is the commit 9a5d610
+(NumLean's `MapExpr` kernels), both sides in one sitting. An integrated GPU that also draws the desktop, load average 8
+to 13 of 20 cores: the ratios of the reductions are safe, single rows of the maps move by a third.
+
+**The reductions** (`openclBenchmark --family`, device µs per call, median; one run per side, 5 calls per trial at `10^6` and one
+at `10^7` after, 200 and 20 before):
+
+| operation | before, 4096 | after, 4096 | before, 10^6 | after, 10^6 | before, 10^7 | after, 10^7 |
+|---|---:|---:|---:|---:|---:|---:|
+| `maxEntry` | 123 | 1 722 | 402 | 523 324 | 3 460 | 5 655 064 |
+| `logSumExp` | 173 | 4 112 | 476 | 1 400 187 | 4 784 | 16 438 429 |
+| `softmax` | 86 | 4 100 | 689 | 1 419 502 | 6 602 | 17 275 961 |
+
+**`softmax` costs 1.4 s at `10^6` entries, where it cost 0.7 ms** (about 2000 times), 48 times more at 4096. Per entry the one
+work item takes 0.5 µs for the maximum and 0.9 µs for the sum of exponentials. `(x.map f).sum` in place of
+`x.mapSum f`, `f v = exp (v - c)`: 50 against 52 809 µs at `10^5`. In these runs `logSumExp` now has the value of the host's fold.
+
+A launch of seconds is also a hazard: with other programs drawing on the GPU the driver (i915) reset the context of the
+benchmark, with either version ("GPU HANG" in the kernel log, `CL_EXEC_STATUS_ERROR_FOR_EVENTS_IN_WAIT_LIST` or
+`CL_OUT_OF_RESOURCES` in the program), and once in a queue of reductions of `10^5` complex entries, 0.2 s each. The
+benchmarks stop at `10^5` (complex: 4096) since.
+
+**The maps** (`kernelBenchmark --maps`, in place, wall / device µs per call, the better of two runs per side):
+
+| operation | before, generated | before, hand-written | after |
+|---|---:|---:|---:|
+| `v·0.5+1`, n = 4096 | 85 / 9.7 | 50 / 12.6 | 45 / 7.3 |
+| a polynomial with a division, n = 4096 | 142 / 14.0 | 55 / 15.6 | 46 / 8.6 |
+| `zip u·0.5+v`, n = 4096 | 78 / 12.3 | 45 / 18.1 | 41 / 8.6 |
+| `v·0.5+1`, n = 10^7 | 1718 / 1487 | 1661 / 1548 | 1333 / 1236 |
+| a polynomial with a division, n = 10^7 | 2349 / 2190 | 2170 / 2050 | 1838 / 1712 |
+| `zip u·0.5+v`, n = 10^7 | 2914 / 2804 | 2799 / 2708 | 3026 / 2939 |
+
+A map is no slower than before, and at 4096 entries its wall time is down to that of the hand-written kernel (one launch
+through `launchOperands` in place of the launch of a tree). The second run after the change was cut short by such a reset,
+after the rows above.
+
+**`Complex32`** (the maps: four runs of one sitting at load 6 to 8, two per side, "after" with NumLean 1183feef by
+`kernelBenchmark --complex`; wall / device µs per call, the better run per side):
+
+| operation | before, generated | before, hand-written | after |
+|---|---:|---:|---:|
+| `a·z+c`, n = 4096 | 90 / 8.4 | 113 / 7.5 | 44 / 6.6 |
+| `0.5/(z+2)`, n = 4096 | 82 / 11.0 | 94 / 11.2 | 60 / 7.5 |
+| `zip (u+v)·a`, n = 4096 | 72 / 11.2 | 66 / 10.1 | 46 / 6.7 |
+| `a·z+c`, n = 10^7 | 3976 / 2673 | 3234 / 2331 | 3193 / 2351 |
+| `0.5/(z+2)`, n = 10^7 | 4003 / 2656 | 4004 / 2656 | 3409 / 2425 |
+| `zip (u+v)·a`, n = 10^7 | 5668 / 3929 | 6512 / 4282 | 4955 / 3588 |
+| `mapMax cabs`, n = 4096 | 272 / 55 | 41 / 20 | 7 198 / 7 134 |
+| `mapSum \|z\|²`, n = 4096 | 153 / 48 | 52 / 21 | 1 492 / 1 471 |
+| `mapMax cabs`, n = 10^6, after: 10^5 | 1056 / 851 | 490 / 454 | 225 688 / 225 536 |
+| `mapSum \|z\|²`, n = 10^6, after: 10^5 | 494 / 361 | 192 / 159 | 43 646 / 43 574 |
+
+The last two rows compare **ten times fewer entries after** than before; their "after" is one run of the earlier sitting.
+The complex reductions lose as much as the real ones: 2.3 µs per entry for the maximum of absolute values, 0.4 µs for
+the sum of squares. The complex maps are no slower.

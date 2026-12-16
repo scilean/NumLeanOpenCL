@@ -128,10 +128,6 @@ cl_program numleanopencl_get_program(const char* source, const char* options, ch
 // `numleanopencl_io_error_msg`.
 numleanopencl_kernel* numleanopencl_get_kernel(const char* source, const char* options,
                                                const char* kernel_name, char* err, size_t errlen);
-// `numleanopencl_get_kernel` of the program built from the generated `prelude` followed by the embedded `source`
-// (the kernel maps); the prelude text is part of the cache key.
-numleanopencl_kernel* numleanopencl_get_kernel_prelude(const char* source, const char* prelude, const char* options,
-                                                       const char* kernel_name, char* err, size_t errlen);
 
 // The kernel `kernel_name` of the program whose whole source is `text` (a kernel generated outside this library,
 // `c/numleanopencl_launch.c`): built once per (text, options), cached like the embedded programs. The same build
@@ -377,8 +373,8 @@ cl_int numleanopencl_layout_swap(const numleanopencl_layout* L, size_t eb, cl_me
 #define NUMLEANOPENCL_RING_FLOAT64 2u
 #define NUMLEANOPENCL_RING_COMPLEX64 3u
 // The program options of the four scalar types (`scalar.cl`, `ring.cl`, `reduce.cl`, `gemv.cl`, `gemm.cl`,
-// `scatter.cl`, `kmap.cl`, `kcmap.cl`). The macro `NUMLEAN_FP64` makes the program cache check that the device has
-// double precision and put `#pragma OPENCL EXTENSION cl_khr_fp64 : enable` before the source.
+// `scatter.cl`). The macro `NUMLEAN_FP64` makes the program cache check that the device has double precision and put
+// `#pragma OPENCL EXTENSION cl_khr_fp64 : enable` before the source.
 #define NUMLEANOPENCL_F32_OPTIONS "-DT=float -DR=float -DIS_COMPLEX=0"
 #define NUMLEANOPENCL_C32_OPTIONS "-DT=float2 -DR=float -DIS_COMPLEX=1"
 #define NUMLEANOPENCL_F64_OPTIONS "-DT=double -DR=double -DIS_COMPLEX=0 -DNUMLEAN_FP64=1"
@@ -398,19 +394,6 @@ size_t numleanopencl_reduce_groups(size_t total);
 #define NUMLEANOPENCL_GEMM_TS 16
 // The most by-value arguments after the layout arguments of a ring kernel.
 #define NUMLEANOPENCL_RING_MAX_EXTRA 48
-// The order-preserving max tree (`opencl/kmap.cl`, `kcmap.cl`: `kmax_stage1/2`, `c/numleanopencl_kmap.c`): `log₂` of the lanes per
-// group and of the groups. Must equal `NumLean.OpenCL.Spec.maxLog2Lanes` / `maxLog2Groups` and
-// LOG2_LANES in kmap.cl and kcmap.cl.
-#define NUMLEANOPENCL_ROPS_LOG2_LANES 8
-#define NUMLEANOPENCL_ROPS_LOG2_GROUPS 6
-
-// Layout `l` of `L` (more than `MAX_RANK` axes) copied into a new contiguous buffer `*out` of `L->total`
-// elements of `eb` bytes in row-major order (`copy_layout`, `numleanopencl_layout_launches` launches, 1
-// allocation): exact data movement, so a reduction over the copy reads the same values in the same order.
-// The `copy_layout` program must be built already. Returns the OpenCL error code (`err` for a build
-// failure).
-cl_int numleanopencl_reduce_pack(const numleanopencl_layout* L, size_t l, size_t eb, cl_mem src, cl_mem* out,
-                                 char* err, size_t errlen);
 
 // The program options of `ring.cl` for the scalar kind (those of `scalar.cl`), and its element size in
 // `*eb`. An unknown kind is an internal panic.

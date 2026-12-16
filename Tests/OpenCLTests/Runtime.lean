@@ -106,9 +106,7 @@ def testSelection : IO Unit := do
 
 /-- The option sets used for each embedded source (`fill`: every size class; `scalar`, `ring`,
 `reduce`, `gemv`, `scatter` and `gemm`: the real and the complex program, `gemv` and `gemm` with and without
-`beta` and the complex ones also with the conjugation flags; `gemm` with the tile sizes 16, 8, 1;
-`kmap`/`kcmap`: the real resp. complex template with an empty parameter list and no expression, which
-compiles the helpers (the kernels themselves are built from printed preludes in the `KernelMap` group)). -/
+`beta` and the complex ones also with the conjugation flags; `gemm` with the tile sizes 16, 8, 1). -/
 def programOptions (name : String) : Option (Array String) :=
   match name with
   | "fill" => some ((#[1, 2, 4, 8, 16, 3, 12, 32, 128, 129, 1000] : Array Nat).map fun n => s!"-DELEM_BYTES={n}")
@@ -119,8 +117,6 @@ def programOptions (name : String) : Option (Array String) :=
   | "gemv" => some #["-DT=float -DR=float -DIS_COMPLEX=0 -DHAS_BETA=1", "-DT=float -DR=float -DIS_COMPLEX=0 -DHAS_BETA=0",
       "-DT=float2 -DR=float -DIS_COMPLEX=1 -DHAS_BETA=1", "-DT=float2 -DR=float -DIS_COMPLEX=1 -DHAS_BETA=0 -DCONJ_A=1"]
   | "scatter" => some #["-DT=float -DR=float -DIS_COMPLEX=0", "-DT=float2 -DR=float -DIS_COMPLEX=1"]
-  | "kmap" => some #["-DT=float -DR=float -DIS_COMPLEX=0 -DKPARAMS= -DKLOAD="]
-  | "kcmap" => some #["-DT=float2 -DR=float -DIS_COMPLEX=1 -DKPARAMS= -DKLOAD="]
   | "gemm" => some ((#[16, 8, 1] : Array Nat).flatMap fun ts =>
       #[s!"-DT=float -DR=float -DIS_COMPLEX=0 -DHAS_BETA=1 -DTS={ts}",
         s!"-DT=float -DR=float -DIS_COMPLEX=0 -DHAS_BETA=0 -DTS={ts}",

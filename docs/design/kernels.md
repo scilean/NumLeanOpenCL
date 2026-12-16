@@ -19,7 +19,9 @@ matches the speed of the hand-written kernels.** The instances, for the four sca
 | `TensorRingOps` | `Kernel/RingInstance.lean` | NumLean's lane kernels for the reals (`deviceRingOps32`, `deviceRingOps64`); `Cx.tensorRingOpsLanes` with fused complex products for the complex scalars (`deviceCxLanes32`, `deviceCxLanes64`) |
 | `TensorScatterAddOps` | `Kernel/Scatter.lean` | NumLean's ordered scatter-add, one work item per destination; the complex ones on the real and imaginary parts |
 | `TensorType` | `Kernel/Copy.lean` | NumLean's copies and gathers |
-| `TensorKernelOps`, `ComplexTensorKernelOps` | `Data/Kernel/Map.lean`, `ComplexMap.lean` | the kernels of NumLean's element-wise maps and map-reductions |
+
+The element-wise maps and their reductions are no interface since 2026-12-16 (NumLean d19a3fe3): `Tensor.map`,
+`zipWith`, `mapSum`, `mapMax` are one launch by `KernelOps (CL K)` of the kernel that `compile_map` translates.
 
 The reasons: the generated kernels carry NumLean's proofs (each is the value of its specification in every model,
 floats included, so the rounding laws are NumLean's theorems at `CL K`), and a gap in speed is a defect of a
@@ -34,14 +36,13 @@ kernel for a second summed axis.
 **The laws.** On floats only the rounding laws are promised (`LawfulRoundingTensorRingOps`,
 `LawfulRoundingComplexTensorRingOps`): the kernels fuse (`fma`) and add in the order of NumLean's lanes, not in
 the order of NumLean's generic loops. The scatter-add and the copies are exact. The maps are exact in the model
-of the device scalars, `mapMax` is the left fold, `mapSum` has the rounding law of a sum.
+of the device scalars, `mapMax` and `mapSum` are the left folds.
 
-**Retired (2026-11-19): the library's own maximum and softmax kernels.** With the kernel maps on the device,
-NumLean's own `Tensor.maxEntry`, `logSumExp` and `softmax` run on the device as written. The library's versions
-were measured against them first (RTX 5070 Ti, 2026-11-19): equal within noise except `softmax`, where NumLean's
-algorithm makes three passes over memory (46 against 52 µs at `10⁶`, 173 against 212 µs at `10⁷`, device time).
-The duplicates were removed; the extra passes of `softmax` are a request to NumLean. The proofs that justify the
-device maximum stayed (`Spec/OrderedTree.lean`, `Spec/MaxFloat32.lean`, `Spec/MaxFloat64.lean`).
+**The maximum and softmax are NumLean's.** `Tensor.maxEntry`, `logSumExp` and `softmax` run on the device as NumLean
+writes them: `softmax` is `mapMax`, `mapSum` and one map, the two reductions one work item each (since 2026-12-16). The
+library's own kernels for them were retired on 2026-11-19, when NumLean's reductions were parallel and as fast within
+noise (`softmax` 46 against 52 µs at `10⁶`, RTX 5070 Ti). No kernel runs a parallel maximum now; the proofs that such a
+tree is the left fold stay for one (`Spec/OrderedTree.lean`, `Spec/MaxFloat32.lean`, `Spec/MaxFloat64.lean`).
 
 ## A launch
 
@@ -102,8 +103,7 @@ the hand-written kernels:
 | operation | gap | what is open |
 |---|---|---|
 | complex gemm | `Complex32` `256³`: 1.35x of cuBLAS | one group per `16 x 16` block: too few groups for a tile of `4 x 4` |
-| `maxEntry`, `mapMax` | 2.7–3.2x | the fold by segments walks consecutive entries per work item (uncoalesced). A coalesced fold that is still the left fold needs the block of a group staged in shared memory; a tree of the maximum is not the left fold, because `max (+0) (-0)` keeps the first operand |
-| `cmapMax`, `cmapSum` | 2.1–2.2x at `10^7 + 1` entries | the gather of the real tree into a fresh tensor |
+| `mapSum`, `mapMax`, and with them `maxEntry`, `logSumExp`, `softmax` (2026-12-16, Iris Xe) | the last three 1300–2900x of the version before, at `10^6` entries | one work item in the order of the law. The maximum has a parallel form with the same bits (a tree that keeps the order of its operands, `Spec/OrderedTree.lean`); the sum needs a rounding law in place of the fold. Both are NumLean's: `KernelOps` gives a backend no choice of the kernel |
 | complex axpy, scal, gemv | 1.1–1.4x below `10^6` entries | the host cost of a complex launch (seven arguments against four) |
 
 Other open items:

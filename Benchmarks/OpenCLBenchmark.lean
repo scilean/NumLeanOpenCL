@@ -8,9 +8,10 @@ import NumLeanOpenCL
 /-!
 # Benchmark: axpy, dot, gemv, gemm, maxEntry, logSumExp and softmax on `(CL Float32)^[n]` against `Float32^[n]`
 
-`lake exe openclBenchmark [--quick | --stream]` (`--quick` runs the smallest size of each row with few repetitions, as a
+`lake exe openclBenchmark [--quick | --stream | --family | --host-sizes | --sol]` (`--quick` runs the smallest size of each row with few repetitions, as a
 smoke run; `--stream` only the streaming row; `--host-sizes` axpy, dot (f32, f64), maxEntry, logSumExp and softmax at
-`n = 16, 1000, 10^6`: the host side through NumLean's host kernels, the device side the launch overhead). Both sides use NumLean's normal API on the same expression:
+`n = 16, 1000, 10^6`: the host side through NumLean's host kernels, the device side the launch overhead; the
+last three at `10^6` on the host only). Both sides use NumLean's normal API on the same expression:
 
 | row | expression | sizes |
 |---|---|---|
@@ -21,9 +22,9 @@ smoke run; `--stream` only the streaming row; `--host-sizes` axpy, dot (f32, f64
 | gemm `m`x`k`x`m` | `Tensor.matMul A B` with a small output and a long `k` (split-K) | `16 × 200000 × 16` |
 | stream ofHost+gemm | per repetition `Tensor.ofHost` of a fresh `m × m` matrix and `matMul A X`; also the uploads alone and the GEMMs alone (`--stream` runs only this) | `m = 2048` |
 | gemm | `Tensor.matMul A Z`, threaded on `Z` | `m = 256, 1024, 2048` (`2m³` flops) |
-| maxEntry | `Tensor.maxEntry x` on the device tensor (the kernel map `mapMax`) and on the host (with `tensorSum` bandwidth at the same size) | `n = 4096, 10^6, 10^7` |
-| logSumExp | `Tensor.logSumExp x` (device: `mapMax`, `mapSum`) | `n = 4096, 10^6, 10^7` |
-| softmax | `Tensor.softmax x` (device: `mapMax`, two maps, `mapSum`), threaded on the output | `n = 4096, 10^6, 10^7` |
+| maxEntry | `Tensor.maxEntry x` on the device tensor (`mapMax`, one work item) and on the host (with `tensorSum` bandwidth at the same size) | `n = 4096, 10^5` |
+| logSumExp | `Tensor.logSumExp x` (device: `mapMax`, `mapSum`) | `n = 4096, 10^5` |
+| softmax | `Tensor.softmax x` (device: `mapMax`, `mapSum`, a map), threaded on the output | `n = 4096, 10^5` |
 | axpy/dot/gemv/gemm f64 | the first four rows on `(CL Float64)^[…]` against `Float64^[…]` (devices with fp64) | as above; gemm `m = 256, 1024` |
 
 The matrices are Householder reflections `I − 2vvᵀ`, `v_i = ±1/√m`, so the threaded vector or matrix keeps its norm
@@ -201,6 +202,10 @@ def report (name : String) (n gpuReps : Nat) (cpu : Array Float) (gpu : Array Tr
   if flops > 0 then
     -- flops / (us * 1000) = GFLOP/s
     IO.println s!"    GFLOP/s: CPU {fmt (flops / (median cpu * 1000.0))}, GPU wall {fmt (flops / (median walls * 1000.0))}, GPU device {fmt (flops / (med.device * 1000.0))}"
+
+/-- A row with the host side only: one device launch at this size would hold the device too long. -/
+def reportHost (name : String) (n : Nat) (cpu : Array Float) (cpuSum : Float) : IO Unit :=
+  IO.println s!"{pad 22 name}{pad 12 (toString n)}{pad 8 "-"}{pad 14 (fmt (median cpu))}{pad 14 (fmt (minimum cpu))}{pad 14 "-"}{pad 14 "-"}{pad 14 "-"}{pad 10 "-"}{cpuSum}"
 
 /-- Plain agreement check of the checksums (the two sides compute the same expression; the sums differ by rounding). -/
 def checkSums (name : String) (cpuSum gpuSum : Float) (tol : Float := 1e-2) : IO Unit := do
@@ -437,13 +442,16 @@ def bandwidth (name : String) (n : Nat) (gpu : Array Trial) : IO Unit := do
   IO.println s!"    {name} bandwidth (4n bytes read): GPU device {fmt (4.0 * n.toUInt64.toFloat / (med.device * 1000.0))} GB/s, GPU wall {fmt (4.0 * n.toUInt64.toFloat / (median (gpu.map (·.wall)) * 1000.0))} GB/s"
 
 /-- `Tensor.maxEntry` on the device against the host (size `n + 1`), and `tensorSum` at the same size for the bandwidth. -/
-def benchMax (n : Nat) (p : Plan) (one : Float) : IO Unit := do
+def benchMax (n : Nat) (p : Plan) (one : Float) (device : Bool := true) : IO Unit := do
   let xH := mkVec (n + 1) one
   let (cpu, cres) ← timeHost p.cpuTrials p.cpuReps (0.0 : Float)
     (fun t => t * 0.0 + (Tensor.maxEntry xH).toFloat + one)
+  unless device do
+    reportHost "maxEntry" (n + 1) cpu (cres - one)
+    return
   let x : Vec (n + 1) ← pure (Tensor.ofHost xH)
   let s0 : CL Float32 := OpenCLType.toDevice (0 : Float32)
-  -- NumLean's `Tensor.maxEntry` on the device tensor: the kernel map `mapMax` (the order-preserving max tree)
+  -- NumLean's `Tensor.maxEntry` on the device tensor: `mapMax`, one work item
   let (gpu, gres) ← timeGpu "maxEntry" p.gpuTrials p.gpuReps s0 (fun _ => Tensor.maxEntry x)
     (fun s => inside (fun (s : CL Float32) => (OpenCLType.toHost s : Float32)) s)
   checkSums "maxEntry" (cres - one) gres.toFloat 0
@@ -454,28 +462,33 @@ def benchMax (n : Nat) (p : Plan) (one : Float) : IO Unit := do
     (fun s => inside (fun (s : CL Float32) => (OpenCLType.toHost s : Float32)) s)
   bandwidth "tensorSum" (n + 1) gpuS
 
-def benchLogSumExp (n : Nat) (p : Plan) (one : Float) : IO Unit := do
+def benchLogSumExp (n : Nat) (p : Plan) (one : Float) (device : Bool := true) : IO Unit := do
   let xH := mkVec (n + 1) one
   let (cpu, cres) ← timeHost p.cpuTrials p.cpuReps (0.0 : Float)
     (fun t => t * 0.0 + (Tensor.logSumExp xH).toFloat + one)
+  unless device do
+    reportHost "logSumExp" (n + 1) cpu (cres - one)
+    return
   let x : Vec (n + 1) ← pure (Tensor.ofHost xH)
   let s0 : CL Float32 := OpenCLType.toDevice (0 : Float32)
   -- NumLean's `Tensor.logSumExp` on the device tensor: `mapMax`, `mapSum` of `exp (v - m)`, `log`, `+`
   let (gpu, gres) ← timeGpu "logSumExp" p.gpuTrials p.gpuReps s0 (fun _ => Tensor.logSumExp x)
     (fun s => inside (fun (s : CL Float32) => (OpenCLType.toHost s : Float32)) s)
-  -- the host sum is a sequential `Float32` fold (about 1% off at 10^7), the device sum is a tree
+  -- the same fold on both sides, the `exp` of the device or of the host
   checkSums "logSumExp" (cres - one) gres.toFloat 1e-3
   report "logSumExp" (n + 1) p.gpuReps cpu gpu 0 (cres - one) gres.toFloat
 
 /-- `softmax` threaded on its own output (the entries converge to the uniform distribution; the sum stays 1). -/
-def benchSoftmax (n : Nat) (p : Plan) (one : Float) : IO Unit := do
+def benchSoftmax (n : Nat) (p : Plan) (one : Float) (device : Bool := true) : IO Unit := do
   let xH := mkVec (n + 1) one
   let (cpu, cres) ← timeHost p.cpuTrials p.cpuReps xH (fun z => Tensor.softmax z)
+  unless device do
+    reportHost "softmax" (n + 1) cpu (sumVec cres)
+    return
   let x : Vec (n + 1) ← pure (Tensor.ofHost xH)
-  -- NumLean's `Tensor.softmax` on the device tensor: `mapMax`, `map exp (v - m)`, `mapSum`, `map (· / s)`
+  -- NumLean's `Tensor.softmax` on the device tensor: `mapMax`, `mapSum`, one map
   let (gpu, gres) ← timeGpu "softmax" p.gpuTrials p.gpuReps x (fun z => Tensor.softmax z)
     (fun z => inside (fun (t : Vec (n + 1)) => (Tensor.toHost (X := Float32) t : Float32^[n + 1])) z)
-  -- the sequential `Float32` sum of the host side drifts by percent at 10^7
   checkSums "softmax" (sumVec cres) (sumVec gres) 5e-2
   report "softmax" (n + 1) p.gpuReps cpu gpu 0 (sumVec cres) (sumVec gres)
 
@@ -535,20 +548,11 @@ def solMain (one : Float) (ceiling peak : Float) : IO Unit := do
   solRow "dot <x, y>" (8.0 * nf) ceiling g
   let (g, _) ← timeGpu "sum" 7 reps s0 (fun _ => CLScalar.tensorSum x (Layout.id h(n))) rbScalar
   solRow "tensorSum" (4.0 * nf) ceiling g
-  have hn : n = n - 1 + 1 := by decide
-  let x' : Vec (n - 1 + 1) := hn ▸ x
-  let (g, _) ← timeGpu "maxEntry" 7 reps s0 (fun _ => Tensor.maxEntry x') rbScalar
-  solRow "maxEntry (mapMax)" (4.0 * nf) ceiling g
-  let (g, _) ← timeGpu "mapSum" 7 reps s0 (fun _ => x.mapSum fun v => v * v) rbScalar
-  solRow "mapSum v*v" (4.0 * nf) ceiling g
+  -- no `maxEntry`, `mapSum`, `softmax`: one work item over 10^8 entries would hold the device for a minute
   let (g, _) ← timeGpu "map" 7 reps y (fun z => z.map fun v => v * 0.5 + 0.25) rbVec
   solRow "map v*0.5+0.25 (in place)" (8.0 * nf) ceiling g
   let (g, _) ← timeGpu "zipWith" 7 reps y (fun z => Tensor.zipWith (fun p q => p * 0.5 + q) z x) rbVec
   solRow "zipWith p*0.5+q (in place)" (12.0 * nf) ceiling g
-  let (g, _) ← timeGpu "softmax" 7 reps y (fun z => Tensor.softmax (hn ▸ z : Vec (n - 1 + 1)) |> fun t => (hn ▸ t : Vec n)) rbVec
-  -- NumLean's algorithm: max (read), map (read + write), sum (read), map (read + write) = 6 passes
-  solRow "softmax (6 passes, NumLean's)" (24.0 * nf) ceiling g
-  solRow "softmax (against 2 passes: 4n·4 B)" (16.0 * nf) ceiling g
   -- matrix-vector products: the matrix is read once
   let m := 10000
   let AH : Float32^[m, m] := Tensor.ofFn fun (ij : Fin m × Fin m) => (value (ij.1.val * m + ij.2.val) one).toFloat32
@@ -602,7 +606,7 @@ def main (args : List String) : IO UInt32 := do
     solMain one ceiling peak
     return 0
   if args.contains "--host-sizes" then
-    -- the rows whose host side goes through `TensorRingOps`/`TensorKernelOps` of NumLean's host scalars (axpy, dot,
+    -- the rows whose host side goes through `TensorRingOps` and `KernelOps` of NumLean's host scalars (axpy, dot,
     -- the kernel maps of maxEntry, logSumExp, softmax) at small, medium and large sizes, f32 and f64: the baseline of
     -- a change of the host kernels or of the classes (the device side of the same rows is the launch overhead)
     let fp64 := ((← OpenCL.deviceInfo).splitOn "fp64 (double precision): yes").length > 1
@@ -612,13 +616,17 @@ def main (args : List String) : IO UInt32 := do
       if fp64 then
         benchAxpy64 n p one
         benchDot64 n p one
-      benchMax (n - 1) p one
-      benchLogSumExp (n - 1) p one
-      benchSoftmax (n - 1) p one
+      -- the reductions of maps are one work item each on the device: at 10^6 entries the host side alone
+      let device := n ≤ 100000
+      benchMax (n - 1) p one device
+      benchLogSumExp (n - 1) p one device
+      benchSoftmax (n - 1) p one device
     return if ← failed.get then 1 else 0
   if args.contains "--family" then
-    -- only the max / logSumExp / softmax rows (NumLean's functions on the kernel maps)
-    for (n, p) in [(4095, ⟨200, 7, 2000, 7⟩), (999999, ⟨20, 7, 200, 7⟩), (9999999, ⟨3, 7, 20, 7⟩)] do
+    -- no larger size: `maxEntry` and the sum of `softmax` are one work item each, and a launch that holds the device
+    -- for seconds can be reset by its driver (a watchdog)
+    -- only the max / logSumExp / softmax rows (NumLean's functions on the maps)
+    for (n, p) in [(4095, ⟨200, 7, 200, 5⟩), (99999, ⟨50, 7, 5, 3⟩)] do
       benchMax n p one
       benchLogSumExp n p one
       benchSoftmax n p one
@@ -649,7 +657,7 @@ def main (args : List String) : IO UInt32 := do
       [(256, ⟨1, 1, 5, 3⟩)] do
     benchGemm m p one
   for (n, p) in sel
-      [(999999, ⟨20, 7, 200, 7⟩), (9999999, ⟨3, 7, 20, 7⟩)]
+      [(4095, ⟨200, 7, 200, 5⟩), (99999, ⟨50, 7, 5, 3⟩)]
       [(4095, ⟨200, 3, 20, 3⟩)] do
     benchMax n p one
     benchLogSumExp n p one

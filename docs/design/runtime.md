@@ -26,9 +26,8 @@ sources, compiled with `-O2 -ffp-contract=off` and linked with `-lOpenCL`. Its L
 * The hand-written sources are embedded (the lakefile's target `openclSources` turns `opencl/*.cl` into a C
   file of byte arrays); nothing is read from a path at run time. `OpenCL.programNames` and `OpenCL.programSource`
   list and return them.
-* A program is built once per key: the source name (or the whole generated text), the build options, and an
-  optional generated prelude (the `#define`s that a printed kernel adds before a source). For double precision
-  the cache checks the device and puts `#pragma OPENCL EXTENSION cl_khr_fp64 : enable` first.
+* A program is built once per key: the name of an embedded source or the whole generated text, and the build
+  options. For double precision the cache checks the device and puts `#pragma OPENCL EXTENSION cl_khr_fp64 : enable` first.
 * The build options `-cl-fast-relaxed-math`, `-cl-mad-enable` and `-cl-unsafe-math-optimizations` are refused.
   `-cl-fp32-correctly-rounded-divide-sqrt` is added when the device supports it.
 * **Threads.** Looking up a kernel that exists takes no lock, and a program is built without holding the lock of

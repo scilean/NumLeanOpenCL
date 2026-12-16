@@ -315,9 +315,13 @@ size_t numleanopencl_reduce_groups(size_t total) {
     return g;
 }
 
-// See `c/numleanopencl.h`.
-cl_int numleanopencl_reduce_pack(const numleanopencl_layout* L, size_t l, size_t eb, cl_mem src, cl_mem* out, char* err,
-                          size_t errlen) {
+// Layout `l` of `L` (more than `MAX_RANK` axes) copied into a new contiguous buffer `*out` of `L->total`
+// elements of `eb` bytes in row-major order (`copy_layout`, `numleanopencl_layout_launches` launches, 1
+// allocation): exact data movement, so a reduction over the copy reads the same values in the same order.
+// The `copy_layout` program must be built already. Returns the OpenCL error code (`err` for a build
+// failure).
+static cl_int numleanopencl_reduce_pack(const numleanopencl_layout* L, size_t l, size_t eb, cl_mem src, cl_mem* out,
+                                        char* err, size_t errlen) {
     numleanopencl_layout P;
     P.nlayouts = 2;
     P.rank = L->rank;

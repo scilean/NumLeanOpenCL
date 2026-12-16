@@ -9,7 +9,6 @@ Written by hand, one line per folder. Each module starts with a docstring that s
 - `NumLeanOpenCL/Data/Tensor/`: device tensors: the storage instances, `Tensor.ofHost`, `Tensor.toHost`.
 - `NumLeanOpenCL/Data/Ring/`: the launchers of the hand-written ring kernels and the admissible values of the
   reductions.
-- `NumLeanOpenCL/Data/Kernel/`: `TensorKernelOps` and `ComplexTensorKernelOps` by NumLean's kernel language.
 - `NumLeanOpenCL/Data/Model.lean`: `RealModelOps` for `CL Float32` and `CL Float64`, so that code generic in the
   scalar model runs on the device.
 - `NumLeanOpenCL/Data/CLTensor/`: `CLLookupMap`, lookup maps resident on the device.

@@ -7,6 +7,8 @@ module
 public import NumLeanOpenCL.Spec.OrderedTree
 public import NumLeanOpenCL.Data.Scalar
 public import NumLeanOpenCL.Data.Tensor
+public import NumLeanOpenCL.Kernel.Run
+public import NumLean.Kernel.SoftmaxLemmas
 
 /-!
 # `ROps.max` on `Float32` is associative with identity `-∞`; the tree max is `Tensor.maxEntry`
@@ -286,7 +288,8 @@ theorem foldl_entryAt_id (g : R → R → R) (z : R) {n : Nat} (x : Tensor R (Fi
 
 /-- For a type whose `ROps.max` is associative with a two-sided identity `e`, the order-preserving
 tree of the max kernel over a vector is NumLean's sequential `Tensor.maxEntry`. -/
-theorem tensorMaxWith_id_eq_maxEntry [TensorKernelOps Rs R] [LawfulTensorKernelOps Rs R] {e : R}
+theorem tensorMaxWith_id_eq_maxEntry {Rt : {r : Rank} → Shape r → Type} [SmallTensorOps R Rt]
+    [KernelLang.KernelOps R] {e : R}
     (hassoc : ∀ a b c : R, ROps.max (ROps.max a b) c = ROps.max a (ROps.max b c))
     (hleft : ∀ a : R, ROps.max e a = a) (hright : ∀ a : R, ROps.max a e = a) {n : Nat}
     (x : Tensor R (Fin (n + 1))) :
@@ -301,15 +304,10 @@ theorem tensorMax_eq_maxEntry {n : Nat} (x : Float32^[n + 1]) :
   tensorMaxWith_id_eq_maxEntry Float32.rmax_assoc Float32.rmax_negInf_left
     Float32.rmax_negInf_right x
 
-/-- The same on device vectors `(CL Float32)^[n + 1]`, against NumLean's generic `Tensor.maxEntry`
-(the per-element device path): both sides by NumLean's generic loops (`instTensorKernelOpsOfArrayType`, a definition
-since NumLean `fac0d53e`; the instance of the device storage, which launches the tree, is
-`instTensorKernelOpsCLFloat32` of `Data/Kernel/Map.lean`, which imports this module). -/
+/-- The same on device vectors `(CL Float32)^[n + 1]`, against NumLean's `Tensor.maxEntry`. -/
 theorem tensorMax_eq_maxEntry_cl {n : Nat} (x : (CL Float32)^[n + 1]) :
-    letI : TensorKernelOps (CLBuffer Float32) CLFloat32 := instTensorKernelOpsOfArrayType
     tensorMaxWith (Ks := CLBuffer Float32) ROps.max CLFloat32.negInf x (Layout.id h(n + 1)) =
       Tensor.maxEntry x :=
-  letI : TensorKernelOps (CLBuffer Float32) CLFloat32 := instTensorKernelOpsOfArrayType
   tensorMaxWith_id_eq_maxEntry CLFloat32.rmax_assoc CLFloat32.rmax_negInf_left
     CLFloat32.rmax_negInf_right x
 
