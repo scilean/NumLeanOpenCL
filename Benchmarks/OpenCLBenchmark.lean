@@ -21,9 +21,9 @@ smoke run; `--stream` only the streaming row; `--host-sizes` axpy, dot (f32, f64
 | gemm `m`x`k`x`m` | `Tensor.matMul A B` with a small output and a long `k` (split-K) | `16 × 200000 × 16` |
 | stream ofHost+gemm | per repetition `Tensor.ofHost` of a fresh `m × m` matrix and `matMul A X`; also the uploads alone and the GEMMs alone (`--stream` runs only this) | `m = 2048` |
 | gemm | `Tensor.matMul A Z`, threaded on `Z` | `m = 256, 1024, 2048` (`2m³` flops) |
-| maxEntry | `Tensor.maxEntry x` on the device tensor (the kernel map `mapMax`) and on the host (with `tensorSum` bandwidth at the same size) | `n = 4096, 10^6, 10^7` |
+| maxEntry | `Tensor.maxEntry x` on the device tensor (`mapMax`, one work item) and on the host (with `tensorSum` bandwidth at the same size) | `n = 4096, 10^6, 10^7` |
 | logSumExp | `Tensor.logSumExp x` (device: `mapMax`, `mapSum`) | `n = 4096, 10^6, 10^7` |
-| softmax | `Tensor.softmax x` (device: `mapMax`, two maps, `mapSum`), threaded on the output | `n = 4096, 10^6, 10^7` |
+| softmax | `Tensor.softmax x` (device: `mapMax`, `mapSum`, a map), threaded on the output | `n = 4096, 10^6, 10^7` |
 | axpy/dot/gemv/gemm f64 | the first four rows on `(CL Float64)^[…]` against `Float64^[…]` (devices with fp64) | as above; gemm `m = 256, 1024` |
 
 The matrices are Householder reflections `I − 2vvᵀ`, `v_i = ±1/√m`, so the threaded vector or matrix keeps its norm
@@ -443,7 +443,7 @@ def benchMax (n : Nat) (p : Plan) (one : Float) : IO Unit := do
     (fun t => t * 0.0 + (Tensor.maxEntry xH).toFloat + one)
   let x : Vec (n + 1) ← pure (Tensor.ofHost xH)
   let s0 : CL Float32 := OpenCLType.toDevice (0 : Float32)
-  -- NumLean's `Tensor.maxEntry` on the device tensor: the kernel map `mapMax` (the order-preserving max tree)
+  -- NumLean's `Tensor.maxEntry` on the device tensor: `mapMax`, one work item
   let (gpu, gres) ← timeGpu "maxEntry" p.gpuTrials p.gpuReps s0 (fun _ => Tensor.maxEntry x)
     (fun s => inside (fun (s : CL Float32) => (OpenCLType.toHost s : Float32)) s)
   checkSums "maxEntry" (cres - one) gres.toFloat 0
@@ -463,7 +463,7 @@ def benchLogSumExp (n : Nat) (p : Plan) (one : Float) : IO Unit := do
   -- NumLean's `Tensor.logSumExp` on the device tensor: `mapMax`, `mapSum` of `exp (v - m)`, `log`, `+`
   let (gpu, gres) ← timeGpu "logSumExp" p.gpuTrials p.gpuReps s0 (fun _ => Tensor.logSumExp x)
     (fun s => inside (fun (s : CL Float32) => (OpenCLType.toHost s : Float32)) s)
-  -- the host sum is a sequential `Float32` fold (about 1% off at 10^7), the device sum is a tree
+  -- the same fold on both sides, the `exp` of the device or of the host
   checkSums "logSumExp" (cres - one) gres.toFloat 1e-3
   report "logSumExp" (n + 1) p.gpuReps cpu gpu 0 (cres - one) gres.toFloat
 
@@ -472,10 +472,9 @@ def benchSoftmax (n : Nat) (p : Plan) (one : Float) : IO Unit := do
   let xH := mkVec (n + 1) one
   let (cpu, cres) ← timeHost p.cpuTrials p.cpuReps xH (fun z => Tensor.softmax z)
   let x : Vec (n + 1) ← pure (Tensor.ofHost xH)
-  -- NumLean's `Tensor.softmax` on the device tensor: `mapMax`, `map exp (v - m)`, `mapSum`, `map (· / s)`
+  -- NumLean's `Tensor.softmax` on the device tensor: `mapMax`, `mapSum`, one map
   let (gpu, gres) ← timeGpu "softmax" p.gpuTrials p.gpuReps x (fun z => Tensor.softmax z)
     (fun z => inside (fun (t : Vec (n + 1)) => (Tensor.toHost (X := Float32) t : Float32^[n + 1])) z)
-  -- the sequential `Float32` sum of the host side drifts by percent at 10^7
   checkSums "softmax" (sumVec cres) (sumVec gres) 5e-2
   report "softmax" (n + 1) p.gpuReps cpu gpu 0 (sumVec cres) (sumVec gres)
 
@@ -523,7 +522,7 @@ def solMain (one : Float) (ceiling peak : Float) : IO Unit := do
   let s0 : CL Float32 := OpenCLType.toDevice (0 : Float32)
   let rbScalar := fun (s : CL Float32) => inside (fun (s : CL Float32) => (OpenCLType.toHost s : Float32)) s
   let rbVec := fun (t : Vec n) => inside (fun (t : Vec n) => (OpenCLType.toHost t[(0 : Fin n)] : Float32)) t
-  IO.println s!"speed of light: n = {n} Float32 (400 MB per vector), {reps} calls per trial, 7 trials"
+  IO.println s!"speed of light: n = {n} Float32 (400 MB per vector), {reps} calls per trial, 7 trials (the reductions of maps, one work item each: 1 call, 3 trials)"
   -- data movement: a strided copy through the slice kernel (`copySlice`), the backend's own copy
   let (g, _) ← timeGpu "copySlice" 7 reps y (fun z => (InjectiveView.set (z[0:n]&) x.asView).data) rbVec
   solRow "copy (InjectiveView.set, copySlice)" (8.0 * nf) ceiling g
@@ -537,18 +536,17 @@ def solMain (one : Float) (ceiling peak : Float) : IO Unit := do
   solRow "tensorSum" (4.0 * nf) ceiling g
   have hn : n = n - 1 + 1 := by decide
   let x' : Vec (n - 1 + 1) := hn ▸ x
-  let (g, _) ← timeGpu "maxEntry" 7 reps s0 (fun _ => Tensor.maxEntry x') rbScalar
+  let (g, _) ← timeGpu "maxEntry" 3 1 s0 (fun _ => Tensor.maxEntry x') rbScalar
   solRow "maxEntry (mapMax)" (4.0 * nf) ceiling g
-  let (g, _) ← timeGpu "mapSum" 7 reps s0 (fun _ => x.mapSum fun v => v * v) rbScalar
+  let (g, _) ← timeGpu "mapSum" 3 1 s0 (fun _ => x.mapSum fun v => v * v) rbScalar
   solRow "mapSum v*v" (4.0 * nf) ceiling g
   let (g, _) ← timeGpu "map" 7 reps y (fun z => z.map fun v => v * 0.5 + 0.25) rbVec
   solRow "map v*0.5+0.25 (in place)" (8.0 * nf) ceiling g
   let (g, _) ← timeGpu "zipWith" 7 reps y (fun z => Tensor.zipWith (fun p q => p * 0.5 + q) z x) rbVec
   solRow "zipWith p*0.5+q (in place)" (12.0 * nf) ceiling g
-  let (g, _) ← timeGpu "softmax" 7 reps y (fun z => Tensor.softmax (hn ▸ z : Vec (n - 1 + 1)) |> fun t => (hn ▸ t : Vec n)) rbVec
-  -- NumLean's algorithm: max (read), map (read + write), sum (read), map (read + write) = 6 passes
-  solRow "softmax (6 passes, NumLean's)" (24.0 * nf) ceiling g
-  solRow "softmax (against 2 passes: 4n·4 B)" (16.0 * nf) ceiling g
+  let (g, _) ← timeGpu "softmax" 3 1 y (fun z => Tensor.softmax (hn ▸ z : Vec (n - 1 + 1)) |> fun t => (hn ▸ t : Vec n)) rbVec
+  -- NumLean's algorithm: max (read), sum (read), map (read + write) = 4 passes, the first two by one work item each
+  solRow "softmax (4 passes, NumLean's)" (16.0 * nf) ceiling g
   -- matrix-vector products: the matrix is read once
   let m := 10000
   let AH : Float32^[m, m] := Tensor.ofFn fun (ij : Fin m × Fin m) => (value (ij.1.val * m + ij.2.val) one).toFloat32
@@ -602,7 +600,7 @@ def main (args : List String) : IO UInt32 := do
     solMain one ceiling peak
     return 0
   if args.contains "--host-sizes" then
-    -- the rows whose host side goes through `TensorRingOps`/`TensorKernelOps` of NumLean's host scalars (axpy, dot,
+    -- the rows whose host side goes through `TensorRingOps` and `KernelOps` of NumLean's host scalars (axpy, dot,
     -- the kernel maps of maxEntry, logSumExp, softmax) at small, medium and large sizes, f32 and f64: the baseline of
     -- a change of the host kernels or of the classes (the device side of the same rows is the launch overhead)
     let fp64 := ((← OpenCL.deviceInfo).splitOn "fp64 (double precision): yes").length > 1
@@ -617,8 +615,8 @@ def main (args : List String) : IO UInt32 := do
       benchSoftmax (n - 1) p one
     return if ← failed.get then 1 else 0
   if args.contains "--family" then
-    -- only the max / logSumExp / softmax rows (NumLean's functions on the kernel maps)
-    for (n, p) in [(4095, ⟨200, 7, 2000, 7⟩), (999999, ⟨20, 7, 200, 7⟩), (9999999, ⟨3, 7, 20, 7⟩)] do
+    -- only the max / logSumExp / softmax rows (NumLean's functions on the maps)
+    for (n, p) in [(4095, ⟨200, 7, 200, 5⟩), (999999, ⟨20, 7, 5, 3⟩), (9999999, ⟨3, 3, 1, 3⟩)] do
       benchMax n p one
       benchLogSumExp n p one
       benchSoftmax n p one
@@ -649,7 +647,7 @@ def main (args : List String) : IO UInt32 := do
       [(256, ⟨1, 1, 5, 3⟩)] do
     benchGemm m p one
   for (n, p) in sel
-      [(999999, ⟨20, 7, 200, 7⟩), (9999999, ⟨3, 7, 20, 7⟩)]
+      [(999999, ⟨20, 7, 5, 3⟩), (9999999, ⟨3, 3, 1, 3⟩)]
       [(4095, ⟨200, 3, 20, 3⟩)] do
     benchMax n p one
     benchLogSumExp n p one

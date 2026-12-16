@@ -80,7 +80,7 @@ def d5 {n : Nat} (x : (CL Float32)^[n]) : (CL Float32)^[n] := x.map fun v => (v 
 def d6 {n : Nat} (x : (CL Float32)^[n]) : (CL Float32)^[n] := x.map fun v => ROps.abs v * 0.75 + 1
 def d7 {n : Nat} (x : (CL Float32)^[n]) : (CL Float32)^[n] := x.map fun v => -v + v * v * v
 def dz {n : Nat} (x y : (CL Float32)^[n]) : (CL Float32)^[n] := Tensor.zipWith (fun a b => a * b + a) x y
-def dc {n : Nat} (c : CL Complex32) (x : (CL Complex32)^[n]) : (CL Complex32)^[n] := x.cmap fun z => z * c + star z * z
+def dc {n : Nat} (c : CL Complex32) (x : (CL Complex32)^[n]) : (CL Complex32)^[n] := x.map fun z => z * c + star z * z
 
 @[noinline] def maps7 {n : Nat} (x : (CL Float32)^[n]) : UInt64 :=
   mixHash (mixHash (mixHash (hv (d1 x)) (hv (d2 x))) (mixHash (hv (d3 x)) (hv (d4 x))))

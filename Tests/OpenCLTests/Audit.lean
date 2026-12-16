@@ -6,7 +6,7 @@ import Lean
 import NumLeanOpenCL
 
 /-!
-# Audit of `NumLeanOpenCL.Data.CLBuffer.*`, `NumLeanOpenCL.Data.Scalar.*`, `NumLeanOpenCL.Data.Tensor.*`, `NumLeanOpenCL.Data.Ring.*`, `NumLeanOpenCL.Data.CLTensor.*`, `NumLeanOpenCL.Data.Kernel.*` and `NumLeanOpenCL.Spec.*` (checked at build time)
+# Audit of `NumLeanOpenCL.Data.CLBuffer.*`, `NumLeanOpenCL.Data.Scalar.*`, `NumLeanOpenCL.Data.Tensor.*`, `NumLeanOpenCL.Data.Ring.*`, `NumLeanOpenCL.Data.CLTensor.*`, `NumLeanOpenCL.Kernel.*` and `NumLeanOpenCL.Spec.*` (checked at build time)
 
 `run_cmd` below fails the build unless, for every constant of those modules:
 
@@ -184,16 +184,6 @@ def clTensorTarget : Target :=
 
 run_cmd audit clTensorTarget
 
-/-- The kernel maps (`NumLeanOpenCL/Data/Kernel/`): as `ringTarget`: the logical bodies are NumLean's generic kernels
-or admissible values, the runnable definitions `@[implemented_by]` bodies that call the externs, and the printers
-(`prelude`, `cexprC`, …) are plain string functions that do not use the model. -/
-def kernelTarget : Target :=
-  { modPrefix := `NumLeanOpenCL.Data.Kernel,
-    structs := [`NumLean.CLBuffer, `NumLean.CLFloat32, `NumLean.CLComplex32, `NumLean.CLFloat64, `NumLean.CLComplex64],
-    strict := false, minConstants := 20 }
-
-run_cmd audit kernelTarget
-
 /-- The driver of the kernel language (`NumLeanOpenCL/Kernel/`): the logical definitions (`launchCL`, `launchNewCL`, the device
 buffers of integers, `Kernel.deviceWidth`) and the instances `KernelOps (CL K)` depend on the three standard
 axioms only and do not use the model; the `unsafe` definitions are the `@[implemented_by]` bodies and their
@@ -220,9 +210,8 @@ def count (s needle : String) : Nat := (s.splitOn needle).length - 1
 def run : IO Unit := do
   let names ← OpenCL.programNames
   let mut errors : Array String := #[]
-  -- `fill`, `layout`, `scalar`, `ring`, `reduce`, `gemv`, `gemm`, `scatter`, `kmap`, `kcmap` (a kernel map's generated
-  -- prelude only adds `#define`s before the source, so the checks below hold for every printed kernel too)
-  if names.size != 10 then errors := errors.push s!"programNames lists {names.size} sources, expected 10"
+  -- `fill`, `layout`, `scalar`, `ring`, `reduce`, `gemv`, `gemm`, `scatter`
+  if names.size != 8 then errors := errors.push s!"programNames lists {names.size} sources, expected 8"
   for name in names do
     let src ← OpenCL.programSource name
     let pragma := "#pragma OPENCL FP_CONTRACT OFF"
@@ -233,7 +222,7 @@ def run : IO Unit := do
     for bad in ["atomic_", "atom_"] do
       if count src bad != 0 then errors := errors.push s!"{name}: contains {bad}"
     if count src "__kernel" == 0 then errors := errors.push s!"{name}: no __kernel"
-  if names.size != 10 || !errors.isEmpty then
+  if names.size != 8 || !errors.isEmpty then
     throw (IO.userError s!"OpenCLTests.Audit:\n{"\n".intercalate errors.toList}")
   -- unknown sources and relaxed-math options are rejected
   match (← (OpenCL.programSource "nope").toBaseIO) with

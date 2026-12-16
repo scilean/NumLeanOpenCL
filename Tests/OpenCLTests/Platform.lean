@@ -57,8 +57,8 @@ def check (cond : Bool) (msg : String) : IO Unit :=
 
 /-- The maximum of a vector, selected by the platform of the scalar: on a device the kernel map of
 `Tensor.maxEntry`, on the host a loop over the entries. -/
-def maxSel {R Rs : Type} [ROps R] [ArrayType Rs R] [HasDefaultFlatRepr R Rs] [TensorKernelOps Rs R] [HasPlatform R]
-    {n : Nat} (x : R^[n + 1]) : R :=
+def maxSel {R Rs : Type} [ROps R] [ArrayType Rs R] [HasDefaultFlatRepr R Rs]
+    {Rt : {r : Rank} → Shape r → Type} [SmallTensorOps R Rt] [KernelLang.KernelOps R] [HasPlatform R] {n : Nat} (x : R^[n + 1]) : R :=
   Platform.select R
     (cpu := Fin.foldl n (fun acc (i : Fin n) => ROps.max acc x[i.succ]) x[(0 : Fin (n + 1))])
     (gpu := Tensor.maxEntry x)

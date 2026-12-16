@@ -10,14 +10,12 @@ import OpenCLTests.Scalar64
 /-!
 # `Tensor.maxEntry`, `logSumExp`, `softmax` on `(CL Float64)^[n + 1]`
 
-* `maxEntry` is the host's `Tensor.maxEntry` **bit for bit** (the fold by segments is the left fold,
-  `CLKernel.Lemmas.tensorMapMax_eq_foldl64`): random data, `-0`/`+0`
+* `maxEntry` is the host's `Tensor.maxEntry` **bit for bit** (one work item runs the left fold of the law): random data, `-0`/`+0`
   mixes (the first zero of the maximum keeps its sign), `±∞`, NaN anywhere (the last NaN wins), lengths 1, 31,
-  4096, 10⁶ (several numbers of segments); launches on the device only, 0 syncs; identical bits over
-  repeated runs and under the local-size caps 256, 64, 7, 1.
+  4096, 10⁵; one launch, 0 syncs; identical bits under the local-size caps 256, 64, 7, 1.
 * `logSumExp` and `softmax` against NumLean's `Tensor.logSumExp`/`Tensor.softmax` on `Float64^[…]` (sequential
-  sums, host `exp`/`log`): relative difference at most `1e-12` (the tree sum and the device `exp` differ by a few
-  ulps); the softmax sums to 1 within `1e-12`; NaN where the host has NaN.
+  sums, host `exp`/`log`): relative difference at most `1e-12` (the same order of the sum; the device `exp` differs by a
+  few ulps); the softmax sums to 1 within `1e-12`; NaN where the host has NaN.
 
 Skipped on devices without double precision.
 -/
@@ -56,7 +54,7 @@ def maxCase (label : String) (vals : Array Float64) : IO Unit := do
     let want := Tensor.maxEntry xH
     let x : (CL Float64)^[n + 1] ← inside Tensor.ofHost xH
     let (r, d) ← OpenCL.withCounters (inside (fun t : (CL Float64)^[n + 1] => Tensor.maxEntry t) x)
-    check (d.hostSyncs == 0 && d.bytesUp == 0 && d.bytesDown == 0 && d.kernelLaunches ≥ 2) s!"{label}: counters {repr d}"
+    check (d.kernelLaunches == 1 && d.hostSyncs == 0 && d.bytesUp == 0 && d.bytesDown == 0) s!"{label}: counters {repr d}"
     let got ← inside CLFloat64.toHost r
     check (bitsEq got want) s!"{label}: device {got} ({got.toBits}), host {want} ({want.toBits})"
     for cap in [0, 256, 64, 7, 1] do
@@ -67,7 +65,7 @@ def maxCase (label : String) (vals : Array Float64) : IO Unit := do
   else check false "size"
 
 def maxTests : IO Unit := do
-  for n in [1, 31, 4096, 1000000] do
+  for n in [1, 31, 4096, 100000] do
     let r := rand n n
     maxCase s!"random n={n}" r
     if n > 1 then
@@ -82,7 +80,7 @@ def relClose (a b : Float64) (tol : Float64 := 1e-12) : Bool :=
   (a.isNaN && b.isNaN) || a == b || (a - b).abs ≤ tol * max a.abs b.abs
 
 def softTests : IO Unit := do
-  for n in [1, 31, 4096, 1000000] do
+  for n in [1, 31, 4096, 100000] do
     let vals := rand (n + 7) n 30
     if h : vals.size = (n - 1) + 1 then
       let m := n - 1

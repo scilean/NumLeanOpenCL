@@ -10,9 +10,7 @@ import NumLeanOpenCL
 # Benchmark: generated kernels against the hand-written kernels of this library
 
 `lake exe kernelBenchmark [--quick]`: axpy, dot, sum, gemv and gemm on `(CL Float32)^[…]` and `(CL Float64)^[…]`,
-each computed twice on the same device data (and the element-wise maps: `Tensor.map`, `Tensor.zipWith` through the
-instance, NumLean's `Ops.map`, `Ops.zip`, against the hand-written `kmap`, `kzip` of `HandWritten/Map.lean`, in
-place):
+each computed twice on the same device data:
 
 * **hand-written**: NumLean's normal API on device tensors (`Axpy.axpy`, `inner`, `Tensor.sum`,
   `Tensor.matVecMul`, `Tensor.matMul`) with the hand-written structure `HandWritten.tensorRingOps` as the instance
@@ -29,6 +27,11 @@ place):
 
 The generated gemv is launched on row-major operands directly, without the scaling by `alpha` of
 `Ops.gemvNewByLanes`. See `docs/design/kernels.md`.
+
+The element-wise maps and their reductions (`--maps`: these alone) have one side, the launches of NumLean's
+`Tensor.map`, `zipWith` (in place), `mapMax`, `mapSum`, `softmax`: the hand-written ones were removed on 2026-12-16 (their
+last numbers: `docs/performance/device.md`). A reduction is one work item in the order of its law; beside `mapSum` is
+`(x.map f).sum`, the sum by lanes.
 
 **Method.** `IO.monoNanosNow` around a trial: `reps` calls enqueued one after the other (axpy is threaded on its
 output, so it runs in place; the others make a fresh result per call), then one blocking read of one element of
@@ -143,123 +146,64 @@ def genGemm {m : Nat} (one : KCL) (A B : KCL^[m * m]) : KCL^[m * m] :=
 
 end
 
-/-! ### The element-wise maps -/
+/-! ### The element-wise maps and their reductions -/
 
-/-- The hand-written map of `kmap.cl` (`CLKernel.HandWritten.tensorMap`) of `f`, the tree by `compile_map`. -/
-@[inline] def handMap32 {n : Nat} (f : CLFloat32 → CLFloat32) (x : CLFloat32^[n]) {np : Nat}
-    {k : MapExpr CLFloat32 1 np} {params : Fin np → CLFloat32} (hk : IsMap₁ k params f := by compile_map) :
-    CLFloat32^[n] :=
-  CLKernel.HandWritten.tensorMap (e := 4) f k params hk x (Layout.id h(n)) (Layout.Lemmas.injective_id _)
+/-- The head of a table of operations with one side. -/
+def mapsHead (title : String) : IO Unit := do
+  IO.println s!"\n### {title}\n"
+  IO.println "| operation | wall µs | device µs |"
+  IO.println "|---|---|---|"
 
-/-- The hand-written zip of `kmap.cl` (`CLKernel.HandWritten.tensorZip`). -/
-@[inline] def handZip32 {n : Nat} (f : CLFloat32 → CLFloat32 → CLFloat32) (x y : CLFloat32^[n])
-    {np : Nat} {k : MapExpr CLFloat32 2 np} {params : Fin np → CLFloat32}
-    (hk : IsMap₂ k params f := by compile_map) : CLFloat32^[n] :=
-  CLKernel.HandWritten.tensorZip (e := 4) f k params hk x (Layout.id h(n)) (Layout.Lemmas.injective_id _) y
-    (Layout.id h(n))
+def mapsRow (label : String) (t : Timing) : IO Unit :=
+  IO.println s!"| {label} | {fmt t.wall} | {fmt t.device} |"
 
-/-- The hand-written map at `Float64`. -/
-@[inline] def handMap64 {n : Nat} (f : CLFloat64 → CLFloat64) (x : CLFloat64^[n]) {np : Nat}
-    {k : MapExpr CLFloat64 1 np} {params : Fin np → CLFloat64} (hk : IsMap₁ k params f := by compile_map) :
-    CLFloat64^[n] :=
-  CLKernel.HandWritten.tensorMap (e := 8) f k params hk x (Layout.id h(n)) (Layout.Lemmas.injective_id _)
-
-/-- The hand-written zip at `Float64`. -/
-@[inline] def handZip64 {n : Nat} (f : CLFloat64 → CLFloat64 → CLFloat64) (x y : CLFloat64^[n])
-    {np : Nat} {k : MapExpr CLFloat64 2 np} {params : Fin np → CLFloat64}
-    (hk : IsMap₂ k params f := by compile_map) : CLFloat64^[n] :=
-  CLKernel.HandWritten.tensorZip (e := 8) f k params hk x (Layout.id h(n)) (Layout.Lemmas.injective_id _) y
-    (Layout.id h(n))
-
-/-- The maps at `Float32`, threaded on their output (in place): hand-written against NumLean's kernels. -/
+/-- The maps and reductions at `Float32`; the maps are threaded on their output (in place). -/
 def benchMaps32 (quick : Bool) : IO Unit := do
-  IO.println "\n### maps, Float32\n"
-  IO.println "| operation | hand-written wall µs | generated wall µs | ratio | hand-written device µs | generated device µs | ratio |"
-  IO.println "|---|---|---|---|---|---|---|"
+  mapsHead "maps and their reductions, Float32"
   for n in (if quick then [4096] else [4096, 1000000, 10000000]) do
-    let xH : Float32^[n] := Tensor.ofFn fun i => (value i.val).toFloat32
-    let y : CLFloat32^[n] := Tensor.ofHost (Tensor.ofFn fun i => (value (i.val + 7)).toFloat32 : Float32^[n])
-    let run (f : CLFloat32^[n] → CLFloat32^[n]) : IO Timing := do
-      let r ← IO.mkRef (Tensor.ofHost xH : CLFloat32^[n])
+    let xH : Float32^[n + 1] := Tensor.ofFn fun i => (value i.val).toFloat32
+    let x : CLFloat32^[n + 1] := Tensor.ofHost xH
+    let y : CLFloat32^[n + 1] := Tensor.ofHost (Tensor.ofFn fun i => (value (i.val + 7)).toFloat32 : Float32^[n + 1])
+    let run (f : CLFloat32^[n + 1] → CLFloat32^[n + 1]) : IO Timing := do
+      let r ← IO.mkRef (Tensor.ofHost xH : CLFloat32^[n + 1])
       timeIt quick (r.modify f) (do return peek Float32 (fun v => v.toFloat) (← r.get) (n / 2))
-    row s!"map v·0.5+1 n={n}" (← run fun x => handMap32 (fun v => v * 0.5 + 1.0) x)
-      (← run fun x => x.map fun v => v * 0.5 + 1.0)
-    row s!"map poly n={n}" (← run fun x => handMap32 (fun v => ((v * 0.5 - 1.0) * v + 2.0) * v / (v * v + 1.0)) x)
-      (← run fun x => x.map fun v => ((v * 0.5 - 1.0) * v + 2.0) * v / (v * v + 1.0))
-    row s!"map v³·0.5+0.25 n={n}" (← run fun x => handMap32 (fun v => v ^ 3 * 0.5 + 0.25) x)
-      (← run fun x => x.map fun v => v ^ 3 * 0.5 + 0.25)
-    row s!"zip u·0.5+v n={n}" (← run fun x => handZip32 (fun u v => u * 0.5 + v) x y)
-      (← run fun x => x.zipWith (fun u v => u * 0.5 + v) y)
-
-/-- The maps at `Float64`. -/
-def benchMaps64 (quick : Bool) : IO Unit := do
-  IO.println "\n### maps, Float64\n"
-  IO.println "| operation | hand-written wall µs | generated wall µs | ratio | hand-written device µs | generated device µs | ratio |"
-  IO.println "|---|---|---|---|---|---|---|"
-  for n in (if quick then [4096] else [4096, 1000000, 10000000]) do
-    let xH : Float64^[n] := Tensor.ofFn fun i => value i.val
-    let y : CLFloat64^[n] := Tensor.ofHost (Tensor.ofFn fun i => value (i.val + 7) : Float64^[n])
-    let run (f : CLFloat64^[n] → CLFloat64^[n]) : IO Timing := do
-      let r ← IO.mkRef (Tensor.ofHost xH : CLFloat64^[n])
-      timeIt quick (r.modify f) (do return peek Float64 id (← r.get) (n / 2))
-    row s!"map v·0.5+1 n={n}" (← run fun x => handMap64 (fun v => v * 0.5 + 1.0) x)
-      (← run fun x => x.map fun v => v * 0.5 + 1.0)
-    row s!"map poly n={n}" (← run fun x => handMap64 (fun v => ((v * 0.5 - 1.0) * v + 2.0) * v / (v * v + 1.0)) x)
-      (← run fun x => x.map fun v => ((v * 0.5 - 1.0) * v + 2.0) * v / (v * v + 1.0))
-    row s!"map v³·0.5+0.25 n={n}" (← run fun x => handMap64 (fun v => v ^ 3 * 0.5 + 0.25) x)
-      (← run fun x => x.map fun v => v ^ 3 * 0.5 + 0.25)
-    row s!"zip u·0.5+v n={n}" (← run fun x => handZip64 (fun u v => u * 0.5 + v) x y)
-      (← run fun x => x.zipWith (fun u v => u * 0.5 + v) y)
-
-
-/-! ### The reductions and the complex maps -/
-
-/-- The reductions at `Float32` (`maxEntry`, `mapSum` of a shifted exponential): the hand-written trees of `kmap.cl`
-(the structure `CLKernel.HandWritten.tensorKernelOps32` as the instance) against NumLean's kernels (the instance of
-the library: the fold by one work item, the gather and the device's sum). -/
-def benchReductions32 (quick : Bool) : IO Unit := do
-  IO.println "\n### reductions, Float32\n"
-  IO.println "| operation | hand-written wall µs | generated wall µs | ratio | hand-written device µs | generated device µs | ratio |"
-  IO.println "|---|---|---|---|---|---|---|"
-  for n in (if quick then [4096] else [4096, 1000000, 10000000]) do
-    let x : CLFloat32^[n + 1] := Tensor.ofHost (Tensor.ofFn fun i => (value i.val).toFloat32 : Float32^[n + 1])
-    let run (f : CLFloat32^[n + 1] → CLFloat32) : IO Timing := do
+    mapsRow s!"map v·0.5+1 n={n}" (← run fun x => x.map fun v => v * 0.5 + 1.0)
+    mapsRow s!"map poly n={n}" (← run fun x => x.map fun v => ((v * 0.5 - 1.0) * v + 2.0) * v / (v * v + 1.0))
+    mapsRow s!"map v³·0.5+0.25 n={n}" (← run fun x => x.map fun v => v ^ 3 * 0.5 + 0.25)
+    mapsRow s!"zip u·0.5+v n={n}" (← run fun x => x.zipWith (fun u v => u * 0.5 + v) y)
+    let red (f : CLFloat32^[n + 1] → CLFloat32) : IO Timing := do
       let r ← IO.mkRef (0 : CLFloat32)
       timeIt quick (do r.set (← inside f x)) (do return (← r.get).toHost.toFloat)
-    let hMax ← run fun x => (letI : TensorKernelOps (CLBuffer Float32) CLFloat32 := CLKernel.HandWritten.tensorKernelOps32
-      x.maxEntry)
-    let gMax ← run fun x => x.maxEntry
-    row s!"maxEntry n={n + 1}" hMax gMax
-    let hSum ← run fun x => (letI : TensorKernelOps (CLBuffer Float32) CLFloat32 := CLKernel.HandWritten.tensorKernelOps32
-      x.mapSum fun v => ROps.exp (v - 0.25))
-    let gSum ← run fun x => x.mapSum fun v => ROps.exp (v - 0.25)
-    row s!"mapSum exp(v-c) n={n + 1}" hSum gSum
+    mapsRow s!"maxEntry n={n}" (← red fun x => x.maxEntry)
+    mapsRow s!"mapSum exp(v-c) n={n}" (← red fun x => x.mapSum fun v => ROps.exp (v - 0.25))
+    mapsRow s!"(map exp(v-c)).sum n={n}" (← red fun x => (x.map fun v => ROps.exp (v - 0.25)).sum)
+    mapsRow s!"softmax n={n}" (← run fun x => x.softmax)
 
-/-- The reductions at `Float64`. -/
-def benchReductions64 (quick : Bool) : IO Unit := do
-  IO.println "\n### reductions, Float64\n"
-  IO.println "| operation | hand-written wall µs | generated wall µs | ratio | hand-written device µs | generated device µs | ratio |"
-  IO.println "|---|---|---|---|---|---|---|"
+/-- The maps and reductions at `Float64`. -/
+def benchMaps64 (quick : Bool) : IO Unit := do
+  mapsHead "maps and their reductions, Float64"
   for n in (if quick then [4096] else [4096, 1000000, 10000000]) do
-    let x : CLFloat64^[n + 1] := Tensor.ofHost (Tensor.ofFn fun i => value i.val : Float64^[n + 1])
-    let run (f : CLFloat64^[n + 1] → CLFloat64) : IO Timing := do
+    let xH : Float64^[n + 1] := Tensor.ofFn fun i => value i.val
+    let x : CLFloat64^[n + 1] := Tensor.ofHost xH
+    let y : CLFloat64^[n + 1] := Tensor.ofHost (Tensor.ofFn fun i => value (i.val + 7) : Float64^[n + 1])
+    let run (f : CLFloat64^[n + 1] → CLFloat64^[n + 1]) : IO Timing := do
+      let r ← IO.mkRef (Tensor.ofHost xH : CLFloat64^[n + 1])
+      timeIt quick (r.modify f) (do return peek Float64 id (← r.get) (n / 2))
+    mapsRow s!"map v·0.5+1 n={n}" (← run fun x => x.map fun v => v * 0.5 + 1.0)
+    mapsRow s!"map poly n={n}" (← run fun x => x.map fun v => ((v * 0.5 - 1.0) * v + 2.0) * v / (v * v + 1.0))
+    mapsRow s!"map v³·0.5+0.25 n={n}" (← run fun x => x.map fun v => v ^ 3 * 0.5 + 0.25)
+    mapsRow s!"zip u·0.5+v n={n}" (← run fun x => x.zipWith (fun u v => u * 0.5 + v) y)
+    let red (f : CLFloat64^[n + 1] → CLFloat64) : IO Timing := do
       let r ← IO.mkRef (0 : CLFloat64)
       timeIt quick (do r.set (← inside f x)) (do return (← r.get).toHost)
-    let hMax ← run fun x => (letI : TensorKernelOps (CLBuffer Float64) CLFloat64 := CLKernel.HandWritten.tensorKernelOps64
-      x.maxEntry)
-    let gMax ← run fun x => x.maxEntry
-    row s!"maxEntry n={n + 1}" hMax gMax
-    let hSum ← run fun x => (letI : TensorKernelOps (CLBuffer Float64) CLFloat64 := CLKernel.HandWritten.tensorKernelOps64
-      x.mapSum fun v => ROps.exp (v - 0.25))
-    let gSum ← run fun x => x.mapSum fun v => ROps.exp (v - 0.25)
-    row s!"mapSum exp(v-c) n={n + 1}" hSum gSum
+    mapsRow s!"maxEntry n={n}" (← red fun x => x.maxEntry)
+    mapsRow s!"mapSum exp(v-c) n={n}" (← red fun x => x.mapSum fun v => ROps.exp (v - 0.25))
+    mapsRow s!"(map exp(v-c)).sum n={n}" (← red fun x => (x.map fun v => ROps.exp (v - 0.25)).sum)
+    mapsRow s!"softmax n={n}" (← run fun x => x.softmax)
 
-/-- The complex maps and reductions at `Complex32`: the hand-written kernels of `kcmap.cl`
-(`CLKernel.handWrittenComplexTensorKernelOps`) against NumLean's kernels on the parts. -/
+/-- The complex maps and reductions at `Complex32`. -/
 def benchComplex32 (quick : Bool) : IO Unit := do
-  IO.println "\n### complex maps, Complex32\n"
-  IO.println "| operation | hand-written wall µs | generated wall µs | ratio | hand-written device µs | generated device µs | ratio |"
-  IO.println "|---|---|---|---|---|---|---|"
+  mapsHead "complex maps and their reductions, Complex32"
   for n in (if quick then [4096] else [4096, 1000000, 10000000]) do
     let xH : Complex32^[n + 1] := Tensor.ofFn fun i => ⟨(value i.val).toFloat32, (value (i.val + 3)).toFloat32⟩
     let y : CLComplex32^[n + 1] :=
@@ -269,21 +213,15 @@ def benchComplex32 (quick : Bool) : IO Unit := do
     let run (f : CLComplex32^[n + 1] → CLComplex32^[n + 1]) : IO Timing := do
       let r ← IO.mkRef (Tensor.ofHost xH : CLComplex32^[n + 1])
       timeIt quick (r.modify f) (do return peekC (← r.get))
-    row s!"cmap a·z+c n={n + 1}" (← run fun x => (letI := CLKernel.handWrittenComplexTensorKernelOps (R := Float32) (K := Complex32) (er := 4) (e := 8); x.cmap fun z => a * z + 0.125))
-      (← run fun x => x.cmap fun z => a * z + 0.125)
-    row s!"cmap 0.5/(z+2) n={n + 1}" (← run fun x => (letI := CLKernel.handWrittenComplexTensorKernelOps (R := Float32) (K := Complex32) (er := 4) (e := 8); x.cmap fun z => 0.5 / (z + 2)))
-      (← run fun x => x.cmap fun z => 0.5 / (z + 2))
-    row s!"czip (u+v)·a n={n + 1}" (← run fun x => (letI := CLKernel.handWrittenComplexTensorKernelOps (R := Float32) (K := Complex32) (er := 4) (e := 8); x.czipWith (fun u v => (u + v) * a) y))
-      (← run fun x => x.czipWith (fun u v => (u + v) * a) y)
+    mapsRow s!"map a·z+c n={n}" (← run fun x => x.map fun z => a * z + 0.125)
+    mapsRow s!"map 0.5/(z+2) n={n}" (← run fun x => x.map fun z => 0.5 / (z + 2))
+    mapsRow s!"zip (u+v)·a n={n}" (← run fun x => x.zipWith (fun u v => (u + v) * a) y)
     let x : CLComplex32^[n + 1] := Tensor.ofHost xH
-    let runR (f : CLComplex32^[n + 1] → CLFloat32) : IO Timing := do
+    let red (f : CLComplex32^[n + 1] → CLFloat32) : IO Timing := do
       let r ← IO.mkRef (0 : CLFloat32)
       timeIt quick (do r.set (← inside f x)) (do return (← r.get).toHost.toFloat)
-    row s!"cmapMax cabs n={n + 1}" (← runR fun x => (letI := CLKernel.handWrittenComplexTensorKernelOps (R := Float32) (K := Complex32) (er := 4) (e := 8); x.cmapMax fun z => RCOps.cabs z))
-      (← runR fun x => x.cmapMax fun z => RCOps.cabs z)
-    row s!"cmapSum |z|² n={n + 1}"
-      (← runR fun x => (letI := CLKernel.handWrittenComplexTensorKernelOps (R := Float32) (K := Complex32) (er := 4) (e := 8); x.cmapSum fun z => RCOps.re z * RCOps.re z + RCOps.im z * RCOps.im z))
-      (← runR fun x => x.cmapSum fun z => RCOps.re z * RCOps.re z + RCOps.im z * RCOps.im z)
+    mapsRow s!"mapMax cabs n={n}" (← red fun x => x.mapMax fun z => RCOps.cabs z)
+    mapsRow s!"mapSum |z|² n={n}" (← red fun x => x.mapSum fun z => RCOps.re z * RCOps.re z + RCOps.im z * RCOps.im z)
 
 /-- All rows at one precision. -/
 def bench (K : Type) {KCL : Type} {e : Nat} [ByteRepr K e] [NeZero e] [OpenCLType K KCL] [CLScalar K (CL K)]
@@ -348,8 +286,6 @@ def main (args : List String) : IO UInt32 := do
   letI : TensorRingOps (CLBuffer Float64) CLFloat64 := HandWritten.tensorRingOps
   benchMaps32 quick
   if ((← OpenCL.deviceInfo).splitOn "fp64 (double precision): yes").length > 1 then benchMaps64 quick
-  benchReductions32 quick
-  if ((← OpenCL.deviceInfo).splitOn "fp64 (double precision): yes").length > 1 then benchReductions64 quick
   benchComplex32 quick
   if args.contains "--maps" then return if ← failed.get then 1 else 0
   bench Float32 "Float32" (fun x => x.toFloat32) (fun x => x.toFloat) quick (if quick then [256] else [256, 1024, 2048])

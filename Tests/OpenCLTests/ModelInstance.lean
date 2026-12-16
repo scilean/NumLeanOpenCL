@@ -33,10 +33,6 @@ example : (RealModelOps.toTensorRingOps : TensorRingOps (CLBuffer Float32) CLFlo
     KernelLang.instTensorRingOpsCLFloat32 := rfl
 example : (RealModelOps.toTensorRingOps : TensorRingOps (CLBuffer Float64) CLFloat64) =
     KernelLang.instTensorRingOpsCLFloat64 := rfl
-example : (RealModelOps.toTensorKernelOps : TensorKernelOps (CLBuffer Float32) CLFloat32) =
-    instTensorKernelOpsCLFloat32 := rfl
-example : (RealModelOps.toTensorKernelOps : TensorKernelOps (CLBuffer Float64) CLFloat64) =
-    instTensorKernelOpsCLFloat64 := rfl
 
 section Generic
 
