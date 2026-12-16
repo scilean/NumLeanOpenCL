@@ -29,8 +29,8 @@ package NumLeanOpenCL where
 -- NumLean `main` 07e8dc8e: Lean and Mathlib v4.37.0-rc2 (`docs/migrations/2026-12-lean-v4.37.0-rc2.md`) and the host
 -- fast paths of the matrix product. On 2026-12-14 the tag `v4.37.0-rc2` was df10f8e8: small powers as products,
 -- `rnormSq`, the `npow` laws (`docs/migrations/2026-12-float-powers.md`, `2026-12-rnorm-sq.md`). Since 2026-12-16 it is
--- d19a3fe3: one launch of a kernel, the element-wise maps as launches, `TensorKernelOps`, `MapExpr` and
--- `@[kernel_extern]` gone (`docs/migrations/2026-12-kernel-launch.md`).
+-- 1183feef: one launch of a kernel, the element-wise maps as launches, `TensorKernelOps`, `MapExpr` and
+-- `@[kernel_extern]` gone, the backend `KernelOps R` a field of `RealModelOps` (`docs/migrations/2026-12-kernel-launch.md`).
 require NumLean from git "git@github.com:scilean/NumLean.git" @ "v4.37.0-rc2"
 
 def hexByte (b : UInt8) : String :=

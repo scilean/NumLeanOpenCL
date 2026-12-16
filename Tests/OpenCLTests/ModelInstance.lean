@@ -18,6 +18,10 @@ instance is checked by `Tests/OpenCLTests/RingInstance.lean`, which imports the 
 Rayleigh quotient, runs on the host at `Float32` and on the device at `CL Float32` (and at `Float64` and
 `CL Float64` when the device has double precision). The device sums in a tree and the host sequentially, so the
 results are compared with a tolerance and not bit for bit.
+
+The generic element-wise map and the reductions `mapSum`, `maxEntry`, `softmax` are launches of the device and not
+loops over the entries: 1, 1, 1 and 3 launches at every size, 0 syncs, nothing up or down; and the map, `mapSum` and
+`maxEntry` have the bits of the host.
 -/
 
 open NumLean Tensor
@@ -33,6 +37,10 @@ example : (RealModelOps.toTensorRingOps : TensorRingOps (CLBuffer Float32) CLFlo
     KernelLang.instTensorRingOpsCLFloat32 := rfl
 example : (RealModelOps.toTensorRingOps : TensorRingOps (CLBuffer Float64) CLFloat64) =
     KernelLang.instTensorRingOpsCLFloat64 := rfl
+example : (RealModelOps.toKernelOps : KernelLang.KernelOps CLFloat32) =
+    KernelLang.instKernelOpsCLFloat32 := rfl
+example : (RealModelOps.toKernelOps : KernelLang.KernelOps CLFloat64) =
+    KernelLang.instKernelOpsCLFloat64 := rfl
 
 section Generic
 
@@ -45,6 +53,14 @@ def powerIteration {n : Nat} (A : R^[n, n]) (x : R^[n]) : Nat → R^[n] × R
   | k + 1 =>
     let y := A *ᵥ x
     powerIteration A ((RNorm.rnorm y)⁻¹ • y) k
+
+def gmap {n : Nat} (x : R^[n]) : R^[n] := x.map fun v => v * v + v
+
+def gmapSum {n : Nat} (x : R^[n]) : R := x.mapSum fun v => v * v
+
+def gmaxEntry {n : Nat} (x : R^[n + 1]) : R := x.maxEntry
+
+def gsoftmax {n : Nat} (x : R^[n + 1]) : R^[n + 1] := x.softmax
 
 end Generic
 
@@ -91,10 +107,51 @@ def run64 (n steps : Nat) : IO Unit := do
   check (dx ≤ 1e-12) s!"Float64: the iterates differ by {dx}"
   check (dl ≤ 1e-12 * lamH.abs) s!"Float64: the Rayleigh quotients differ by {dl}"
 
+/-- `f x`, evaluated inside the counted action with `x` from a reference, and checked to be `launches` launches that
+move nothing between the host and the device. -/
+def counted {α β : Type} (what : String) (launches : Nat) (x : α) (f : α → β) : IO β := do
+  let r ← IO.mkRef x
+  let (y, d) ← OpenCL.withCounters (do inside f (← r.get))
+  check (d.kernelLaunches == launches && d.hostSyncs == 0 && d.bytesUp == 0 && d.bytesDown == 0)
+    s!"{what}: expected {launches} launches and no transfer, counters {repr d}"
+  return y
+
+def maps32 (n : Nat) : IO Unit := do
+  let x : Float32^[n + 1] := Tensor.ofFn fun i => (start (n + 1) i).toFloat32
+  let xd : (CL Float32)^[n + 1] := Tensor.ofHost x
+  let y ← counted s!"Float32 map n={n + 1}" 1 xd gmap
+  let s ← counted s!"Float32 mapSum n={n + 1}" 1 xd gmapSum
+  let m ← counted s!"Float32 maxEntry n={n + 1}" 1 xd gmaxEntry
+  let _ ← counted s!"Float32 softmax n={n + 1}" 3 xd gsoftmax
+  let yH : Float32^[n + 1] := Tensor.toHost y
+  let y' := gmap x
+  check ((List.finRange (n + 1)).all fun i => yH[i].toBits == y'[i].toBits) s!"Float32 map n={n + 1}: not the host's bits"
+  check ((OpenCLType.toHost s : Float32).toBits == (gmapSum x).toBits) s!"Float32 mapSum n={n + 1}: not the host's bits"
+  check ((OpenCLType.toHost m : Float32).toBits == (gmaxEntry x).toBits) s!"Float32 maxEntry n={n + 1}: not the host's bits"
+  IO.println s!"ModelInstance: Float32, n={n + 1}: generic map, mapSum, maxEntry, softmax: 1, 1, 1, 3 launches"
+
+def maps64 (n : Nat) : IO Unit := do
+  let x : Float64^[n + 1] := Tensor.ofFn fun i => start (n + 1) i
+  let xd : (CL Float64)^[n + 1] := Tensor.ofHost x
+  let y ← counted s!"Float64 map n={n + 1}" 1 xd gmap
+  let s ← counted s!"Float64 mapSum n={n + 1}" 1 xd gmapSum
+  let m ← counted s!"Float64 maxEntry n={n + 1}" 1 xd gmaxEntry
+  let _ ← counted s!"Float64 softmax n={n + 1}" 3 xd gsoftmax
+  let yH : Float64^[n + 1] := Tensor.toHost y
+  let y' := gmap x
+  check ((List.finRange (n + 1)).all fun i => yH[i].toBits == y'[i].toBits) s!"Float64 map n={n + 1}: not the host's bits"
+  check ((OpenCLType.toHost s : Float64).toBits == (gmapSum x).toBits) s!"Float64 mapSum n={n + 1}: not the host's bits"
+  check ((OpenCLType.toHost m : Float64).toBits == (gmaxEntry x).toBits) s!"Float64 maxEntry n={n + 1}: not the host's bits"
+  IO.println s!"ModelInstance: Float64, n={n + 1}: generic map, mapSum, maxEntry, softmax: 1, 1, 1, 3 launches"
+
 def run : IO Unit := do
+  for n in [0, 100, 4095] do
+    maps32 n
   for n in [1, 7, 64, 300] do
     run32 n 20
   if ← OpenCLTests.Scalar64.deviceHasFp64 then
+    for n in [0, 100, 4095] do
+      maps64 n
     for n in [1, 7, 64, 300] do
       run64 n 20
   else

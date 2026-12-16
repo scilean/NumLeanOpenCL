@@ -49,8 +49,10 @@ Hint: Additional diagnostic information may be available using the `set_option d
 /-- info: KernelLang.instKernelOpsCLFloat64 -/
 #guard_msgs in #synth KernelLang.KernelOps (CL Float64)
 
-/-- info: KernelLang.Host.Jit.instKernelOpsHost -/
+-- a host scalar finds the backend through its model: it is the host's
+/-- info: RealModelOps.toKernelOps -/
 #guard_msgs in #synth KernelLang.KernelOps Float32
+example : (inferInstance : KernelLang.KernelOps Float32) = KernelLang.Host.Jit.instKernelOpsHost := rfl
 
 def check (cond : Bool) (msg : String) : IO Unit :=
   unless cond do throw (IO.userError s!"OpenCLTests.Platform: {msg}")
