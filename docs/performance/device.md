@@ -1547,3 +1547,23 @@ benchmarks stop at `10^5` (complex: 4096) since.
 A map is no slower than before, and at 4096 entries its wall time is down to that of the hand-written kernel (one launch
 through `launchOperands` in place of the launch of a tree). The second run after the change was cut short by such a reset,
 after the rows above.
+
+**`Complex32`** (the maps: four runs of one sitting at load 6 to 8, two per side, "after" with NumLean 1183feef by
+`kernelBenchmark --complex`; wall / device µs per call, the better run per side):
+
+| operation | before, generated | before, hand-written | after |
+|---|---:|---:|---:|
+| `a·z+c`, n = 4096 | 90 / 8.4 | 113 / 7.5 | 44 / 6.6 |
+| `0.5/(z+2)`, n = 4096 | 82 / 11.0 | 94 / 11.2 | 60 / 7.5 |
+| `zip (u+v)·a`, n = 4096 | 72 / 11.2 | 66 / 10.1 | 46 / 6.7 |
+| `a·z+c`, n = 10^7 | 3976 / 2673 | 3234 / 2331 | 3193 / 2351 |
+| `0.5/(z+2)`, n = 10^7 | 4003 / 2656 | 4004 / 2656 | 3409 / 2425 |
+| `zip (u+v)·a`, n = 10^7 | 5668 / 3929 | 6512 / 4282 | 4955 / 3588 |
+| `mapMax cabs`, n = 4096 | 272 / 55 | 41 / 20 | 7 198 / 7 134 |
+| `mapSum \|z\|²`, n = 4096 | 153 / 48 | 52 / 21 | 1 492 / 1 471 |
+| `mapMax cabs`, n = 10^6, after: 10^5 | 1056 / 851 | 490 / 454 | 225 688 / 225 536 |
+| `mapSum \|z\|²`, n = 10^6, after: 10^5 | 494 / 361 | 192 / 159 | 43 646 / 43 574 |
+
+The last two rows compare **ten times fewer entries after** than before; their "after" is one run of the earlier sitting.
+The complex reductions lose as much as the real ones: 2.3 µs per entry for the maximum of absolute values, 0.4 µs for
+the sum of squares. The complex maps are no slower.
