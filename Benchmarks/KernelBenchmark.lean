@@ -28,7 +28,7 @@ each computed twice on the same device data:
 The generated gemv is launched on row-major operands directly, without the scaling by `alpha` of
 `Ops.gemvNewByLanes`. See `docs/design/kernels.md`.
 
-The element-wise maps and their reductions (`--maps`: these alone) have one side, the launches of NumLean's
+The element-wise maps and their reductions (`--maps`: these alone, `--complex`: the complex ones alone) have one side, the launches of NumLean's
 `Tensor.map`, `zipWith` (in place), `mapMax`, `mapSum`, `softmax`: the hand-written ones were removed on 2026-12-16 (their
 last numbers: `docs/performance/device.md`). A reduction is one work item in the order of its law; beside `mapSum` is
 `(x.map f).sum`, the sum by lanes.
@@ -288,6 +288,9 @@ def main (args : List String) : IO UInt32 := do
   let quick := args.contains "--quick"
   OpenCL.enableProfiling
   IO.println s!"{← OpenCL.deviceInfo}"
+  if args.contains "--complex" then
+    benchComplex32 quick
+    return if ← failed.get then 1 else 0
   -- the hand-written side: the hand-written structure, not the instance of the library (the generated kernels)
   letI : TensorRingOps (CLBuffer Float32) CLFloat32 := HandWritten.tensorRingOps
   letI : TensorRingOps (CLBuffer Float64) CLFloat64 := HandWritten.tensorRingOps

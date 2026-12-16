@@ -8,9 +8,10 @@ import NumLeanOpenCL
 /-!
 # Benchmark: axpy, dot, gemv, gemm, maxEntry, logSumExp and softmax on `(CL Float32)^[n]` against `Float32^[n]`
 
-`lake exe openclBenchmark [--quick | --stream]` (`--quick` runs the smallest size of each row with few repetitions, as a
+`lake exe openclBenchmark [--quick | --stream | --family | --host-sizes | --sol]` (`--quick` runs the smallest size of each row with few repetitions, as a
 smoke run; `--stream` only the streaming row; `--host-sizes` axpy, dot (f32, f64), maxEntry, logSumExp and softmax at
-`n = 16, 1000, 10^6`: the host side through NumLean's host kernels, the device side the launch overhead). Both sides use NumLean's normal API on the same expression:
+`n = 16, 1000, 10^6`: the host side through NumLean's host kernels, the device side the launch overhead; the
+last three at `10^6` on the host only). Both sides use NumLean's normal API on the same expression:
 
 | row | expression | sizes |
 |---|---|---|
@@ -201,6 +202,10 @@ def report (name : String) (n gpuReps : Nat) (cpu : Array Float) (gpu : Array Tr
   if flops > 0 then
     -- flops / (us * 1000) = GFLOP/s
     IO.println s!"    GFLOP/s: CPU {fmt (flops / (median cpu * 1000.0))}, GPU wall {fmt (flops / (median walls * 1000.0))}, GPU device {fmt (flops / (med.device * 1000.0))}"
+
+/-- A row with the host side only: one device launch at this size would hold the device too long. -/
+def reportHost (name : String) (n : Nat) (cpu : Array Float) (cpuSum : Float) : IO Unit :=
+  IO.println s!"{pad 22 name}{pad 12 (toString n)}{pad 8 "-"}{pad 14 (fmt (median cpu))}{pad 14 (fmt (minimum cpu))}{pad 14 "-"}{pad 14 "-"}{pad 14 "-"}{pad 10 "-"}{cpuSum}"
 
 /-- Plain agreement check of the checksums (the two sides compute the same expression; the sums differ by rounding). -/
 def checkSums (name : String) (cpuSum gpuSum : Float) (tol : Float := 1e-2) : IO Unit := do
@@ -437,10 +442,13 @@ def bandwidth (name : String) (n : Nat) (gpu : Array Trial) : IO Unit := do
   IO.println s!"    {name} bandwidth (4n bytes read): GPU device {fmt (4.0 * n.toUInt64.toFloat / (med.device * 1000.0))} GB/s, GPU wall {fmt (4.0 * n.toUInt64.toFloat / (median (gpu.map (·.wall)) * 1000.0))} GB/s"
 
 /-- `Tensor.maxEntry` on the device against the host (size `n + 1`), and `tensorSum` at the same size for the bandwidth. -/
-def benchMax (n : Nat) (p : Plan) (one : Float) : IO Unit := do
+def benchMax (n : Nat) (p : Plan) (one : Float) (device : Bool := true) : IO Unit := do
   let xH := mkVec (n + 1) one
   let (cpu, cres) ← timeHost p.cpuTrials p.cpuReps (0.0 : Float)
     (fun t => t * 0.0 + (Tensor.maxEntry xH).toFloat + one)
+  unless device do
+    reportHost "maxEntry" (n + 1) cpu (cres - one)
+    return
   let x : Vec (n + 1) ← pure (Tensor.ofHost xH)
   let s0 : CL Float32 := OpenCLType.toDevice (0 : Float32)
   -- NumLean's `Tensor.maxEntry` on the device tensor: `mapMax`, one work item
@@ -454,10 +462,13 @@ def benchMax (n : Nat) (p : Plan) (one : Float) : IO Unit := do
     (fun s => inside (fun (s : CL Float32) => (OpenCLType.toHost s : Float32)) s)
   bandwidth "tensorSum" (n + 1) gpuS
 
-def benchLogSumExp (n : Nat) (p : Plan) (one : Float) : IO Unit := do
+def benchLogSumExp (n : Nat) (p : Plan) (one : Float) (device : Bool := true) : IO Unit := do
   let xH := mkVec (n + 1) one
   let (cpu, cres) ← timeHost p.cpuTrials p.cpuReps (0.0 : Float)
     (fun t => t * 0.0 + (Tensor.logSumExp xH).toFloat + one)
+  unless device do
+    reportHost "logSumExp" (n + 1) cpu (cres - one)
+    return
   let x : Vec (n + 1) ← pure (Tensor.ofHost xH)
   let s0 : CL Float32 := OpenCLType.toDevice (0 : Float32)
   -- NumLean's `Tensor.logSumExp` on the device tensor: `mapMax`, `mapSum` of `exp (v - m)`, `log`, `+`
@@ -468,9 +479,12 @@ def benchLogSumExp (n : Nat) (p : Plan) (one : Float) : IO Unit := do
   report "logSumExp" (n + 1) p.gpuReps cpu gpu 0 (cres - one) gres.toFloat
 
 /-- `softmax` threaded on its own output (the entries converge to the uniform distribution; the sum stays 1). -/
-def benchSoftmax (n : Nat) (p : Plan) (one : Float) : IO Unit := do
+def benchSoftmax (n : Nat) (p : Plan) (one : Float) (device : Bool := true) : IO Unit := do
   let xH := mkVec (n + 1) one
   let (cpu, cres) ← timeHost p.cpuTrials p.cpuReps xH (fun z => Tensor.softmax z)
+  unless device do
+    reportHost "softmax" (n + 1) cpu (sumVec cres)
+    return
   let x : Vec (n + 1) ← pure (Tensor.ofHost xH)
   -- NumLean's `Tensor.softmax` on the device tensor: `mapMax`, `mapSum`, one map
   let (gpu, gres) ← timeGpu "softmax" p.gpuTrials p.gpuReps x (fun z => Tensor.softmax z)
@@ -602,11 +616,11 @@ def main (args : List String) : IO UInt32 := do
       if fp64 then
         benchAxpy64 n p one
         benchDot64 n p one
-      -- the reductions of maps are one work item each: not on 10^6 entries
-      if n ≤ 100000 then
-        benchMax (n - 1) p one
-        benchLogSumExp (n - 1) p one
-        benchSoftmax (n - 1) p one
+      -- the reductions of maps are one work item each on the device: at 10^6 entries the host side alone
+      let device := n ≤ 100000
+      benchMax (n - 1) p one device
+      benchLogSumExp (n - 1) p one device
+      benchSoftmax (n - 1) p one device
     return if ← failed.get then 1 else 0
   if args.contains "--family" then
     -- no larger size: `maxEntry` and the sum of `softmax` are one work item each, and a launch that holds the device
