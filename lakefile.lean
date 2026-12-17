@@ -31,7 +31,7 @@ package NumLeanOpenCL where
 -- `rnormSq`, the `npow` laws (`docs/migrations/2026-12-float-powers.md`, `2026-12-rnorm-sq.md`). Since 2026-12-16 it is
 -- 1183feef: one launch of a kernel, the element-wise maps as launches, `TensorKernelOps`, `MapExpr` and
 -- `@[kernel_extern]` gone, the backend `KernelOps R` a field of `RealModelOps` (`docs/migrations/2026-12-kernel-launch.md`).
-require NumLean from git "git@github.com:scilean/NumLean.git" @ "v4.37.0-rc2"
+require NumLean from git "https://github.com/scilean/NumLean.git" @ "v4.37.0-rc2"
 
 def hexByte (b : UInt8) : String :=
   let h := Nat.toDigits 16 b.toNat
