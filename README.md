@@ -21,6 +21,14 @@ language, so the theorems NumLean proves about its operations hold for the devic
 - Tuning per device: a tuner measures the device and records which kernel parameters are fastest on it.
 - Counters of kernel launches, host synchronizations, transfers and allocations, and opt-in profiling of the kernels.
 
+## References
+
+- [User manual](https://scilean.github.io/manual/Part-I___-Arrays-_LPAR_NumLean_RPAR_/Generic-Code/): code generic in the scalar runs on the device
+- [Reference documentation](https://scilean.github.io/reference/NumLeanOpenCL.html)
+- [Announcement blog post](https://scilean.github.io/blog/001)
+- [Performance comparisons](https://scilean.github.io/benchmarks/blas/)
+- Related projects: [NumLean](https://github.com/scilean/NumLean) (whose kernel language generates the kernels), [NumLeanAD](https://github.com/scilean/NumLeanAD), [SciLean](https://github.com/scilean/SciLean)
+
 ## Requirements
 
 - An OpenCL device and its driver (an OpenCL ICD, `libOpenCL.so`), and the OpenCL headers (`CL/cl.h`).
@@ -36,7 +44,7 @@ a package of your own, add the dependency and NumLean's compiler flags:
 
 ```lean
 -- lakefile.lean
-require NumLeanOpenCL from git "https://github.com/scilean/NumLeanOpenCL" @ "<commit>"
+require NumLeanOpenCL from git "https://github.com/scilean/NumLeanOpenCL" @ "v4.37.0-rc2"
 
 package «my_pkg» where
   moreLeancArgs := #["-mfma", "-ffp-contract=off"]
@@ -59,23 +67,10 @@ lake exe tuneOpenCL                       # writes ~/.cache/numlean/opencl/<devi
 NUMLEAN_TUNING_OPENCL=native lake build   # rebuilds the library with that table
 ```
 
-## Soundness
-
-All theorems are proved to the usual Lean standard. Running them on a device also trusts that the compiled kernels
-compute what their Lean definitions say, and that the device computes floating-point operations as the host does.
-The second assumption is known to fail for the elementary functions (`exp`, `log`, `sin`, …): a device's built-in
-functions and the host's C library differ in the last bit on some arguments. The trusted code and its assumptions
-are listed in `docs/TRUSTED.md`.
-
-## References
-
-- NumLean, whose kernel language generates the kernels.
-- Related projects: NumLeanAD, SciLean.
-
 ## More information
 
-This README is short on purpose. The rest is in `docs/`, starting with `docs/README.md`; `AGENTS.md` points there
-for agents.
+This README is short on purpose: nobody reads them anyway. The rest is in `docs/`, starting with `docs/README.md`;
+your AI already knows, because `AGENTS.md` points there.
 
 ## License
 
